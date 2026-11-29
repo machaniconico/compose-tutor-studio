@@ -97,6 +97,7 @@ import {
   type MidiRecordingStarted,
   type MidiRecordingStopped,
 } from './midiRecording';
+import { noteExceedsRepeatLimitReason } from './repeatClipLimit';
 
 export type EditorView =
   | 'pianoRoll'
@@ -2999,6 +3000,7 @@ export function createStudioStore(
       const track = trackOfClip(project, clipId);
       const ownerId = clipContentOwnerId(project, clipId);
       if (!track || !ownerId) return;
+      if (noteExceedsRepeatLimitReason(project, clipId, note.startBeat, note.durationBeats) !== null) return;
       const newNote: NoteEvent = {
         id: note.id ?? uid('note'),
         pitch: note.pitch,

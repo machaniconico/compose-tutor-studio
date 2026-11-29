@@ -61,6 +61,8 @@ describe('piano roll selection edits', () => {
   it('announces how many notes were skipped to preserve their loop', () => {
     const state = useStore.getState();
     const clip = state.project.tracks.find((track) => track.name === 'Melody')!.clips[0]!;
+    state.addNote(clip.id, { pitch: 60, startBeat: 0.14, durationBeats: 0.5, velocity: 90 });
+    state.addNote(clip.id, { pitch: 64, startBeat: 1.14, durationBeats: 0.5, velocity: 90 });
     state.applyProjectChange((project) => ({
       ...project,
       tracks: project.tracks.map((track) => ({
@@ -68,8 +70,6 @@ describe('piano roll selection edits', () => {
         clips: track.clips.map((entry) => entry.id === clip.id ? { ...entry, loop: true } : entry),
       })),
     }));
-    state.addNote(clip.id, { pitch: 60, startBeat: 0.14, durationBeats: 0.5, velocity: 90 });
-    state.addNote(clip.id, { pitch: 64, startBeat: 1.14, durationBeats: 0.5, velocity: 90 });
     state.selectClip(clip.id);
     state.selectNotes(useStore.getState().project.tracks.find((track) => track.name === 'Melody')!
       .clips[0]!.notes!.map((note) => note.id));
@@ -164,5 +164,29 @@ describe('piano roll selection edits', () => {
     expect(useStore.getState().past.length).toBe(pastBefore + 1);
     act(() => useStore.getState().undo());
     expect(notes()).toHaveLength(2);
+  });
+
+  it('refuses adding a note past the repeat length on a looping clip and explains why', () => {
+    const { clip, notes, view } = setup();
+    // Clip has notes at 0..1 and 1..2 (repeat length = 2 beats), clip length = 8 beats.
+    act(() => {
+      useStore.getState().applyProjectChange((project) => ({
+        ...project,
+        tracks: project.tracks.map((track) => ({
+          ...track,
+          clips: track.clips.map((entry) =>
+            entry.id === clip.id ? { ...entry, lengthBeats: 8, loop: true } : entry,
+          ),
+        })),
+      }));
+    });
+    const grid = view.container.querySelector('.pr__grid') as HTMLElement;
+    expect(grid).not.toBeNull();
+    // Move keyboard cursor to the clip end (past the 2-beat repeat length) and press Enter
+    fireEvent.keyDown(grid, { key: 'End' });
+    fireEvent.keyDown(grid, { key: 'Enter' });
+
+    expect(notes()).toHaveLength(2);
+    expect(view.container.querySelector('.pr__edit-message')?.textContent).toMatch(/繰り返/);
   });
 });

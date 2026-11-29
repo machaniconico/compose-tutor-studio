@@ -5,6 +5,7 @@ import {
   compileMusicalTime,
   MAX_EVENTS_PER_CLIP,
   MAX_PERSISTED_EFFECTIVE_SCHEDULE_EVENTS,
+  midiClipNaturalPatternLength,
   PPQ,
   preflightScheduleEventBudget,
   secondsToBeatAt,
@@ -15,6 +16,7 @@ import {
   type Project,
 } from '@cts/project-model';
 import { exactTicks, roundedNoteTickSpan, tickSpansOverlap, withOwnerNotes } from './noteEditActions';
+import { repeatPatternLimitBeats } from './repeatClipLimit';
 
 export type MidiRecordingOptions = Readonly<{
   clipId: string;
@@ -32,7 +34,13 @@ export type MidiRecordingEvent = Readonly<{
   timeSec: number;
 }>;
 
-export type DropReason = 'pitch-out-of-range' | 'zero-length' | 'outside-clip' | 'same-pitch-overlap' | 'invalid';
+export type DropReason =
+  | 'pitch-out-of-range'
+  | 'zero-length'
+  | 'outside-clip'
+  | 'beyond-loop-period'
+  | 'same-pitch-overlap'
+  | 'invalid';
 type Drops = Partial<Record<DropReason, number>>;
 
 export type MidiRecordingStopped = Readonly<{
@@ -61,6 +69,7 @@ const refusalMessages = {
   'project-too-large': '録音を反映するとプロジェクトの保存上限を超えます。',
   'project-invalid': '現在のプロジェクトの内容を検証できないため、録音を反映できません。',
   'project-serialization-failed': '録音を反映したプロジェクトを保存形式に変換できません。',
+  'loop-period-changed': '「クリップの末尾まで繰り返す」がオンのクリップでは、元の繰り返し長が変わる録音は反映できません。先に繰り返しをオフにしてから試してください。',
 };
 
 export const DISCARD_MIDI_TAKE_LABEL = 'このテイクを捨てて録音を終える';
@@ -376,21 +385,26 @@ export function stopMidiRecording(
       addSpan(note.pitch, roundedNoteTickSpan(clip.startBeat + note.startBeat, note.durationBeats));
     }
     const droppedByReason = { ...session.drops };
+    const repeatLimitBeats = repeatPatternLimitBeats(project, clip.id);
     const accepted: Array<Omit<NoteEvent, 'id'>> = [];
     for (const note of captured.sort((a, b) => a.order - b.order)) {
       const grid = session.autoQuantize;
       const start = grid === null ? note.startTick : Math.round(note.startTick / grid) * grid;
       const startBeat = (start - clipStart) / PPQ;
       const remainingBeats = clip.lengthBeats - startBeat;
-      let durationBeats = Math.min((note.endTick - note.startTick) / PPQ, remainingBeats);
+      const rawDurationBeats = (note.endTick - note.startTick) / PPQ;
+      let durationBeats = Math.min(rawDurationBeats, remainingBeats);
       // Subtract before adding back to the start, allowing for rounding at clip end.
       if (startBeat + durationBeats > clip.lengthBeats) {
         durationBeats -= Number.EPSILON * clip.lengthBeats;
       }
       const span = [start, start + Math.round(durationBeats * PPQ)] as const;
       if (startBeat < 0 || remainingBeats <= 0) countDrop(droppedByReason, 'outside-clip');
-      else if (durationBeats <= 0) countDrop(droppedByReason, 'zero-length');
-      else if (spansByPitch.get(note.pitch)?.some((other) => tickSpansOverlap(span, other))) {
+      else if (repeatLimitBeats !== null && startBeat >= repeatLimitBeats) countDrop(droppedByReason, 'beyond-loop-period');
+      else if (rawDurationBeats <= 0 || durationBeats <= 0) countDrop(droppedByReason, 'zero-length');
+      else if (repeatLimitBeats !== null && startBeat + rawDurationBeats > repeatLimitBeats) {
+        countDrop(droppedByReason, 'beyond-loop-period');
+      } else if (spansByPitch.get(note.pitch)?.some((other) => tickSpansOverlap(span, other))) {
         countDrop(droppedByReason, 'same-pitch-overlap');
       } else {
         accepted.push({ pitch: note.pitch, velocity: note.velocity, startBeat, durationBeats });
@@ -404,6 +418,9 @@ export function stopMidiRecording(
       while (ids.has(id)) id = `midi-recording-${nextId++}`;
       return { id, ...note };
     });
+    if (repeatLimitBeats !== null && midiClipNaturalPatternLength([...kept, ...recorded]) !== repeatLimitBeats) {
+      return refuseMidiRecording('loop-period-changed');
+    }
     const validated = validateRecordedNotes(project, clip.id, original, kept, recorded, droppedByReason);
     if (!validated) return refuseMidiRecording('project-invalid');
     return {
