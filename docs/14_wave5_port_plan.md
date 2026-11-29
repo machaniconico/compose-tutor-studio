@@ -298,6 +298,7 @@ P70 読み込みとネイティブ検証
 - **P70 は読み込み経路に載せ替え**: 正解の基準を「wave5 の読み込み経路で鳴らした実イベント」に変えました。受け入れ基準に報告コード `drum-hits-merged` と `clip-type-changed` を追加しています(#84)。
 - **P70 の Rust 側**: `serde_json` に `float_roundtrip` を有効にしました。既存の main の曲 554 ファイルで受理・拒否は変わりません(#84)。
 - **サイズ上限の引き上げ(#75)**: JS raw 1600→1800 KiB、JS gzip 460→530 KiB、CSS raw 112→125 KiB。移植完了時に gzip が 500 KiB を超えていたらコード分割で見直す方針です。
+- **コード分割(`perf/bundle-split`)**: ピアノロール以外のエディタタブ(ドラム・アレンジ・オートメーション・テンポ / 拍子・テイク編集)を、タブを開いた時に読み込む形にしました(`DeferredFeature`、表示は「…を読み込み中…」)。`checkSize` は「起動時 JS(`index.html` の entry と modulepreload)」と「JS 全チャンクの合計」の 2 つを測ります。起動時 JS の gzip は 433.8 → 379.8 KiB(上限 430 KiB を新設)。合計は 505.1 → 514.9 KiB(チャンク分割で gzip 効率が少し落ちる。上限 530 KiB のまま)。
 - **P20 / P23 のテスト名変更**: §3 の受け入れ基準に記録済みです。
 - **計画外の後続 PR**: #45 cargo-audit の脆弱性 3 件の解消、#78 スウィング時の `occurrenceKeys` 不具合(P33)、#80 ポータブル読み込み直後の書き出しで起きる e2e の競合、#81 スライダー 1 ドラッグを Undo 1 段にまとめる(P22 の後続)。
 
@@ -312,4 +313,4 @@ PR 本文の「判断をお願いしたい点」から集めました。いず�
 - [#84](https://github.com/machaniconico/compose-tutor-studio/pull/84)(P70): 長さ 0 tick のノートは削除して報告している。wave5 のように 1 tick で残すか。
 - [#84](https://github.com/machaniconico/compose-tutor-studio/pull/84)(P70): audio 型クリップ内のノートは削除して報告している(手編集のファイルのみ)。
 - [#84](https://github.com/machaniconico/compose-tutor-studio/pull/84)(P70): プロジェクトメニュー等から開いた wave5 ファイルは「まだ開けません」と出る。読み込みメニューの変換へ案内するか。
-- [#84](https://github.com/machaniconico/compose-tutor-studio/pull/84)(P70): JS gzip が 498.8 KiB で、#75 の見直し目安 500 KiB に近い。コード分割をするか。
+- [#84](https://github.com/machaniconico/compose-tutor-studio/pull/84)(P70): JS gzip が 498.8 KiB で、#75 の見直し目安 500 KiB に近い。コード分割をするか。 → 分割しました(上の「コード分割」)。

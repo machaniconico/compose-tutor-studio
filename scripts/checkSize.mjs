@@ -15,7 +15,11 @@ const budgets = {
   // budget on main. Raised to keep ~12% headroom for the remaining port PRs (P3A, P42, P60-P62, P70).
   // Revisit with code splitting if the port finishes above ~500 KiB gzip.
   jsRaw: 1800 * KiB,
-  jsGzip: 530 * KiB,
+  jsGzip: 530 * KiB, // 全 JS チャンクの合計(遅延読み込み分を含む)
+  // 起動時に読み込む JS(index.html の entry + modulepreload)の gzip。2026-11-29: エディタタブ
+  // (ドラム/アレンジ/オートメーション/テンポ/テイク編集)を遅延読み込みにし、433.8 -> 379.8 KiB。
+  // 合計は 505.1 -> 514.9 KiB(チャンク分割で gzip 効率が少し落ちる)。約 10% の余裕を持たせて 430 KiB。
+  jsInitialGzip: 430 * KiB,
   cssRaw: 125 * KiB, // 2026-11-28: 107.2 KiB after the port; same headroom rule as JS
   cssGzip: 24 * KiB,
 };
@@ -66,7 +70,25 @@ async function totalRawAndGzip(files) {
   return { raw, gzip };
 }
 
+// 起動時 JS = dist/index.html が <script src> / <link rel=modulepreload> で参照するファイル。
+// Vite の manifest を有効にするとビルド設定(release-preflight の固定値)が変わるため、HTML から直接読む。
+// 動的 import() のチャンクは含まれない。
+async function initialJsFiles() {
+  const html = await readFile(join(root, 'dist', 'index.html'), 'utf8');
+  const refs = new Set();
+  for (const match of html.matchAll(/<(?:script|link)\b[^>]*>/g)) {
+    const tag = match[0];
+    if (!/<script\b/.test(tag) && !/rel="modulepreload"/.test(tag)) continue;
+    const ref = /(?:src|href)="([^"]+\.js)"/.exec(tag);
+    if (ref) refs.add(join(root, 'dist', ref[1].replace(/^\//, '')));
+  }
+  if (refs.size === 0) throw new Error('No initial JS found in dist/index.html.');
+  return [...refs];
+}
+
 async function checkWebAssets() {
+  const initial = await totalRawAndGzip(await initialJsFiles());
+  assertBudget('web JS gzip initial load', initial.gzip, budgets.jsInitialGzip);
   const js = await totalRawAndGzip(await listAssetFiles('.js'));
   const css = await totalRawAndGzip(await listAssetFiles('.css'));
 
