@@ -2,15 +2,45 @@ import { useEffect, useRef } from 'react';
 import { useStore } from '../../state/store';
 import type { EditorView } from '../../state/store';
 import { PianoRoll } from '../pianoRoll/PianoRoll';
-import { DrumGrid } from '../drums/DrumGrid';
-import { Arranger } from '../arranger/Arranger';
-import { AutomationLaneEditor } from '../automation/AutomationLaneEditor';
-import { TempoMapEditor } from '../tempoMap/TempoMapEditor';
-import { SongLengthPanel } from '../tempoMap/SongLengthPanel';
-import { TakeCompEditor } from '../comping/TakeCompEditor';
 import { TimelineRuler } from '../transport/TimelineRuler';
+import { DeferredFeature, type DeferredFeatureLoader } from '../common/DeferredFeature';
 import { handleTabKeyDown } from '../common/tabs';
 import { isPcKeyboardPlaying } from '../input/pcKeyboardMode';
+
+type EmptyProps = Record<string, never>;
+
+// ピアノロール以外のエディタは、タブを開いた時に読み込む(起動時の JS を軽くするため)。
+const loadDrumGrid: DeferredFeatureLoader<EmptyProps> = () =>
+  import('../drums/DrumGrid').then((module) => ({ default: module.DrumGrid }));
+const loadArranger: DeferredFeatureLoader<EmptyProps> = () =>
+  import('../arranger/Arranger').then((module) => ({ default: module.Arranger }));
+const loadAutomationLaneEditor: DeferredFeatureLoader<EmptyProps> = () =>
+  import('../automation/AutomationLaneEditor').then((module) => ({
+    default: module.AutomationLaneEditor,
+  }));
+const loadTempoMapEditor: DeferredFeatureLoader<EmptyProps> = () =>
+  import('../tempoMap/TempoMapEditor').then((module) => ({
+    default: module.TempoMapEditor,
+  }));
+const loadSongLengthPanel: DeferredFeatureLoader<EmptyProps> = () =>
+  import('../tempoMap/SongLengthPanel').then((module) => ({
+    default: module.SongLengthPanel,
+  }));
+const loadTakeCompEditor: DeferredFeatureLoader<EmptyProps> = () =>
+  import('../comping/TakeCompEditor').then((module) => ({
+    default: module.TakeCompEditor,
+  }));
+
+function deferredEditor(load: DeferredFeatureLoader<EmptyProps>, label: string) {
+  return (
+    <DeferredFeature
+      load={load}
+      componentProps={{}}
+      loadingLabel={`${label}を読み込み中…`}
+      errorLabel={`${label}を読み込めませんでした。アプリを再読み込みしてください。`}
+    />
+  );
+}
 
 function isUnmodifiedCharacterKey(event: React.KeyboardEvent, key: string): boolean {
   return (
@@ -158,16 +188,18 @@ export function EditorArea() {
             tabIndex={active ? 0 : -1}
           >
             {active && view === 'pianoRoll' ? <PianoRoll /> : null}
-            {active && view === 'drums' ? <DrumGrid /> : null}
-            {active && view === 'arranger' ? <Arranger /> : null}
-            {active && view === 'automation' ? <AutomationLaneEditor /> : null}
+            {active && view === 'drums' ? deferredEditor(loadDrumGrid, 'ドラム') : null}
+            {active && view === 'arranger' ? deferredEditor(loadArranger, 'アレンジ') : null}
+            {active && view === 'automation'
+              ? deferredEditor(loadAutomationLaneEditor, 'オートメーション')
+              : null}
             {active && view === 'tempoMap' ? (
               <>
-                <TempoMapEditor />
-                <SongLengthPanel />
+                {deferredEditor(loadTempoMapEditor, 'テンポ / 拍子')}
+                {deferredEditor(loadSongLengthPanel, '曲の長さ')}
               </>
             ) : null}
-            {active && view === 'comping' ? <TakeCompEditor /> : null}
+            {active && view === 'comping' ? deferredEditor(loadTakeCompEditor, 'テイク編集') : null}
           </div>
         );
       })}
