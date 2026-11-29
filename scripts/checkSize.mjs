@@ -70,24 +70,38 @@ async function totalRawAndGzip(files) {
   return { raw, gzip };
 }
 
-// 起動時 JS = dist/index.html が <script src> / <link rel=modulepreload> で参照するファイル。
-// Vite の manifest を有効にするとビルド設定(release-preflight の固定値)が変わるため、HTML から直接読む。
-// 動的 import() のチャンクは含まれない。
-async function initialJsFiles() {
-  const html = await readFile(join(root, 'dist', 'index.html'), 'utf8');
-  const refs = new Set();
+// 起動時 JS = dist/index.html の <script src>(entry)と <link rel=modulepreload>、さらに entry から
+// 静的 import / re-export(`import x from"./a.js"`, `import"./a.js"`, `export{x}from"./a.js"`)で
+// 辿れるファイルすべて(重複は 1 回だけ数える)。preload リンクだけだと、リンクの無い静的 import を取りこぼす。
+// 動的 import() は設計上「遅延」として数えない。起動直後に無条件で動的 import() するコードは、この検査では見えない。
+// Vite の manifest を有効にするとビルド設定(release-preflight の固定値)が変わるため、HTML とビルド済み JS から直接読む。
+const STATIC_IMPORT = /(?:\bimport|\bexport)\s*(?:[^'"()`;]*?\bfrom\s*)?["'](\.{1,2}\/[^"']+\.js)["']/g;
+
+export async function initialJsFiles(distDir) {
+  const html = await readFile(join(distDir, 'index.html'), 'utf8');
+  const queue = [];
   for (const match of html.matchAll(/<(?:script|link)\b[^>]*>/g)) {
     const tag = match[0];
     if (!/<script\b/.test(tag) && !/rel="modulepreload"/.test(tag)) continue;
     const ref = /(?:src|href)="([^"]+\.js)"/.exec(tag);
-    if (ref) refs.add(join(root, 'dist', ref[1].replace(/^\//, '')));
+    if (ref) queue.push(join(distDir, ref[1].replace(/^\//, '')));
   }
-  if (refs.size === 0) throw new Error('No initial JS found in dist/index.html.');
-  return [...refs];
+  if (queue.length === 0) throw new Error('No initial JS found in dist/index.html.');
+  const seen = new Set();
+  while (queue.length > 0) {
+    const file = queue.pop();
+    if (seen.has(file)) continue;
+    seen.add(file);
+    const code = await readFile(file, 'utf8');
+    for (const match of code.matchAll(STATIC_IMPORT)) {
+      queue.push(resolve(dirname(file), match[1]));
+    }
+  }
+  return [...seen];
 }
 
 async function checkWebAssets() {
-  const initial = await totalRawAndGzip(await initialJsFiles());
+  const initial = await totalRawAndGzip(await initialJsFiles(join(root, 'dist')));
   assertBudget('web JS gzip initial load', initial.gzip, budgets.jsInitialGzip);
   const js = await totalRawAndGzip(await listAssetFiles('.js'));
   const css = await totalRawAndGzip(await listAssetFiles('.css'));
@@ -98,9 +112,11 @@ async function checkWebAssets() {
   assertBudget('web CSS gzip total', css.gzip, budgets.cssGzip);
 }
 
-try {
-  await checkWebAssets();
-} catch (error) {
-  console.error(error instanceof Error ? error.message : error);
-  process.exitCode = 1;
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  try {
+    await checkWebAssets();
+  } catch (error) {
+    console.error(error instanceof Error ? error.message : error);
+    process.exitCode = 1;
+  }
 }
