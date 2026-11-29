@@ -2,6 +2,12 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useStore } from "../../state/store";
 import {
+  recordRecentNoteOff,
+  recordRecentNoteOn,
+  releaseAllRecentNotes,
+} from "../../state/retrospectiveCapture";
+import { useStepInput } from "../../state/stepInput";
+import {
   holdNote,
   releaseHeldNote,
   releaseHeldNotesMatching,
@@ -85,6 +91,7 @@ export function MidiKeyboardControl() {
     listeningRef.current?.stop();
     listeningRef.current = null;
     releaseHeldNotesMatching(MIDI_ID_PREFIX);
+    releaseAllRecentNotes(MIDI_ID_PREFIX);
   };
 
   useEffect(() => () => teardown(), []);
@@ -121,12 +128,16 @@ export function MidiKeyboardControl() {
                 : null,
             );
           },
-          onDisconnect: () => releaseHeldNotesMatching(MIDI_ID_PREFIX),
+          onDisconnect: () => {
+            releaseHeldNotesMatching(MIDI_ID_PREFIX);
+            releaseAllRecentNotes(MIDI_ID_PREFIX);
+          },
           onNote: (inputId, note) => {
             // One id per device, channel and key: held independently, and never clashes with PC-key ids (event.code).
             const id = `${MIDI_ID_PREFIX}${inputId}:${note.channel}:${note.pitch}`;
             if (note.type === "noteOff") {
               releaseHeldNote(id);
+              recordRecentNoteOff(id);
               return;
             }
             const state = useStore.getState();
@@ -135,6 +146,13 @@ export function MidiKeyboardControl() {
             );
             if (!track || track.type !== "instrument") return;
             holdNote(id, track.instrument, note.pitch, note.velocity);
+            if (
+              state.audioRecordingOperationId === null &&
+              !state.midiRecordingActive &&
+              !useStepInput.getState().active
+            ) {
+              recordRecentNoteOn(id, note.pitch, note.velocity);
+            }
           },
         },
       );
@@ -209,7 +227,7 @@ export function MidiKeyboardControl() {
             {message && <p role="status">{message}</p>}
             {active && (
               <p className="midi-keyboard__hint">
-                選んだ楽器トラックの音が、鍵盤を押している間だけ鳴ります(録音はまだできません)。
+                選んだ楽器トラックの音が、鍵盤を押している間だけ鳴ります。弾いた直後はピアノロールの「ゆらぎ…」から「今の演奏を拾う」で取り込めます。
               </p>
             )}
           </div>,

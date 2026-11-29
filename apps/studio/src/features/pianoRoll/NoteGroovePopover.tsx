@@ -1,5 +1,6 @@
 import { useId, useState } from 'react';
 import { useStore } from '../../state/store';
+import { captureRecentPerformance, useRecentPerformance } from '../../state/retrospectiveCapture';
 import { useStepInput } from '../../state/stepInput';
 import { NoteToolsSection } from './NoteToolsSection';
 import { StepInputSection } from './StepInputSection';
@@ -35,6 +36,10 @@ export function NoteGroovePopover({ clipId, noteIds, gridSnap, onAnnounce, onSte
   const panelId = useId();
   const [open, setOpen] = useState(false);
   const recording = useStore((state) => state.audioRecordingOperationId !== null);
+  const anyRecording = useStore(
+    (state) => state.audioRecordingOperationId !== null || state.midiRecordingActive,
+  );
+  const hasRecentNotes = useRecentPerformance((state) => state.hasNotes);
   const stepActive = useStepInput((state) => state.active && state.clipId === clipId);
   const idle = recording || noteIds.length === 0;
 
@@ -128,6 +133,25 @@ export function NoteGroovePopover({ clipId, noteIds, gridSnap, onAnnounce, onSte
           }}
         />
         <StepInputSection clipId={clipId} onAnnounce={onAnnounce} onStarted={onStepStarted} />
+        <div role="group" aria-label="今の演奏を拾う" className="pr__step-input">
+          <button
+            type="button"
+            disabled={anyRecording}
+            onClick={() => {
+              const result = captureRecentPerformance(clipId);
+              const message = result.ok ? result.message : result.reason;
+              setNotice(message);
+              onAnnounce(message);
+            }}
+          >
+            今の演奏を拾う
+          </button>
+          <small>
+            {hasRecentNotes
+              ? '直前に PC 鍵盤や MIDI キーボードで弾いた演奏を、このクリップへ取り込めます(元に戻すで取り消せます)。'
+              : '録音ボタンを押さずに PC 鍵盤や MIDI キーボードで弾いた直前の演奏を拾えます(履歴はこの画面のメモリ内だけで保持します)。'}
+          </small>
+        </div>
         <small id={statusId} role="status">
           {notice || 'ノートを選ぶと使えます。押すたびに違うゆれ方になり、元に戻すで取り消せます。'}
         </small>
