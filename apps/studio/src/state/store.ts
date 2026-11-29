@@ -50,6 +50,7 @@ import {
 import { getScalePitchClasses } from '@cts/theory-engine';
 import { createDefaultProject } from './defaultProject';
 import { nowIso, uid } from './ids';
+import { addNoteLoopProblem } from './loopPeriod';
 import { publishAppEvent } from './appEvents';
 import { type SaveFailureCode, toSaveFailure } from './persistence';
 import {
@@ -326,6 +327,8 @@ export type StoreState = {
   audioRecordingOperationId: number | null;
   midiRecordingActive: boolean;
   midiRecordingStopFailure: MidiRecordingRefusal | null;
+  /** 直前のテイクで、繰り返しの長さを超えた音を入れなかった・短くしたときのお知らせ。 */
+  midiRecordingLoopNotice: string | null;
   /** Runtime-only single-input destination. Never serialized into the Project. */
   armedAudioTrackId: string | null;
   /** Runtime-only host device preference. Never serialized into the Project. */
@@ -2821,6 +2824,7 @@ export function createStudioStore(
     audioRecordingOperationId: null,
     midiRecordingActive: false,
     midiRecordingStopFailure: null,
+    midiRecordingLoopNotice: null,
     armedAudioTrackId: null,
     preferredMicrophoneInputDeviceId: null,
     recordingLatencyCompensationMode: 'estimated',
@@ -2996,6 +3000,8 @@ export function createStudioStore(
     // --- notes ---
     addNote: (clipId, note) => {
       const project = get().project;
+      // 繰り返すクリップは、足した音で繰り返しの長さが変わるなら足さない(理由は呼び出し側が addNoteLoopProblem で出す)。
+      if (addNoteLoopProblem(project, clipId, note) !== null) return;
       const track = trackOfClip(project, clipId);
       const ownerId = clipContentOwnerId(project, clipId);
       if (!track || !ownerId) return;
@@ -3902,7 +3908,7 @@ export function createStudioStore(
       }
       midiTake = started.session;
       midiTakeElapsed = elapsed;
-      set({ midiRecordingActive: true });
+      set({ midiRecordingActive: true, midiRecordingLoopNotice: null });
       return started;
     },
     feedMidiRecording: (event) => {
@@ -3924,6 +3930,7 @@ export function createStudioStore(
         return retainMidiTake(refuseMidiRecording('project-busy'));
       }
       clearMidiTake();
+      set({ midiRecordingLoopNotice: result.loopNotice });
       return result;
     },
     finalizeMidiRecording: () => {

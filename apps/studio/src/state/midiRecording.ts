@@ -14,6 +14,7 @@ import {
   type NoteEvent,
   type Project,
 } from '@cts/project-model';
+import { keptLoopPeriodBeats, loopPeriodTrimNotice } from './loopPeriod';
 import { exactTicks, roundedNoteTickSpan, tickSpansOverlap, withOwnerNotes } from './noteEditActions';
 
 export type MidiRecordingOptions = Readonly<{
@@ -32,7 +33,7 @@ export type MidiRecordingEvent = Readonly<{
   timeSec: number;
 }>;
 
-export type DropReason = 'pitch-out-of-range' | 'zero-length' | 'outside-clip' | 'same-pitch-overlap' | 'invalid';
+export type DropReason = 'pitch-out-of-range' | 'zero-length' | 'outside-clip' | 'same-pitch-overlap' | 'beyond-loop' | 'invalid';
 type Drops = Partial<Record<DropReason, number>>;
 
 export type MidiRecordingStopped = Readonly<{
@@ -42,6 +43,8 @@ export type MidiRecordingStopped = Readonly<{
   droppedCount: number;
   droppedByReason: Drops;
   recordedNoteIds: readonly string[];
+  /** 「繰り返す」のクリップで、繰り返しの長さを超えた音を入れなかった・短くしたときのお知らせ。なければ null。 */
+  loopNotice: string | null;
   rangeStartTick: number;
   rangeEndTick: number;
 }>;
@@ -376,6 +379,10 @@ export function stopMidiRecording(
       addSpan(note.pitch, roundedNoteTickSpan(clip.startBeat + note.startBeat, note.durationBeats));
     }
     const droppedByReason = { ...session.drops };
+    // 繰り返すクリップは、すでにある音で決まる繰り返しの長さを録音で変えない。
+    const loopPeriodBeats = keptLoopPeriodBeats(project, clip.id);
+    const loopPeriodTicks = loopPeriodBeats === null ? null : Math.round(loopPeriodBeats * PPQ);
+    let loopTrimmed = false;
     const accepted: Array<Omit<NoteEvent, 'id'>> = [];
     for (const note of captured.sort((a, b) => a.order - b.order)) {
       const grid = session.autoQuantize;
@@ -386,6 +393,18 @@ export function stopMidiRecording(
       // Subtract before adding back to the start, allowing for rounding at clip end.
       if (startBeat + durationBeats > clip.lengthBeats) {
         durationBeats -= Number.EPSILON * clip.lengthBeats;
+      }
+      if (loopPeriodTicks !== null && startBeat >= 0 && remainingBeats > 0 && durationBeats > 0) {
+        const startTick = Math.round(startBeat * PPQ);
+        if (startTick >= loopPeriodTicks) {
+          countDrop(droppedByReason, 'beyond-loop');
+          loopTrimmed = true;
+          continue;
+        }
+        if (Math.round((startBeat + durationBeats) * PPQ) > loopPeriodTicks) {
+          durationBeats = (loopPeriodTicks - startTick) / PPQ;
+          loopTrimmed = true;
+        }
       }
       const span = [start, start + Math.round(durationBeats * PPQ)] as const;
       if (startBeat < 0 || remainingBeats <= 0) countDrop(droppedByReason, 'outside-clip');
@@ -413,6 +432,7 @@ export function stopMidiRecording(
       droppedCount: Object.values(droppedByReason).reduce((total, count) => total + count, 0),
       droppedByReason,
       recordedNoteIds: validated.recorded.map((note) => note.id),
+      loopNotice: loopTrimmed && loopPeriodBeats !== null ? loopPeriodTrimNotice(loopPeriodBeats) : null,
       rangeStartTick,
       rangeEndTick,
     };

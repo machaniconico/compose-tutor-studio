@@ -61,6 +61,9 @@ describe('piano roll selection edits', () => {
   it('announces how many notes were skipped to preserve their loop', () => {
     const state = useStore.getState();
     const clip = state.project.tracks.find((track) => track.name === 'Melody')!.clips[0]!;
+    // 繰り返しをオンにすると音を足して長さを変えられないので、先に音を入れる。
+    state.addNote(clip.id, { pitch: 60, startBeat: 0.14, durationBeats: 0.5, velocity: 90 });
+    state.addNote(clip.id, { pitch: 64, startBeat: 1.14, durationBeats: 0.5, velocity: 90 });
     state.applyProjectChange((project) => ({
       ...project,
       tracks: project.tracks.map((track) => ({
@@ -68,8 +71,6 @@ describe('piano roll selection edits', () => {
         clips: track.clips.map((entry) => entry.id === clip.id ? { ...entry, loop: true } : entry),
       })),
     }));
-    state.addNote(clip.id, { pitch: 60, startBeat: 0.14, durationBeats: 0.5, velocity: 90 });
-    state.addNote(clip.id, { pitch: 64, startBeat: 1.14, durationBeats: 0.5, velocity: 90 });
     state.selectClip(clip.id);
     state.selectNotes(useStore.getState().project.tracks.find((track) => track.name === 'Melody')!
       .clips[0]!.notes!.map((note) => note.id));

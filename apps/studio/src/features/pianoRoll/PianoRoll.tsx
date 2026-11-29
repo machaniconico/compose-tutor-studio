@@ -64,6 +64,7 @@ import {
   type TransposeAmount,
 } from '../../state/noteEditActions';
 import { getNoteClipboard, useNoteClipboard } from '../../state/noteClipboard';
+import { addNoteLoopProblem } from '../../state/loopPeriod';
 import { nudgeSelectedNotes } from '../../state/noteToolActions';
 
 /** 矢印キーで動かす半音の数(↑↓ = 1 半音、Shift+↑↓ = 1 オクターブ)。 */
@@ -948,6 +949,12 @@ export function PianoRoll() {
       let pitch = clampPitch(yToPitch(y, rowHeight));
       if (editor.scaleSnap) pitch = clampPitch(snapPitchToPitchClasses(pitch, scaleInfo.scalePcs));
       const beforeIds = new Set((clip.notes ?? []).map((note) => note.id));
+      const loopProblem = addNoteLoopProblem(useStore.getState().project, clip.id, { startBeat: beat, durationBeats });
+      if (loopProblem !== null) {
+        setEditMessage(loopProblem);
+        setKeyboardAnnouncement(loopProblem);
+        return;
+      }
       addNote(clip.id, {
         pitch,
         startBeat: beat,
@@ -1283,6 +1290,15 @@ export function PianoRoll() {
           return;
         }
         const beforeIds = new Set(notes.map((note) => note.id));
+        const loopProblem = addNoteLoopProblem(useStore.getState().project, clip.id, {
+          startBeat: keyboardCursor.startBeat,
+          durationBeats,
+        });
+        if (loopProblem !== null) {
+          setEditMessage(loopProblem);
+          setKeyboardAnnouncement(loopProblem);
+          return;
+        }
         addNote(clip.id, {
           pitch: keyboardCursor.pitch,
           startBeat: keyboardCursor.startBeat,

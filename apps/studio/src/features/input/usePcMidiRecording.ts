@@ -12,6 +12,7 @@ const dropLabels: Record<DropReason, string> = {
   'zero-length': '短すぎて長さがつかなかった',
   'outside-clip': '音の始まりがクリップの外',
   'same-pitch-overlap': '同じ高さの音が重なった',
+  'beyond-loop': '繰り返しの長さの外',
   invalid: 'クリップに入れられなかった',
 };
 
@@ -21,7 +22,8 @@ function describeTake(result: MidiRecordingStopped): string {
     return count ? [`${label}（${count}音）`] : [];
   });
   const summary = result.changed ? '録音を反映しました。' : 'クリップはそのままです。';
-  return `${summary} 入らなかった音は ${result.droppedCount} 音です。${details.join('、')}`;
+  const notice = result.loopNotice === null ? '' : ` ${result.loopNotice}`;
+  return `${summary} 入らなかった音は ${result.droppedCount} 音です。${details.join('、')}${notice}`;
 }
 
 export function usePcMidiRecording(playing: boolean) {
@@ -63,7 +65,9 @@ export function usePcMidiRecording(playing: boolean) {
   }), [releaseClock]);
 
   useEffect(() => {
-    if (!playing && runtime.current && useStore.getState().finalizeMidiRecording()) setStatus('');
+    if (!playing && runtime.current && useStore.getState().finalizeMidiRecording()) {
+      setStatus(useStore.getState().midiRecordingLoopNotice ?? '');
+    }
   }, [playing]);
 
   useEffect(() => () => {
