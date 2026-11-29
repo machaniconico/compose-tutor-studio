@@ -1,6 +1,4 @@
-import { clipContentOwnerId, midiClipNaturalPatternLength, PPQ, type NoteEvent, type Project } from '@cts/project-model';
-
-const ticks = (beats: number): number => Math.round(beats * PPQ);
+import { clipContentOwnerId, midiClipNaturalPatternLength, type NoteEvent, type Project } from '@cts/project-model';
 
 function beatsLabel(beats: number): string {
   return String(Number(beats.toFixed(2)));
@@ -39,6 +37,6 @@ export function addNoteLoopProblem(
   note: Pick<NoteEvent, 'startBeat' | 'durationBeats'>,
 ): string | null {
   const period = keptLoopPeriodBeats(project, clipId);
-  if (period === null || ticks(note.startBeat + note.durationBeats) <= ticks(period)) return null;
+  if (period === null || note.startBeat + note.durationBeats <= period) return null;
   return `「繰り返す」がオンのクリップでは、繰り返しの長さ(${beatsLabel(period)} 拍)を超える音は足せません。繰り返しを広げるには、先に『繰り返す』を切ってください。`;
 }

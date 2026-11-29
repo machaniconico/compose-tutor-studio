@@ -22,8 +22,7 @@ function describeTake(result: MidiRecordingStopped): string {
     return count ? [`${label}（${count}音）`] : [];
   });
   const summary = result.changed ? '録音を反映しました。' : 'クリップはそのままです。';
-  const notice = result.loopNotice === null ? '' : ` ${result.loopNotice}`;
-  return `${summary} 入らなかった音は ${result.droppedCount} 音です。${details.join('、')}${notice}`;
+  return `${summary} 入らなかった音は ${result.droppedCount} 音です。${details.join('、')}`;
 }
 
 export function usePcMidiRecording(playing: boolean) {
@@ -65,9 +64,7 @@ export function usePcMidiRecording(playing: boolean) {
   }), [releaseClock]);
 
   useEffect(() => {
-    if (!playing && runtime.current && useStore.getState().finalizeMidiRecording()) {
-      setStatus(useStore.getState().midiRecordingLoopNotice ?? '');
-    }
+    if (!playing && runtime.current && useStore.getState().finalizeMidiRecording()) setStatus('');
   }, [playing]);
 
   useEffect(() => () => {

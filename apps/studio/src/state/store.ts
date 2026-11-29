@@ -3930,7 +3930,13 @@ export function createStudioStore(
         return retainMidiTake(refuseMidiRecording('project-busy'));
       }
       clearMidiTake();
-      set({ midiRecordingLoopNotice: result.loopNotice });
+      // どの経路でテイクが終わっても、いつも表示されている通知欄(App)に出す。
+      set((state) => ({
+        midiRecordingLoopNotice: result.loopNotice,
+        persistenceNotice: result.loopNotice === null
+          ? state.persistenceNotice
+          : { kind: 'warning', message: result.loopNotice },
+      }));
       return result;
     },
     finalizeMidiRecording: () => {

@@ -60,6 +60,7 @@ const refusalMessages = {
   'start-outside-loop': '録音の開始位置をループの内側に置いてください。',
   'audio-recording-active': '音声の録音を止めてから、MIDI 録音を始めてください。',
   'midi-recording-active': 'MIDI 録音はすでに始まっています。',
+  'replace-in-loop': '繰り返すクリップでは『音を重ねる』だけ使えます。『録音した範囲を置き換える』を使うには、先に『繰り返す』を切ってください。',
   'project-busy': '曲の処理が終わってから、もう一度試してください。',
   'project-too-large': '録音を反映するとプロジェクトの保存上限を超えます。',
   'project-invalid': '現在のプロジェクトの内容を検証できないため、録音を反映できません。',
@@ -152,6 +153,8 @@ export function startMidiRecording(
     if (clip.type !== 'midi') return refuseMidiRecording('clip-not-midi');
     if (Object.hasOwn(clip, 'aliasOf') && clip.aliasOf !== undefined) return refuseMidiRecording('clip-is-link');
     if (exactTicks(clip.startBeat) === null) return refuseMidiRecording('clip-start-off-tick');
+    // 置き換えは、残す音の最大の終わりを縮めて繰り返しの長さを変えうるので、繰り返すクリップでは使えない。
+    if (mode === 'replace' && keptLoopPeriodBeats(project, clipId) !== null) return refuseMidiRecording('replace-in-loop');
 
     const musicalTime = compileMusicalTime(project);
     const startSeconds = beatToSecondsAt(musicalTime, startBeat);
@@ -381,7 +384,6 @@ export function stopMidiRecording(
     const droppedByReason = { ...session.drops };
     // 繰り返すクリップは、すでにある音で決まる繰り返しの長さを録音で変えない。
     const loopPeriodBeats = keptLoopPeriodBeats(project, clip.id);
-    const loopPeriodTicks = loopPeriodBeats === null ? null : Math.round(loopPeriodBeats * PPQ);
     let loopTrimmed = false;
     const accepted: Array<Omit<NoteEvent, 'id'>> = [];
     for (const note of captured.sort((a, b) => a.order - b.order)) {
@@ -394,16 +396,25 @@ export function stopMidiRecording(
       if (startBeat + durationBeats > clip.lengthBeats) {
         durationBeats -= Number.EPSILON * clip.lengthBeats;
       }
-      if (loopPeriodTicks !== null && startBeat >= 0 && remainingBeats > 0 && durationBeats > 0) {
-        const startTick = Math.round(startBeat * PPQ);
-        if (startTick >= loopPeriodTicks) {
+      if (loopPeriodBeats !== null && startBeat >= 0 && remainingBeats > 0) {
+        // 繰り返しの長さの判定は、クリップの終わりでの切り詰めとは別に、拍の実数で行う(丸めで長さが伸びないように)。
+        if (startBeat >= loopPeriodBeats) {
           countDrop(droppedByReason, 'beyond-loop');
           loopTrimmed = true;
           continue;
         }
-        if (Math.round((startBeat + durationBeats) * PPQ) > loopPeriodTicks) {
-          durationBeats = (loopPeriodTicks - startTick) / PPQ;
+        if (startBeat + (note.endTick - note.startTick) / PPQ > loopPeriodBeats) loopTrimmed = true;
+        if (startBeat + durationBeats > loopPeriodBeats) {
+          durationBeats = loopPeriodBeats - startBeat;
+          for (let i = 0; i < 8 && startBeat + durationBeats > loopPeriodBeats; i += 1) {
+            durationBeats -= Number.EPSILON * Math.max(1, loopPeriodBeats);
+          }
+        }
+        // 切り詰めたあとで 1 tick に満たない音は入れない。
+        if (durationBeats * PPQ < 1) {
+          countDrop(droppedByReason, 'zero-length');
           loopTrimmed = true;
+          continue;
         }
       }
       const span = [start, start + Math.round(durationBeats * PPQ)] as const;

@@ -2,6 +2,7 @@ import { MemoryProjectRepository } from '@cts/project-persistence';
 import { describe, expect, it } from 'vitest';
 import { PPQ, type Project } from '@cts/project-model';
 import { pasteNotesIntoProject, stepInsertNoteInProject } from '../src/state/noteEditActions';
+import { startMidiRecording } from '../src/state/midiRecording';
 import { createStudioStore } from '../src/state/store';
 import { clock, makeProject, melodyClip, off, on, options, runTake, ticksOf } from './acceptance/p42-helpers';
 
@@ -124,5 +125,63 @@ describe('step input and paste on a looping clip', () => {
     const id = melodyClip(project).id;
     expect(stepInsertNoteInProject(project, id, 62, 3 * PPQ, PPQ).ok).toBe(true);
     expect(pasteNotesIntoProject(project, id, board, 3 * PPQ, nextId).ok).toBe(true);
+  });
+});
+
+describe('loop period edge cases', () => {
+  async function storeWith(project: Project) {
+    const store = createStudioStore(new MemoryProjectRepository(clock));
+    expect(await store.getState().replaceProject(project)).toBe(true);
+    return store;
+  }
+
+  it('refuses Replace mode at start on a looping clip with notes, and still allows Overdub', () => {
+    const project = loopProject(true);
+    const refused = startMidiRecording(project, options(project, { mode: 'replace' }));
+    expect(refused.ok).toBe(false);
+    expect(refused.ok ? '' : refused.message).toContain('音を重ねる');
+    expect(startMidiRecording(project, options(project, { mode: 'overdub' })).ok).toBe(true);
+    const plain = loopProject(false);
+    expect(startMidiRecording(plain, options(plain, { mode: 'replace' })).ok).toBe(true);
+    const empty = loopProject(true, false);
+    expect(startMidiRecording(empty, options(empty, { mode: 'replace' })).ok).toBe(true);
+  });
+
+  it('shows the notice in the always-mounted notice slot when the take ends after stop(true)', async () => {
+    const store = await storeWith(loopProject(true));
+    expect(store.getState().startMidiRecording(options(store.getState().project)).ok).toBe(true);
+    for (const event of events) store.getState().feedMidiRecording(event);
+    store.getState().stop(true);
+    expect(store.getState().finalizeMidiRecording()).toBe(true);
+    expect(store.getState().persistenceNotice?.message).toContain('繰り返しの長さ(2 拍)を超えた音は入れませんでした');
+  });
+
+  it('notifies when clip-end trimming would have cut the same note (clip length = period)', () => {
+    const project = makeProject({ clipLengthBeats: 2, notes: [{ pitch: 60, startBeat: 0, durationBeats: 2 }] });
+    melodyClip(project).loop = true;
+    const result = runTake(project, options(project), [on(62, 0.5), off(62, 1.5)], 1.5);
+    expect(result.loopNotice).toContain('繰り返しの長さ(2 拍)');
+  });
+
+  it('drops a note that is shorter than one tick after all trimming', () => {
+    const period = 1 + 0.75 / 480;
+    const project = makeProject({ clipLengthBeats: period, notes: [{ pitch: 60, startBeat: 0, durationBeats: period }] });
+    melodyClip(project).loop = true;
+    const result = runTake(project, options(project), [on(62, 0.5), off(62, 1.0)], 1.0);
+    expect(melodyClip(result.project).notes).toHaveLength(1);
+    expect(result.droppedByReason).toEqual({ 'zero-length': 1 });
+    expect(result.loopNotice).not.toBeNull();
+  });
+
+  it('never lets float rounding grow the period', async () => {
+    const period = 1.9999999999999998;
+    const project = makeProject({ notes: [{ pitch: 60, startBeat: 0, durationBeats: period }] });
+    melodyClip(project).loop = true;
+    const take = runTake(project, options(project), [on(62, 0.5), off(62, 1.0)], 1.0);
+    for (const note of melodyClip(take.project).notes ?? []) expect(note.startBeat + note.durationBeats).toBeLessThanOrEqual(period);
+    const store = await storeWith(project);
+    const clipId = melodyClip(store.getState().project).id;
+    store.getState().addNote(clipId, { pitch: 64, startBeat: 1, durationBeats: 1, velocity: 90 });
+    expect(melodyClip(store.getState().project).notes).toHaveLength(1);
   });
 });
