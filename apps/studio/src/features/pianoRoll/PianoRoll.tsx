@@ -53,6 +53,7 @@ import {
 } from '../../state/editorActions';
 import { NoteGroovePopover } from './NoteGroovePopover';
 import { noteExceedsRepeatLimitReason } from '../../state/repeatClipLimit';
+import { clearRecentPerformance } from '../../state/retrospectiveCapture';
 import { stepInputBack, stepInputPlay, stepInputRest, stopStepInput, useStepInput } from '../../state/stepInput';
 import {
   FIT_TO_SCALE_HELP,
@@ -682,7 +683,10 @@ export function PianoRoll() {
     const { clipId } = useStepInput.getState();
     if (clipId !== null && clipId !== (clip?.id ?? null)) stopStepInput();
   }, [clip?.id]);
-  useEffect(() => stopStepInput, [activationId]);
+  useEffect(() => () => {
+    stopStepInput();
+    clearRecentPerformance();
+  }, [activationId]);
   useEffect(() => {
     if (!stepActive) return;
     function onStepKey(e: KeyboardEvent) {

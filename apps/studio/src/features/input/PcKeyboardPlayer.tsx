@@ -3,6 +3,7 @@ import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 're
 import { createPortal } from 'react-dom';
 import { useStore } from '../../state/store';
 import { DISCARD_MIDI_TAKE_LABEL } from '../../state/midiRecording';
+import { recordRecentNoteOff, recordRecentNoteOn, releaseAllRecentNotes } from '../../state/retrospectiveCapture';
 import { stepInputPlay, useStepInput } from '../../state/stepInput';
 import { pushToast } from '../../state/tutorialBridge';
 import { holdNote, releaseHeldNote, stopPreview } from '../../audio/livePreview';
@@ -44,6 +45,7 @@ function useKeyboardPlaying(active: boolean, noteInput: MidiRecordingNoteInput):
     };
     const releaseAll = () => {
       stopPreview();
+      releaseAllRecentNotes('pc:');
       for (const code of recordedKeys.keys()) finishKey(code);
     };
     const unsubscribe = useStore.subscribe((state, previous) => {
@@ -83,7 +85,8 @@ function useKeyboardPlaying(active: boolean, noteInput: MidiRecordingNoteInput):
       }).find((candidate) => candidate.code === event.code);
       if (assignment?.pitch == null) return;
       holdNote(event.code, track.instrument, assignment.pitch);
-      if (useStore.getState().midiRecordingActive) {
+      const currentState = useStore.getState();
+      if (currentState.midiRecordingActive) {
         // One rule when both are on: the take wins and step input is refused (it never inserts during a take).
         recordedKeys.set(event.code, assignment.pitch);
         noteInput({ type: 'on', pitch: assignment.pitch, velocity: 90 });
@@ -92,6 +95,9 @@ function useKeyboardPlaying(active: boolean, noteInput: MidiRecordingNoteInput):
         // The key-down only (the repeat case returned above); failures are told, not silent.
         const result = stepInputPlay(assignment.pitch);
         if (!result.ok) pushToast(result.message, 'info');
+      } else if (currentState.audioRecordingOperationId === null) {
+        // 録音・ステップ入力中でない自由演奏は、メモリ内の直前バッファへ控えておく。
+        recordRecentNoteOn(`pc:${event.code}`, assignment.pitch, 90);
       }
     };
     // Key-up always releases, whatever the focus or modifiers are by then.
@@ -100,6 +106,7 @@ function useKeyboardPlaying(active: boolean, noteInput: MidiRecordingNoteInput):
       if (event.metaKey || event.ctrlKey || event.altKey) releaseAll();
       else {
         releaseHeldNote(event.code);
+        recordRecentNoteOff(`pc:${event.code}`);
         finishKey(event.code);
       }
     };
