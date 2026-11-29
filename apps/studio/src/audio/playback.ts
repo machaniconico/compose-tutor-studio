@@ -2189,8 +2189,11 @@ async function createRuntimeSessionImpl(
       contextGeneration,
       routingPlan,
       scheduleEvents,
-      scheduleProject: project,
-      topologyBaseline: project,
+      // Live edits compare against the store Project this session follows,
+      // not the audition projection it plays (an A/B "before correction"
+      // audition bypasses one clip's pitch correction in projectSnapshot).
+      scheduleProject: persistedProject,
+      topologyBaseline: persistedProject,
       noteSources: scheduleNoteSources,
       planTail: loop ? null : planTail,
       plannedTail: { tailSeconds: 0, postLimiterTailSeconds: 0 },

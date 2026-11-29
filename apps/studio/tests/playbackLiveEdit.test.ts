@@ -109,11 +109,33 @@ vi.mock('../src/audio/drums', () => ({
   },
 }));
 
+// The "ピッチ補正前" A/B audition plays a projected Project whose selected
+// clip bypasses pitch correction (a topology field). The mock reproduces that
+// shape without the audio-clip DSP path.
+vi.mock('../src/audio/audioWarpAudition', () => ({
+  projectForAudioWarpAudition: (project: Project, bypassClipId: string | null): Project =>
+    bypassClipId === null ? project : {
+      ...project,
+      tracks: project.tracks.map((track) => ({
+        ...track,
+        clips: track.clips.map((clip) => (clip.id !== bypassClipId ? clip : {
+          ...clip,
+          audioWarp: { bypassedForAudition: true } as unknown as Clip['audioWarp'],
+        })),
+      })),
+    },
+}));
+
+vi.mock('../src/audio/audioWarpAudition', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../src/audio/audioWarpAudition')>();
+  return { ...actual, projectForAudioWarpAudition: vi.fn(actual.projectForAudioWarpAudition) };
+});
 vi.mock('../src/audio/events', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../src/audio/events')>();
   return { ...actual, buildScheduleEvents: vi.fn(actual.buildScheduleEvents) };
 });
 
+import { projectForAudioWarpAudition } from '../src/audio/audioWarpAudition';
 import { buildScheduleEvents } from '../src/audio/events';
 import {
   applyRuntimeScheduleContentEdit,
@@ -787,6 +809,65 @@ describe('note edits after a read-mode mixer commit kept the session (live-edit 
     expect(store().transport.phase).toBe('stopped');
     expect(store().transport.audioIssue).toBe('interrupted');
     expect(rec.disposed).toBeGreaterThan(0);
+  });
+});
+
+describe('playback of an A/B audition (live-edit fix B5c)', () => {
+  it('ピッチ補正前の試聴中でも再生が始まり、止まらない - live-edit fix B5c', async () => {
+    setClips([melody(TWO_NOTES_THEN_TAIL)]);
+    useStore.setState({ audioWarpAuditionClipId: 'clip-live' });
+    const requestId = await play();
+    await runFor(0.5);
+
+    expect(store().transport.phase).toBe('playing');
+    expect(store().transport.audioIssue).toBeNull();
+    expect(store().transport.playbackRequestId).toBe(requestId);
+    expect(count(60)).toBe(1);
+
+    editNotes((ns) => ns.filter((n) => n.pitch !== 62));
+    await runFor(3);
+    expect(store().transport.phase).toBe('playing');
+    expect(count(62)).toBe(0);
+    useStore.setState({ audioWarpAuditionClipId: null });
+  });
+});
+
+describe('playback of an A/B audition snapshot (live-edit fix K)', () => {
+  // The 「ピッチ補正前」 audition plays a snapshot whose selected clip has pitch
+  // correction off, while the store Project keeps it on. Stand in for that with
+  // a snapshot that differs from the store in one topology-compared clip field.
+  function auditionOnce(): void {
+    vi.mocked(projectForAudioWarpAudition).mockImplementationOnce((project) => ({
+      ...project,
+      tracks: project.tracks.map((t) => ({
+        ...t,
+        clips: t.clips.map((c) => (c.id === 'clip-live' ? { ...c, gainDb: -3 } : c)),
+      })),
+    }));
+  }
+
+  it('A/B の補正前を試聴しながら再生を始めても、再生は止まらない - live-edit fix K', async () => {
+    setClips([melody(TWO_NOTES_THEN_TAIL)]);
+    auditionOnce();
+    const requestId = await play();
+    await runFor(0.5);
+
+    expect(store().transport.audioIssue).toBeNull();
+    expect(store().transport.phase).toBe('playing');
+    expect(store().transport.playbackRequestId).toBe(requestId);
+  });
+
+  it('A/B の補正前を試聴中の再生でも、ノート編集は反映される - live-edit fix K', async () => {
+    setClips([melody(TWO_NOTES_THEN_TAIL)]);
+    auditionOnce();
+    await play();
+    await runFor(1);
+
+    editNotes((ns) => ns.filter((n) => n.pitch !== 62));
+    await runFor(4);
+
+    expect(store().transport.phase).toBe('playing');
+    expect(count(62)).toBe(0);
   });
 });
 
