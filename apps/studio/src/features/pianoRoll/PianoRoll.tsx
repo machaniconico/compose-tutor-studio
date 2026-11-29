@@ -52,6 +52,7 @@ import {
   removeNotes,
 } from '../../state/editorActions';
 import { NoteGroovePopover } from './NoteGroovePopover';
+import { noteExceedsRepeatLimitReason } from '../../state/repeatClipLimit';
 import { stepInputBack, stepInputPlay, stepInputRest, stopStepInput, useStepInput } from '../../state/stepInput';
 import {
   FIT_TO_SCALE_HELP,
@@ -947,6 +948,12 @@ export function PianoRoll() {
       const beat = Math.min(maximumStart, snapBeat(xToBeat(x, ppb), gridSnap));
       let pitch = clampPitch(yToPitch(y, rowHeight));
       if (editor.scaleSnap) pitch = clampPitch(snapPitchToPitchClasses(pitch, scaleInfo.scalePcs));
+      const repeatReason = noteExceedsRepeatLimitReason(useStore.getState().project, clip.id, beat, durationBeats);
+      if (repeatReason !== null) {
+        setEditMessage(repeatReason);
+        setKeyboardAnnouncement(repeatReason);
+        return;
+      }
       const beforeIds = new Set((clip.notes ?? []).map((note) => note.id));
       addNote(clip.id, {
         pitch,
@@ -1280,6 +1287,17 @@ export function PianoRoll() {
         );
         if (durationBeats < MIN_EVENT_DURATION_BEATS) {
           setKeyboardAnnouncement('この位置にはノートを追加できません。');
+          return;
+        }
+        const repeatReason = noteExceedsRepeatLimitReason(
+          useStore.getState().project,
+          clip.id,
+          keyboardCursor.startBeat,
+          durationBeats,
+        );
+        if (repeatReason !== null) {
+          setEditMessage(repeatReason);
+          setKeyboardAnnouncement(repeatReason);
           return;
         }
         const beforeIds = new Set(notes.map((note) => note.id));

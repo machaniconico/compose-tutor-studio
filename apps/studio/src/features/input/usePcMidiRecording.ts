@@ -11,6 +11,7 @@ const dropLabels: Record<DropReason, string> = {
   'pitch-out-of-range': '使える音の高さの範囲外',
   'zero-length': '短すぎて長さがつかなかった',
   'outside-clip': '音の始まりがクリップの外',
+  'beyond-loop-period': '繰り返し範囲からはみ出した',
   'same-pitch-overlap': '同じ高さの音が重なった',
   invalid: 'クリップに入れられなかった',
 };
