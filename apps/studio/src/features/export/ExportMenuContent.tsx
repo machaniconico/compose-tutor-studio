@@ -1,7 +1,7 @@
 // Export menu in the top bar: MIDI / WAV / project-file export, and project-file
 // import. Surfaces progress + errors as toasts and emits export app events.
 
-import { useEffect, useRef, useState, type MutableRefObject, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type MutableRefObject, type ReactNode } from 'react';
 import { MidiExportError, projectToMidi } from '@cts/midi-io';
 import {
   DEFAULT_MAX_PROJECT_JSON_BYTES,
@@ -63,6 +63,20 @@ import {
 import type { ExportOperation } from './ExportMenu';
 import { Wave5ImportDialog } from './Wave5ImportDialog';
 import { planProjectJsonImport, type ProjectJsonImportInput, type Wave5ConversionOffer } from './wave5Import';
+import {
+  countExportChecklistWarnings,
+  evaluateExportChecklist,
+} from './exportChecklist';
+import {
+  clearExportHistory,
+  formatExportKindJa,
+  formatExportRelativeTimeJa,
+  formatWavExportSettingsJa,
+  getExportKindIcon,
+  loadExportHistory,
+  recordExportHistory,
+  type ExportHistoryEntry,
+} from './exportHistory';
 
 export type ExportMenuContentProps = {
   onDone: () => void;
@@ -301,6 +315,10 @@ export function ExportMenuContent({
   const renderingTrack = activeOperation === 'track-wav-export';
   const renderingStems = activeOperation === 'stem-zip-export';
   const selectedWav = selectedTrackWavAvailability(project, selectedTrackId);
+  const publishHistoryRef = useRef<((entries: ExportHistoryEntry[]) => void) | null>(null);
+  const pushExportHistory = (entries: ExportHistoryEntry[]) => {
+    publishHistoryRef.current?.(entries);
+  };
 
   const exportMidi = async () => {
     const operation = 'midi-export' satisfies ExportOperation;
@@ -321,6 +339,7 @@ export function ExportMenuContent({
         downloadBlob(new Blob([buffer], { type: 'audio/midi' }), fileName);
       }
       publishAppEvent({ type: 'export.midi', payload: { format: 'midi' } });
+      pushExportHistory(recordExportHistory({ kind: 'midi', fileName, projectId: project.id }));
       pushToast('MIDIファイルを書き出しました。', 'success');
     } catch (error) {
       pushToast(midiExportFailureMessage(error), 'error');
@@ -355,6 +374,19 @@ export function ExportMenuContent({
         payload: { format: 'wav', sampleRate: format.sampleRate, bitDepth: format.bitDepth },
       });
       publishLevelsRef.current?.(levelsText);
+      pushExportHistory(
+        recordExportHistory({
+          kind: 'wav',
+          fileName,
+          projectId: project.id,
+          sampleRate: format.sampleRate,
+          bitDepth: format.bitDepth,
+          dither: format.dither,
+          range: exportRange ? 'loop' : 'full',
+          normalize: normalizeRef.current,
+          stems: false,
+        }),
+      );
       pushToast(levelsText ? `WAVファイルを書き出しました。${levelsText}` : 'WAVファイルを書き出しました。', 'success');
     } catch (error) {
       pushToast(wavExportFailureMessage(error), 'error');
@@ -390,6 +422,19 @@ export function ExportMenuContent({
         payload: { format: 'wav', sampleRate: format.sampleRate, bitDepth: format.bitDepth },
       });
       publishLevelsRef.current?.(levelsText);
+      pushExportHistory(
+        recordExportHistory({
+          kind: 'wav',
+          fileName,
+          projectId: project.id,
+          sampleRate: format.sampleRate,
+          bitDepth: format.bitDepth,
+          dither: format.dither,
+          range: exportRange ? 'loop' : 'full',
+          normalize: normalizeRef.current,
+          stems: false,
+        }),
+      );
       pushToast(
         `「${selectedWav.track.name}」をWAVファイルに書き出しました。${levelsText ?? ''}`,
         'success',
@@ -416,6 +461,19 @@ export function ExportMenuContent({
       } else {
         await downloadBlobAndWaitForHandoff(zip, fileName);
       }
+      pushExportHistory(
+        recordExportHistory({
+          kind: 'wav',
+          fileName,
+          projectId: project.id,
+          sampleRate: wavFormatRef.current.sampleRate,
+          bitDepth: wavFormatRef.current.bitDepth,
+          dither: wavFormatRef.current.dither,
+          range: 'full',
+          normalize: false,
+          stems: true,
+        }),
+      );
       pushToast('ステムをZIPファイルに書き出しました。', 'success');
     } catch (error) {
       pushToast(
@@ -444,6 +502,7 @@ export function ExportMenuContent({
       } else {
         downloadBlob(new Blob([json], { type: 'application/json' }), fileName);
       }
+      pushExportHistory(recordExportHistory({ kind: 'project', fileName, projectId: project.id }));
       pushToast('プロジェクトを書き出しました。', 'success');
     } catch {
       pushToast('プロジェクトの書き出しに失敗しました。', 'error');
@@ -552,6 +611,13 @@ export function ExportMenuContent({
           `${stem}${PORTABLE_PROJECT_BUNDLE_EXTENSION}`,
         );
       }
+      pushExportHistory(
+        recordExportHistory({
+          kind: 'portable',
+          fileName: `${stem}${PORTABLE_PROJECT_BUNDLE_EXTENSION}`,
+          projectId: project.id,
+        }),
+      );
       pushToast('音声込みポータブルプロジェクトを書き出しました。', 'success');
     } catch (error) {
       const message = portableProjectBundleFailureMessage(error, 'export');
@@ -779,6 +845,107 @@ export function ExportMenuContent({
                   録音・読み込んだ元の音声素材を含みます。第三者へ渡すと素材も共有されるため、自作音源または共有の許諾がある音源だけを含めてください。アプリが自動で外部送信することはありません。
                 </p>
               </section>
+
+            <ExportChecklistSection project={project} />
+            <ExportHistorySection publishRef={publishHistoryRef} />
     </div>
+  );
+}
+
+function ExportChecklistSection({ project }: { project: Project }) {
+  const checklistItems = useMemo(() => evaluateExportChecklist(project), [project]);
+  const warningCount = useMemo(
+    () => countExportChecklistWarnings(checklistItems),
+    [checklistItems],
+  );
+  return (
+    <section className="export-menu__group" aria-label="書き出し前チェック">
+      <details className="export-checklist-panel">
+        <summary className="export-checklist-panel__summary">
+          <span>書き出し前チェック</span>
+          <span className={`export-checklist__badge${warningCount > 0 ? ' is-warning' : ''}`}>
+            {warningCount > 0 ? `注意 ${warningCount}件` : 'すべてOK'}
+          </span>
+        </summary>
+        <ul className="export-checklist__list">
+          {checklistItems.map((item) => (
+            <li
+              key={item.id}
+              className={`export-checklist__item${item.level === 'warning' ? ' export-checklist__item--warning' : ''}`}
+            >
+              <span
+                className={`export-checklist__badge${item.level === 'warning' ? ' is-warning' : ''}`}
+              >
+                {item.level === 'warning' ? '注意' : 'OK'}
+              </span>
+              <div className="export-checklist__text">
+                <p className="export-checklist__title">{item.title}</p>
+                <p className="export-checklist__advice">{item.advice}</p>
+              </div>
+            </li>
+          ))}
+        </ul>
+      </details>
+    </section>
+  );
+}
+
+function ExportHistorySection({
+  publishRef,
+}: {
+  publishRef: MutableRefObject<((entries: ExportHistoryEntry[]) => void) | null>;
+}) {
+  const [entries, setEntries] = useState<ExportHistoryEntry[]>(() => loadExportHistory());
+  useEffect(() => {
+    publishRef.current = setEntries;
+    return () => {
+      publishRef.current = null;
+    };
+  }, [publishRef]);
+  const handleClear = () => {
+    if (clearExportHistory()) setEntries([]);
+  };
+  return (
+    <section className="export-menu__group" aria-label="最近の書き出し履歴">
+      <div className="export-history__header">
+        <p className="panel-section__title">最近の書き出し履歴</p>
+        {entries.length > 0 ? (
+          <button type="button" className="export-history__clear" onClick={handleClear}>
+            履歴を消す
+          </button>
+        ) : null}
+      </div>
+      {entries.length === 0 ? (
+        <p className="export-menu__hint">
+          まだ書き出し履歴はありません。書き出すとここに記録されます（この端末内のみ）。
+        </p>
+      ) : (
+        <ul className="export-history__list">
+          {entries.slice(0, 10).map((entry, idx) => (
+            <li
+              key={`${entry.exportedAt}-${entry.fileName}-${idx}`}
+              className="export-history__item"
+            >
+              <span className="export-history__icon" aria-hidden="true">
+                {getExportKindIcon(entry.kind)}
+              </span>
+              <div className="export-history__body">
+                <span className="export-history__name">
+                  [{formatExportKindJa(entry.kind)}] {entry.fileName}
+                </span>
+                {entry.kind === 'wav' ? (
+                  <span className="export-history__meta">
+                    {formatWavExportSettingsJa(entry)}
+                  </span>
+                ) : null}
+              </div>
+              <span className="export-history__time">
+                {formatExportRelativeTimeJa(entry.exportedAt)}
+              </span>
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
   );
 }
