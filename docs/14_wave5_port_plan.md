@@ -292,26 +292,26 @@ P70 読み込みとネイティブ検証
 
 ### 計画からの差分
 - **P34 は夜の作業で順番から漏れ、最後に #85 として追加**: Codex レビュー 2 回(1 回目 8 件、2 回目 3 件)を 1 件ずつ直しました。ループ+スイングのクリップでは、レガート・連結を断る範囲に絞っています。
-- **P43 の「今の演奏を拾う」は後回し**: ステップ入力だけ #73 で入れました。入口の `stepInputPlay(pitch)` は用意済みです。入力はツールバーではなく「ゆらぎ…」ポップオーバーから始めます。
+- **P43 の「今の演奏を拾う」**: ステップ入力を #73 で入れた後、課題 16 として #92 で「ゆらぎ…」ポップオーバー内の「今の演奏を拾う」を追加しました（メモリ内保持のみ、外部送信・保存なし、docs/02）。
 - **P60 のコースにステップ入力・MIDI 録音は無い**: #82 の時点で main に無かったため入れていません。PC 鍵盤とプレビューは状態が変わらず判定できないため外しました(理由は docs/03)。
 - **P41 の未対応環境**: 計画は「項目を隠す」でしたが、実装は「この環境では MIDI キーボードを使えません(Windows・Linux 版で使えます)」と表示します(#74)。
 - **P70 は読み込み経路に載せ替え**: 正解の基準を「wave5 の読み込み経路で鳴らした実イベント」に変えました。受け入れ基準に報告コード `drum-hits-merged` と `clip-type-changed` を追加しています(#84)。
 - **P70 の Rust 側**: `serde_json` に `float_roundtrip` を有効にしました。既存の main の曲 554 ファイルで受理・拒否は変わりません(#84)。
 - **サイズ上限の引き上げ(#75)**: JS raw 1600→1800 KiB、JS gzip 460→530 KiB、CSS raw 112→125 KiB。移植完了時に gzip が 500 KiB を超えていたらコード分割で見直す方針です。
-- **コード分割(`perf/bundle-split`)**: ピアノロール以外のエディタタブ(ドラム・アレンジ・オートメーション・テンポ / 拍子・テイク編集)を、タブを開いた時に読み込む形にしました(`DeferredFeature`、表示は「…を読み込み中…」)。`checkSize` は「起動時 JS(`index.html` の entry と modulepreload)」と「JS 全チャンクの合計」の 2 つを測ります。起動時 JS の gzip は 433.8 → 379.8 KiB(上限 430 KiB を新設)。合計は 505.1 → 514.9 KiB(チャンク分割で gzip 効率が少し落ちる。上限 530 KiB のまま)。
+- **コード分割(#90, `perf/bundle-split`)**: ピアノロール以外のエディタタブ(ドラム・アレンジ・オートメーション・テンポ / 拍子・テイク編集)を、タブを開いた時に読み込む形にしました(`DeferredFeature`、表示は「…を読み込み中…」)。`checkSize` は「起動時 JS(`index.html` の entry と modulepreload)」と「JS 全チャンクの合計」の 2 つを測ります。起動時 JS の gzip は 433.8 → 379.8 KiB(上限 430 KiB を新設)。合計は 505.1 → 514.9 KiB(上限 530 KiB のまま)。
 - **P20 / P23 のテスト名変更**: §3 の受け入れ基準に記録済みです。
-- **計画外の後続 PR**: #45 cargo-audit の脆弱性 3 件の解消、#78 スウィング時の `occurrenceKeys` 不具合(P33)、#80 ポータブル読み込み直後の書き出しで起きる e2e の競合、#81 スライダー 1 ドラッグを Undo 1 段にまとめる(P22 の後続)。
-- **別計画だった US-013(セクション操作)を main 向けに実装**: クリップ(MIDI・ドラム・音声)、コード、オーディオテイクフォルダ、テンポ・拍子マップ、オートメーションレーンをまとめて扱う純粋関数(`packages/project-model/src/sections.ts`)と Arranger UI(セクションクリックでのループ再生、種別説明、複製・前へ・後ろへ・削除・区切りだけ外す)を追加(docs/02 §7.3.5)。
+- **計画外の後続 PR**: #45 cargo-audit の脆弱性 3 件の解消、#78 スウィング時の `occurrenceKeys` 不具合(P33)、#80 ポータブル読み込み直後の書き出しで起きる e2e の競合、#81 スライダー 1 ドラッグを Undo 1 段にまとめる(P22 の後続)、#89 再生中のノート編集をその場で反映(課題 5)。
+- **別計画だった US-013(セクション操作)を main 向けに実装(#94)**: クリップ(MIDI・ドラム・音声)、コード、オーディオテイクフォルダ、テンポ・拍子マップ、オートメーションレーンをまとめて扱う純粋関数(`packages/project-model/src/sections.ts`)と Arranger UI(セクションクリックでのループ再生、種別説明、複製・前へ・後ろへ・削除・区切りだけ外す)を追加(docs/02 §7.3.5)。
+- **Wave 3a〜5a 未整理機能の棚卸しと移植(#95, #96)**:
+  - 移植完了: 書き出し前チェックリストと書き出し履歴(#95, docs/02 §10.5)、チュートリアル 3 段階フィードバック `explainPredicate` + `LessonRunner` 表示(#96, docs/03)。
+  - `main` 側で充足（移植不要）: `mockCoach`（`apps/studio/src/state/coach.ts` + `features/assistant/` で実装済み）、`StartScreen`（`OnboardingOverlay` で充足）、`diagnostics`（`runtimeDiagnostics.ts` + `AppErrorBoundary` / `FatalRecoveryScreen` で基盤充足）。
 
-### 残課題
-PR 本文の「判断をお願いしたい点」から集めました。いずれもユーザー判断待ちです。
-- [#67](https://github.com/machaniconico/compose-tutor-studio/pull/67)(P31): 曲を短くしたとき、範囲外のコードとセクションを自動で取り除く仕様でよいか。
-- [#75](https://github.com/machaniconico/compose-tutor-studio/pull/75): web のサイズ上限の引き上げ(方針変更)を認めるか。元に戻すか別の上限にするか。
-- [#78](https://github.com/machaniconico/compose-tutor-studio/pull/78)(P33): スウィング 50 で、隣り合う音を同じ高さへ移すと、スウィングで 60 tick 重なり断られる。再生・書き出し共通の規則(スウィング起因の重なりは前の音を止める等)を変えるか。 → 変えました: スウィング起因の重なりは前の音を次の鳴り始めで止めます(docs/02、`fix/swing-overlap-cut`)。
-- [#79](https://github.com/machaniconico/compose-tutor-studio/pull/79)(P42): 録音中に再生を押すと音が後ろにずれる。A 録音中は再生不可、B 伴奏を聞きながら録音、のどちらか。
-- [#79](https://github.com/machaniconico/compose-tutor-studio/pull/79)(P42): 「クリップの末尾まで繰り返す」オンのクリップへ重ね録りすると繰り返し周期が変わる(鉛筆ツールも同じで main からの挙動)。
-- [#84](https://github.com/machaniconico/compose-tutor-studio/pull/84)(P70): wave5 で鳴らなかったコードトラックが変換後は鳴る。
-- [#84](https://github.com/machaniconico/compose-tutor-studio/pull/84)(P70): 長さ 0 tick のノートは削除して報告している。wave5 のように 1 tick で残すか。
-- [#84](https://github.com/machaniconico/compose-tutor-studio/pull/84)(P70): audio 型クリップ内のノートは削除して報告している(手編集のファイルのみ)。
-- [#84](https://github.com/machaniconico/compose-tutor-studio/pull/84)(P70): プロジェクトメニュー等から開いた wave5 ファイルは「まだ開けません」と出る。読み込みメニューの変換へ案内するか。
-- [#84](https://github.com/machaniconico/compose-tutor-studio/pull/84)(P70): JS gzip が 498.8 KiB で、#75 の見直し目安 500 KiB に近い。コード分割をするか。 → 分割しました(上の「コード分割」)。
+### 残課題（反映済み）
+PR 本文の「判断をお願いしたい点」の最終結果です。
+- [#67](https://github.com/machaniconico/compose-tutor-studio/pull/67)(P31): 曲を短くしたとき、範囲外のコードとセクションを自動で取り除く仕様でよいか。 → 現状維持（そのまま）。
+- [#75](https://github.com/machaniconico/compose-tutor-studio/pull/75): web のサイズ上限の引き上げ(方針変更)を認めるか。 → #90 のコード分割と起動時上限 430 KiB 新設で対応済み。
+- [#78](https://github.com/machaniconico/compose-tutor-studio/pull/78)(P33): スウィング 50 で、隣り合う音を同じ高さへ移すと、スウィングで 60 tick 重なり断られる。 → 変更済み(#88): スウィング起因の重なりは前の音を次の鳴り始めで止めます(docs/02)。
+- [#79](https://github.com/machaniconico/compose-tutor-studio/pull/79)(P42): 録音中に再生を押すと音が後ろにずれる。 → 判断 A で対応済み(#87): MIDI 録音中は再生を受け付けない。
+- [#79](https://github.com/machaniconico/compose-tutor-studio/pull/79)(P42): 「クリップの末尾まで繰り返す」オンのクリップへ重ね録りすると繰り返し周期が変わる。 → 対応済み(#91): 繰り返し長を超える音を入れない規則に統一。
+- [#84](https://github.com/machaniconico/compose-tutor-studio/pull/84)(P70): wave5 変換の細部（コードトラック発音・0 tick ノート削除・audio 内ノート削除・読み込みメニュー案内） → いずれも現状維持。
+- [#84](https://github.com/machaniconico/compose-tutor-studio/pull/84)(P70): JS gzip が 498.8 KiB で、#75 の見直し目安 500 KiB に近い。コード分割をするか。 → 分割済み(#90)。
