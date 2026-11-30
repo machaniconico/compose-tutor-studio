@@ -24,6 +24,7 @@ import { exportEmergencyProjectBackup } from '../export/emergencyProjectBackup';
 import { SaveControl } from './SaveControl';
 import { TapTempoButton } from './TapTempoButton';
 import { studioRuntime } from '../../platform/runtime';
+import { nativeFileGateway } from '../../platform/nativeFileGateway';
 import { pushToast } from '../../state/tutorialBridge';
 import { LazyAudioTrackRecordingDialog } from '../audioTrack/LazyAudioTrackRecordingDialog';
 import { Dialog } from '../common/Dialog';
@@ -843,10 +844,8 @@ export function TransportBar({ onOpenGuide, guideButtonRef }: TransportBarProps)
       // Mid-gesture, back up the last committed project, never the drag's live value.
       const result = await exportEmergencyProjectBackup(useStore.getState().committedProject(), {
         runtime: studioRuntime.kind,
-        exportNative: async (bytes, fileName) => {
-          const { nativeFileGateway } = await import('../../platform/nativeFileGateway');
-          return nativeFileGateway.exportProject(bytes, fileName);
-        },
+        exportNative: async (bytes, fileName) =>
+          nativeFileGateway.exportProject(bytes, fileName),
         downloadWeb: downloadBlob,
       });
       if (result.status === 'saved') {
