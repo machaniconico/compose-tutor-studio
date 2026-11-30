@@ -147,23 +147,23 @@ const productionCargoManifestIdentity = Object.freeze({
     crc32fast: '=1.5.0',
     fs4: { version: '=1.1.0', 'default-features': false, features: ['sync'] },
     rusqlite: { version: '=0.41.0', 'default-features': false, features: ['bundled'] },
-    serde: { version: '=1.0.228', features: ['derive'] },
+    serde: { version: '=1.0.229', features: ['derive'] },
     serde_json: { version: '=1.0.150', features: ['float_roundtrip'] },
     sha2: '=0.10.9',
     tauri: { version: '2.11.5', features: [] },
     'tauri-plugin-dialog': {
-      version: '=2.7.1',
+      version: '=2.7.2',
       'default-features': false,
       features: ['gtk3'],
     },
     'tauri-plugin-wdio-webdriver': { version: '1.2.0', optional: true },
-    thiserror: '=2.0.18',
+    thiserror: '=2.0.21',
   },
   buildDependencies: {
     'tauri-build': { version: '2.6.3', features: [] },
   },
   target: {
-    'cfg(unix)': { dependencies: { libc: '=0.2.186' } },
+    'cfg(unix)': { dependencies: { libc: '=0.2.191' } },
     'cfg(target_os = "linux")': {
       dependencies: {
         webkit2gtk: { version: '=2.0.2', features: ['v2_40'] },
