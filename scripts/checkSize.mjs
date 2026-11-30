@@ -15,11 +15,12 @@ const budgets = {
   // budget on main. Raised to keep ~12% headroom for the remaining port PRs (P3A, P42, P60-P62, P70).
   // Revisit with code splitting if the port finishes above ~500 KiB gzip.
   jsRaw: 1800 * KiB,
-  jsGzip: 530 * KiB, // 全 JS チャンクの合計(遅延読み込み分を含む)
-  // 起動時に読み込む JS(index.html の entry + modulepreload)の gzip。2026-11-29: エディタタブ
-  // (ドラム/アレンジ/オートメーション/テンポ/テイク編集)を遅延読み込みにし、433.8 -> 379.8 KiB。
-  // 合計は 505.1 -> 514.9 KiB(チャンク分割で gzip 効率が少し落ちる)。約 10% の余裕を持たせて 430 KiB。
-  jsInitialGzip: 430 * KiB,
+  // 全 JS チャンクの合計(遅延読み込み分を含む)。2026-12-01: US-013(#94)・書き出しチェック/履歴(#95)・
+  // チュートリアル3段階フィードバック(#96)・録音ダイアログ遅延読込(#99)で 529.5 KiB。約 6% の余裕で 560 KiB。
+  jsGzip: 560 * KiB,
+  // 起動時に読み込む JS(index.html の entry + modulepreload)の gzip。2026-11-29: エディタタブ遅延読込で
+  // 433.8 -> 379.8 KiB。2026-12-01: 録音ダイアログ遅延読込(#99)で 368.9 KiB に縮小したため 430 -> 410 KiB へ引き締め。
+  jsInitialGzip: 410 * KiB,
   cssRaw: 125 * KiB, // 2026-11-28: 107.2 KiB after the port; same headroom rule as JS
   cssGzip: 24 * KiB,
 };
