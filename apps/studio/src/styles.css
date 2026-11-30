@@ -3865,6 +3865,34 @@ fieldset.vocal-cut__step:disabled .vocal-cut__presets label:hover {
   line-height: 1.55;
 }
 
+.project-menu__diagnostics {
+  border-top: 1px solid var(--border);
+  padding-top: var(--sp-2);
+}
+
+.project-menu__diagnostics-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.project-menu__diagnostics-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+  margin-top: var(--sp-2);
+}
+
+.project-menu__diagnostics-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-2);
+}
+
 .project-menu__import-result {
   display: grid;
   min-width: 0;
