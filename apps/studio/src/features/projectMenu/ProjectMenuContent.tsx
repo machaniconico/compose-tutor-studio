@@ -14,6 +14,12 @@ import { uid } from '../../state/ids';
 import { useStore, type LocalDataEraseState } from '../../state/store';
 import { pushToast } from '../../state/tutorialBridge';
 import { studioRuntime } from '../../platform/runtime';
+import {
+  copyRuntimeDiagnosticReport,
+  formatRuntimeDiagnosticReport,
+  getRuntimeDiagnostics,
+} from '../../platform/runtimeDiagnostics';
+import { downloadBlob } from '../export/download';
 import { Dialog } from '../common/Dialog';
 import {
   NativeFileGatewayError,
@@ -220,8 +226,65 @@ export function ProjectMenuContent({
               );
             })}
 
+            <DiagnosticsSupportSection />
             {studioRuntime.kind === 'native' ? <LocalDataEraseSection /> : null}
     </div>
+  );
+}
+
+export function DiagnosticsSupportSection() {
+  const [status, setStatus] = useState<string | null>(null);
+  const count = getRuntimeDiagnostics().length;
+
+  const handleCopy = async () => {
+    const result = await copyRuntimeDiagnosticReport();
+    if (result === 'copied') {
+      setStatus('診断ログをクリップボードへコピーしました。');
+    } else if (result === 'unavailable') {
+      setStatus('この環境ではクリップボードへコピーできません。');
+    } else {
+      setStatus('診断ログのコピーに失敗しました。');
+    }
+  };
+
+  const handleDownload = () => {
+    const json = formatRuntimeDiagnosticReport();
+    downloadBlob(new Blob([json], { type: 'application/json' }), 'cts-diagnostics.json');
+    setStatus('診断ログ（cts-diagnostics.json）を保存しました。');
+  };
+
+  return (
+    <section className="project-menu__diagnostics" aria-label="診断ログ（サポート用）">
+      <details>
+        <summary className="project-menu__diagnostics-summary">
+          <span>診断ログ（サポート用）</span>
+          <span className="project-menu__hint">
+            {count === 0 ? '異常記録なし' : `${count}件記録`}
+          </span>
+        </summary>
+        <div className="project-menu__diagnostics-body">
+          <p className="project-menu__hint">
+            不具合の報告用に、アプリ内部のエラー種別と発生回数だけを JSON 形式で取り出せます。
+            曲の内容・ファイル名・端末のパスは含まれず、自動で外部送信されることもありません。
+          </p>
+          <div className="project-menu__diagnostics-actions">
+            <button type="button" onClick={() => void handleCopy()}>
+              診断ログをコピー
+            </button>
+            {studioRuntime.kind === 'web' ? (
+              <button type="button" onClick={handleDownload}>
+                診断ログを保存（JSON）
+              </button>
+            ) : null}
+          </div>
+          {status ? (
+            <p className="project-menu__hint" role="status" aria-live="polite">
+              {status}
+            </p>
+          ) : null}
+        </div>
+      </details>
+    </section>
   );
 }
 
