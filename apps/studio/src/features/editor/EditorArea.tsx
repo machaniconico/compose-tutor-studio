@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useStore } from '../../state/store';
 import type { EditorView } from '../../state/store';
 import { PianoRoll } from '../pianoRoll/PianoRoll';
@@ -78,18 +78,61 @@ export function EditorArea() {
   const toggleScaleSnap = useStore((s) => s.toggleScaleSnap);
   const toggleChordToneHighlight = useStore((s) => s.toggleChordToneHighlight);
   const activeTabRef = useRef<HTMLButtonElement>(null);
+  const tabListRef = useRef<HTMLDivElement>(null);
+  const [tabOverflow, setTabOverflow] = useState({ left: false, right: false });
+
+  const updateTabOverflow = useCallback(() => {
+    const el = tabListRef.current;
+    if (!el) return;
+    const left = el.scrollLeft > 2;
+    const right = el.scrollLeft + el.clientWidth < el.scrollWidth - 2;
+    setTabOverflow((prev) =>
+      prev.left === left && prev.right === right ? prev : { left, right },
+    );
+  }, []);
 
   useEffect(() => {
     activeTabRef.current?.scrollIntoView?.({
       block: 'nearest',
       inline: 'nearest',
     });
-  }, [activeView]);
+    updateTabOverflow();
+  }, [activeView, updateTabOverflow]);
+
+  useEffect(() => {
+    updateTabOverflow();
+    const el = tabListRef.current;
+    if (!el) return;
+    window.addEventListener('resize', updateTabOverflow);
+    const observer =
+      typeof ResizeObserver !== 'undefined'
+        ? new ResizeObserver(updateTabOverflow)
+        : null;
+    observer?.observe(el);
+    return () => {
+      window.removeEventListener('resize', updateTabOverflow);
+      observer?.disconnect();
+    };
+  }, [updateTabOverflow]);
+
+  const tabsClassName = [
+    'editor-tabs',
+    tabOverflow.left ? 'is-overflow-left' : '',
+    tabOverflow.right ? 'is-overflow-right' : '',
+  ]
+    .filter(Boolean)
+    .join(' ');
 
   return (
     <div className="editor-area">
       <div className="editor-toolbar">
-        <div className="editor-tabs" role="tablist" aria-label="エディタ切替">
+        <div
+          ref={tabListRef}
+          className={tabsClassName}
+          role="tablist"
+          aria-label="エディタ切替"
+          onScroll={updateTabOverflow}
+        >
           {TABS.map(({ view, label }) => (
             <button
               type="button"
