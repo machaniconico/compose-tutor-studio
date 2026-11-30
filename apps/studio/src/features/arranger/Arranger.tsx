@@ -21,22 +21,35 @@ import {
   updateSection,
 } from '@cts/project-model';
 import { useStore } from '../../state/store';
+import {
+  deleteSectionFromSong,
+  duplicateSectionInSong,
+  loopSection,
+  moveSectionInSong,
+} from '../../state/sectionActions';
 import { pxPerBeat } from '../timeline';
 import { AudioClipEditor, audioBarNumberToBeat, beatAsBarNumber, parseAudioNumericDraft } from './AudioClipEditor';
 import { audioAssetStatusLabel } from '../audioTrack/audioAssetPresentation';
 
-/** Section types with Japanese labels and an accent class. */
-const SECTION_TYPES: { type: Section['type']; label: string }[] = [
-  { type: 'intro', label: 'イントロ' },
-  { type: 'verse', label: 'Aメロ' },
-  { type: 'preChorus', label: 'Bメロ' },
-  { type: 'chorus', label: 'サビ' },
-  { type: 'bridge', label: 'ブリッジ' },
-  { type: 'outro', label: 'アウトロ' },
+/**
+ * Section types with Japanese labels and a one-line description.
+ * Descriptions explain song-structure terms independent of difficulty mode.
+ */
+const SECTION_TYPES: { type: Section['type']; label: string; description: string }[] = [
+  { type: 'intro', label: 'イントロ', description: '曲の入り口。歌や主旋律が始まる前に雰囲気を作る部分' },
+  { type: 'verse', label: 'Aメロ', description: '歌い出し。曲のテーマを落ち着いて聞かせる部分' },
+  { type: 'preChorus', label: 'Bメロ', description: 'サビへつなぐ部分。少しずつ盛り上げていく' },
+  { type: 'chorus', label: 'サビ', description: '曲の一番盛り上がる部分' },
+  { type: 'bridge', label: 'ブリッジ', description: '雰囲気を変えて、曲に変化をつける部分' },
+  { type: 'outro', label: 'アウトロ', description: '曲の終わり。音を減らして締めくくる部分' },
 ];
 
 function typeLabel(type: Section['type']): string {
   return SECTION_TYPES.find((t) => t.type === type)?.label ?? type;
+}
+
+function typeDescription(type: Section['type']): string {
+  return SECTION_TYPES.find((t) => t.type === type)?.description ?? '';
 }
 
 function normalizedProjectBars(maxBars: number): number {
@@ -302,11 +315,35 @@ export function Arranger() {
     setFocusSectionTarget(focusAfterDelete);
   };
 
+  const onDelete = (id: string) => {
+    const index = project.sections.findIndex((section) => section.id === id);
+    const focusAfterDelete =
+      project.sections[index + 1]?.id ?? project.sections[index - 1]?.id ?? 'add';
+    if (!deleteSectionFromSong(id)) return;
+    if (editingId === id) setEditingId(null);
+    setFocusSectionTarget(focusAfterDelete);
+  };
+
+  const onSectionClick = (id: string) => {
+    loopSection(id);
+    setEditingId(id === editingId ? null : id);
+  };
+
   const onPatch = (id: string, patch: Partial<Omit<Section, 'id'>>) => {
     applyProjectChange((p) => updateSection(p, id, patch));
   };
 
   const editing = editingId ? project.sections.find((s) => s.id === editingId) ?? null : null;
+  const orderedSections = useMemo(
+    () =>
+      [...project.sections].sort(
+        (a, b) => a.startBar - b.startBar || a.id.localeCompare(b.id),
+      ),
+    [project.sections],
+  );
+  const editingOrderIndex = editing
+    ? orderedSections.findIndex((s) => s.id === editing.id)
+    : -1;
 
   const selectArrangerClip = (track: Track, clip: Clip): void => {
     selectTrack(track.id);
@@ -490,7 +527,7 @@ export function Arranger() {
                 - barToBeatAt(musicalTime, section.startBar)
               ) * ppb,
             }}
-            onClick={() => setEditingId(section.id === editingId ? null : section.id)}
+            onClick={() => onSectionClick(section.id)}
             aria-expanded={editingId === section.id}
             aria-controls={editingId === section.id ? 'arranger-section-editor' : undefined}
             title={`${section.name} / ${typeLabel(section.type)}`}
@@ -660,7 +697,12 @@ export function Arranger() {
           id="arranger-section-editor"
           section={editing}
           maxBars={project.lengthBars}
+          canMoveEarlier={editingOrderIndex > 0}
+          canMoveLater={editingOrderIndex >= 0 && editingOrderIndex < orderedSections.length - 1}
           onPatch={(patch) => onPatch(editing.id, patch)}
+          onDuplicate={() => duplicateSectionInSong(editing.id)}
+          onMove={(direction) => moveSectionInSong(editing.id, direction)}
+          onDelete={() => onDelete(editing.id)}
           onRemove={() => onRemove(editing.id)}
           onClose={() => {
             setEditingId(null);
@@ -669,7 +711,7 @@ export function Arranger() {
         />
       ) : (
         <p className="empty-hint">
-          セクションをクリックすると編集できます。イントロは控えめに、サビは要素を増やすと盛り上がります。
+          セクションをクリックするとその範囲をループしながら編集できます。イントロは控えめに、サビは要素を増やすと盛り上がります。
         </p>
       )}
     </div>
@@ -827,11 +869,28 @@ function SectionEditor(props: {
   id: string;
   section: Section;
   maxBars: number;
+  canMoveEarlier: boolean;
+  canMoveLater: boolean;
   onPatch: (patch: Partial<Omit<Section, 'id'>>) => void;
+  onDuplicate: () => void;
+  onMove: (direction: -1 | 1) => void;
+  onDelete: () => void;
   onRemove: () => void;
   onClose: () => void;
 }) {
-  const { id, section, maxBars, onPatch, onRemove, onClose } = props;
+  const {
+    id,
+    section,
+    maxBars,
+    canMoveEarlier,
+    canMoveLater,
+    onPatch,
+    onDuplicate,
+    onMove,
+    onDelete,
+    onRemove,
+    onClose,
+  } = props;
   const startMax = sectionStartMax(section.lengthBars, maxBars);
   const lengthMax = sectionLengthMax(section.startBar, maxBars);
   const [startDraft, setStartDraft] = useState(() => String(section.startBar));
@@ -881,6 +940,9 @@ function SectionEditor(props: {
   };
   return (
     <section id={id} className="arranger__editor" aria-label="選択セクションの編集">
+      <p className="arranger__section-description">
+        {typeLabel(section.type)}: {typeDescription(section.type)}
+      </p>
       <div className="arranger__editor-row">
         <label>
           <span>名前</span>
@@ -953,8 +1015,43 @@ function SectionEditor(props: {
         開始小節は0から{startMax}、長さは1から{lengthMax}小節までです。入力はEnterまたはフォーカス移動で確定します。
       </p>
       <div className="arranger__editor-actions">
-        <button type="button" className="arranger__remove" onClick={onRemove}>
-          このセクションを削除
+        <button
+          type="button"
+          onClick={onDuplicate}
+          title="このセクションをクリップやコードごとすぐ後ろにコピーします"
+        >
+          複製
+        </button>
+        <button
+          type="button"
+          onClick={() => onMove(-1)}
+          disabled={!canMoveEarlier}
+          title="前のセクションと中身ごと入れ替えます"
+        >
+          前へ
+        </button>
+        <button
+          type="button"
+          onClick={() => onMove(1)}
+          disabled={!canMoveLater}
+          title="後ろのセクションと中身ごと入れ替えます"
+        >
+          後ろへ
+        </button>
+        <button
+          type="button"
+          className="arranger__remove"
+          onClick={onDelete}
+          title="中のクリップとコードも消して、後ろを詰めます"
+        >
+          削除
+        </button>
+        <button
+          type="button"
+          onClick={onRemove}
+          title="クリップとコードは残し、セクションの区切りだけ外します"
+        >
+          区切りだけ外す
         </button>
         <button type="button" onClick={onClose}>
           閉じる

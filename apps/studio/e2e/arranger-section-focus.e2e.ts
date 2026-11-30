@@ -23,7 +23,9 @@ test('arranger section editor exposes expansion and restores deterministic focus
     sectionEditor.getByRole('combobox', { name: 'セクション種類', exact: true }),
     sectionEditor.getByRole('spinbutton', { name: '開始小節', exact: true }),
     sectionEditor.getByRole('spinbutton', { name: '長さ（小節）', exact: true }),
-    sectionEditor.getByRole('button', { name: 'このセクションを削除', exact: true }),
+    sectionEditor.getByRole('button', { name: '複製', exact: true }),
+    sectionEditor.getByRole('button', { name: '削除', exact: true }),
+    sectionEditor.getByRole('button', { name: '区切りだけ外す', exact: true }),
     sectionEditor.getByRole('button', { name: '閉じる', exact: true }),
   ]) {
     await page.keyboard.press('Tab');
@@ -41,18 +43,18 @@ test('arranger section editor exposes expansion and restores deterministic focus
   await mainSection.focus();
   await mainSection.press('Enter');
   await expect(sectionName).toBeFocused();
-  for (let index = 0; index < 4; index += 1) await page.keyboard.press('Tab');
+  for (let index = 0; index < 7; index += 1) await page.keyboard.press('Tab');
   await expect(
-    sectionEditor.getByRole('button', { name: 'このセクションを削除', exact: true }),
+    sectionEditor.getByRole('button', { name: '区切りだけ外す', exact: true }),
   ).toBeFocused();
   await page.keyboard.press('Enter');
   await expect(nextSection).toBeFocused();
 
   await nextSection.press('Enter');
   await expect(sectionName).toBeFocused();
-  for (let index = 0; index < 4; index += 1) await page.keyboard.press('Tab');
+  for (let index = 0; index < 6; index += 1) await page.keyboard.press('Tab');
   await expect(
-    sectionEditor.getByRole('button', { name: 'このセクションを削除', exact: true }),
+    sectionEditor.getByRole('button', { name: '区切りだけ外す', exact: true }),
   ).toBeFocused();
   await page.keyboard.press('Enter');
   await expect(addSection).toBeFocused();
