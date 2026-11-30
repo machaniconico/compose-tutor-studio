@@ -26,7 +26,7 @@ import {
   type AddStudioTrackKind,
 } from '../../state/trackActions';
 import { STUDIO_SYNTH_PRESETS } from './trackPresentation';
-import { AudioTrackRecordingDialog } from '../audioTrack/AudioTrackRecordingDialog';
+import { LazyAudioTrackRecordingDialog } from '../audioTrack/LazyAudioTrackRecordingDialog';
 
 type AddTrackDialogProps = Readonly<{
   onClose: () => void;
@@ -248,7 +248,7 @@ export function AddTrackDialog({ onClose, onCreated }: AddTrackDialogProps) {
 
   if (recordingOpen) {
     return (
-      <AudioTrackRecordingDialog
+      <LazyAudioTrackRecordingDialog
         trackName={name.trim()}
         onClose={onClose}
         onBack={() => setRecordingOpen(false)}

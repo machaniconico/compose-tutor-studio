@@ -25,7 +25,7 @@ import { SaveControl } from './SaveControl';
 import { TapTempoButton } from './TapTempoButton';
 import { studioRuntime } from '../../platform/runtime';
 import { pushToast } from '../../state/tutorialBridge';
-import { AudioTrackRecordingDialog } from '../audioTrack/AudioTrackRecordingDialog';
+import { LazyAudioTrackRecordingDialog } from '../audioTrack/LazyAudioTrackRecordingDialog';
 import { Dialog } from '../common/Dialog';
 import { KEY_OPTIONS } from './keyOptions';
 import { TransposeSongDialog } from './TransposeSongDialog';
@@ -1028,7 +1028,7 @@ export function TransportBar({ onOpenGuide, guideButtonRef }: TransportBarProps)
       </header>
       {transposeOpen ? <TransposeSongDialog project={project} onClose={() => setTransposeOpen(false)} /> : null}
       {recordingOpen ? (
-        <AudioTrackRecordingDialog
+        <LazyAudioTrackRecordingDialog
           trackName={armedAudioTrack?.name ?? 'マイク録音'}
           {...(armedAudioTrack ? { targetTrackId: armedAudioTrack.id } : {})}
           onClose={() => setRecordingOpen(false)}

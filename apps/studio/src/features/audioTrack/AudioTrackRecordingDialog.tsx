@@ -79,7 +79,7 @@ type CalibrationView =
 
 const CALIBRATION_INPUT_ROUTE_CHANGED = Symbol('calibration-input-route-changed');
 
-type AudioTrackRecordingDialogProps = Readonly<{
+export type AudioTrackRecordingDialogProps = Readonly<{
   trackName: string;
   /** When present, append the take to this existing Audio Track. */
   targetTrackId?: string;
