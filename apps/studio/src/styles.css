@@ -2793,6 +2793,12 @@ button.pr__note:hover {
   background: var(--bg-panel-2);
 }
 
+.arranger__section-description {
+  margin: 0 0 var(--sp-2);
+  color: var(--text-dim);
+  font-size: 12px;
+}
+
 .arranger__editor-row {
   display: flex;
   gap: var(--sp-3);
