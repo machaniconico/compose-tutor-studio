@@ -3405,6 +3405,138 @@ button.pr__note:hover {
   align-items: center;
   gap: var(--sp-1);
 }
+
+.export-checklist-panel {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: var(--sp-2) var(--sp-3);
+  background: var(--bg-panel-2);
+}
+
+.export-checklist-panel__summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.export-checklist__list {
+  list-style: none;
+  margin: var(--sp-2) 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+}
+
+.export-checklist__item {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--sp-2);
+  padding: var(--sp-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-panel);
+}
+
+.export-checklist__item--warning {
+  border-color: var(--warning, #d97706);
+}
+
+.export-checklist__badge {
+  flex: none;
+  font-size: 11px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-panel);
+  border: 1px solid var(--border);
+  color: var(--text);
+}
+
+.export-checklist__badge.is-warning {
+  background: var(--warning, #d97706);
+  border-color: transparent;
+  color: #1d1208;
+}
+
+.export-checklist__text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.export-checklist__title {
+  margin: 0;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.export-checklist__advice {
+  margin: 0;
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--text-dim);
+}
+
+.export-history__header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+}
+
+.export-history__clear {
+  font-size: 11px;
+  padding: 2px 8px;
+}
+
+.export-history__list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.export-history__item {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  padding: 4px var(--sp-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  font-size: 11px;
+}
+
+.export-history__icon {
+  flex: none;
+  font-weight: 700;
+  color: var(--text-dim);
+}
+
+.export-history__body {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  flex: 1;
+}
+
+.export-history__name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.export-history__meta,
+.export-history__time {
+  color: var(--text-dim);
+  font-size: 10px;
+}
 .export-menu__range .export-menu__hint { flex: 1 1 100%; }
 
 .export-menu__wav-format {
