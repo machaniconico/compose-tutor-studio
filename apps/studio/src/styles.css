@@ -4345,6 +4345,10 @@ fieldset.vocal-cut__step:disabled .vocal-cut__presets label:hover {
   border-radius: var(--radius);
 }
 .lesson-runner__why { background: rgba(224, 164, 75, 0.08); }
+.lesson-runner__feedback { border-left: 3px solid var(--border); }
+.lesson-runner__feedback.is-success { border-left-color: var(--scale-in, #22c55e); }
+.lesson-runner__feedback.is-close { border-left-color: var(--warning, #d97706); }
+.lesson-runner__next-action { color: var(--text-dim); font-size: 12px; }
 .lesson-runner__label { font-size: 11px; font-weight: 600; color: var(--text-faint); }
 .lesson-runner__block p { margin: 0; font-size: 13px; line-height: 1.5; }
 

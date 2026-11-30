@@ -4,17 +4,27 @@
 // and a 中断 button that returns to the browser keeping progress.
 
 import {
+  explainPredicate,
   getLessonById,
+  type PredicateGrade,
   type TutorialLessonStep,
 } from '@cts/tutorial-engine';
+import { useStore } from '../../state/store';
 import { requestHint, stopLesson } from '../../state/tutorialBridge';
 import { useTutorialBridge } from './useTutorialBridge';
 import { ExerciseView } from './ExerciseView';
 import { TermText } from '../common/Term';
 
+const GRADE_LABELS: Record<PredicateGrade, string> = {
+  success: '達成',
+  close: 'もう少し',
+  needs_work: 'これから',
+};
+
 /** Render the active lesson, or null when none is running. */
 export function LessonRunner() {
   const { engineState, hint } = useTutorialBridge();
+  const project = useStore((s) => s.project);
   if (!engineState || engineState.status === 'idle') return null;
 
   const lesson = getLessonById(engineState.lessonId);
@@ -23,6 +33,10 @@ export function LessonRunner() {
   const step: TutorialLessonStep | null = engineState.currentStep;
   const completed = engineState.status === 'completed';
   const progressPct = total > 0 ? Math.round((stepNo / total) * 100) : 0;
+  const predicateFeedback =
+    !completed && step && step.goal.kind === 'project'
+      ? explainPredicate(step.goal.predicate, project)
+      : null;
 
   return (
     <div className="lesson-runner">
@@ -64,6 +78,21 @@ export function LessonRunner() {
               <TermText text={step.explanation} />
             </p>
           </div>
+
+          {predicateFeedback ? (
+            <div
+              className={`lesson-runner__block lesson-runner__feedback is-${predicateFeedback.grade}`}
+              role="status"
+            >
+              <span className="lesson-runner__label">
+                いまの状態: {GRADE_LABELS[predicateFeedback.grade]}
+              </span>
+              <p>{predicateFeedback.reason}</p>
+              {predicateFeedback.nextAction ? (
+                <p className="lesson-runner__next-action">👉 {predicateFeedback.nextAction}</p>
+              ) : null}
+            </div>
+          ) : null}
 
           {step.goal.kind === 'exercise' && step.exercise ? (
             <ExerciseView exercise={step.exercise} />

@@ -74,6 +74,13 @@ export {
   evaluateProjectPredicate,
 } from './goals.js';
 
+// ─── Predicate feedback generator ────────────────────────────────────────────
+export {
+  explainPredicate,
+  type PredicateFeedback,
+  type PredicateGrade,
+} from './feedback.js';
+
 // ─── Exercise grader ─────────────────────────────────────────────────────────
 export { gradeExercise } from './exercises.js';
 
