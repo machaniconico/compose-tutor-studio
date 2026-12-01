@@ -1,7 +1,9 @@
 /* TransportBar visual hierarchy & PianoRoll toolbar compactness (UI-2B) */
-.transport-bar .transport-bar__row {
-  gap: var(--sp-2);
-  padding: var(--sp-2) var(--sp-3);
+@media (min-height: 701px) {
+  .transport-bar .transport-bar__row {
+    gap: var(--sp-2);
+    padding: var(--sp-2) var(--sp-3);
+  }
 }
 
 .transport-bar .transport-bar__title {
