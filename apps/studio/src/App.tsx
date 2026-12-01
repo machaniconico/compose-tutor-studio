@@ -1,4 +1,12 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type CSSProperties,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type PointerEvent as ReactPointerEvent,
+} from 'react';
 import { TransportBar } from './features/transport/TransportBar';
 import { TrackList } from './features/tracklist/TrackList';
 import { ChordLane } from './features/chordTrack/ChordLane';
@@ -13,6 +21,13 @@ import {
   OnboardingOverlay,
   shouldShowOnboarding,
 } from './features/onboarding/OnboardingOverlay';
+import {
+  LEFT_PANEL_BOUNDS,
+  PANEL_RESIZE_STEP,
+  RIGHT_PANEL_BOUNDS,
+  usePanelLayout,
+} from './features/common/usePanelLayout';
+import './features/common/panelLayout.css';
 import { useStore } from './state/store';
 import { installPreviewLifecycle } from './audio/livePreview';
 import { startLesson } from './state/tutorialBridge';
@@ -133,6 +148,16 @@ export function App() {
   const [guideOpen, setGuideOpen] = useState(() => shouldShowOnboarding());
   const [rightTab, setRightTab] = useState<RightTab>('inspector');
   const [lessonStartState, setLessonStartState] = useState<'idle' | 'pending' | 'error'>('idle');
+  const {
+    layout: panelLayout,
+    toggleLeft,
+    toggleRight,
+    expandRight,
+    setLeftWidth,
+    setRightWidth,
+    stepLeftWidth,
+    stepRightWidth,
+  } = usePanelLayout();
   const tutorialTabRef = useRef<HTMLButtonElement>(null);
   const guideButtonRef = useRef<HTMLButtonElement>(null);
   const shouldFocusTutorialRef = useRef(false);
@@ -169,6 +194,7 @@ export function App() {
       firstSongRetryProjectIdRef.current = null;
       shouldFocusGuideRef.current = false;
       shouldFocusTutorialRef.current = true;
+      expandRight();
       setRightTab('tutorial');
       setGuideOpen(false);
       return true;
@@ -178,7 +204,7 @@ export function App() {
     } finally {
       lessonStartInFlightRef.current = false;
     }
-  }, []);
+  }, [expandRight]);
 
   // The onboarding dialog is removed in the same render that reveals the lesson.
   // Move focus only after that commit so keyboard and screen-reader users land on
@@ -267,8 +293,93 @@ export function App() {
     [],
   );
 
+  const beginLeftResize = useCallback(
+    (event: ReactPointerEvent<HTMLDivElement>) => {
+      if (event.button !== 0) return;
+      event.preventDefault();
+      const startX = event.clientX;
+      const startWidth = panelLayout.leftWidth;
+      const target = event.currentTarget;
+      target.setPointerCapture?.(event.pointerId);
+      const onMove = (moveEvent: PointerEvent) => {
+        setLeftWidth(startWidth + (moveEvent.clientX - startX));
+      };
+      const onUp = () => {
+        window.removeEventListener('pointermove', onMove);
+        window.removeEventListener('pointerup', onUp);
+        window.removeEventListener('pointercancel', onUp);
+      };
+      window.addEventListener('pointermove', onMove);
+      window.addEventListener('pointerup', onUp);
+      window.addEventListener('pointercancel', onUp);
+    },
+    [panelLayout.leftWidth, setLeftWidth],
+  );
+
+  const beginRightResize = useCallback(
+    (event: ReactPointerEvent<HTMLDivElement>) => {
+      if (event.button !== 0) return;
+      event.preventDefault();
+      const startX = event.clientX;
+      const startWidth = panelLayout.rightWidth;
+      const target = event.currentTarget;
+      target.setPointerCapture?.(event.pointerId);
+      const onMove = (moveEvent: PointerEvent) => {
+        setRightWidth(startWidth - (moveEvent.clientX - startX));
+      };
+      const onUp = () => {
+        window.removeEventListener('pointermove', onMove);
+        window.removeEventListener('pointerup', onUp);
+        window.removeEventListener('pointercancel', onUp);
+      };
+      window.addEventListener('pointermove', onMove);
+      window.addEventListener('pointerup', onUp);
+      window.addEventListener('pointercancel', onUp);
+    },
+    [panelLayout.rightWidth, setRightWidth],
+  );
+
+  const onLeftResizerKeyDown = useCallback(
+    (event: ReactKeyboardEvent<HTMLDivElement>) => {
+      if (event.key === 'ArrowRight') {
+        event.preventDefault();
+        stepLeftWidth(PANEL_RESIZE_STEP);
+      } else if (event.key === 'ArrowLeft') {
+        event.preventDefault();
+        stepLeftWidth(-PANEL_RESIZE_STEP);
+      }
+    },
+    [stepLeftWidth],
+  );
+
+  const onRightResizerKeyDown = useCallback(
+    (event: ReactKeyboardEvent<HTMLDivElement>) => {
+      if (event.key === 'ArrowLeft') {
+        event.preventDefault();
+        stepRightWidth(PANEL_RESIZE_STEP);
+      } else if (event.key === 'ArrowRight') {
+        event.preventDefault();
+        stepRightWidth(-PANEL_RESIZE_STEP);
+      }
+    },
+    [stepRightWidth],
+  );
+
+  const shellStyle = {
+    '--left-panel-col': panelLayout.leftCollapsed ? '32px' : `${panelLayout.leftWidth}px`,
+    '--right-panel-col': panelLayout.rightCollapsed ? '32px' : `${panelLayout.rightWidth}px`,
+  } as CSSProperties;
+
+  const shellClassName = [
+    'app-shell',
+    panelLayout.leftCollapsed ? 'is-left-collapsed' : '',
+    panelLayout.rightCollapsed ? 'is-right-collapsed' : '',
+  ]
+    .filter(Boolean)
+    .join(' ');
+
   return (
-    <div className="app-shell">
+    <div className={shellClassName} style={shellStyle}>
       {persistenceNotice ? (
         <div
           className={`persistence-notice persistence-notice--${persistenceNotice.kind}`}
@@ -282,16 +393,96 @@ export function App() {
         </div>
       ) : null}
       <TransportBar onOpenGuide={openGuide} guideButtonRef={guideButtonRef} />
-      <TrackList />
+      <div className="panel-slot panel-slot--left">
+        <TrackList />
+        {panelLayout.leftCollapsed ? (
+          <div className="panel-rail panel-rail--left">
+            <button
+              type="button"
+              className="panel-rail__btn"
+              aria-expanded={false}
+              aria-label="トラック一覧を開く"
+              onClick={toggleLeft}
+            >
+              ▸ トラック
+            </button>
+          </div>
+        ) : (
+          <div className="panel-edge-controls panel-edge-controls--left">
+            <div
+              className="panel-resizer"
+              role="separator"
+              aria-orientation="vertical"
+              aria-label="トラック一覧の幅を調整"
+              aria-valuemin={LEFT_PANEL_BOUNDS.min}
+              aria-valuemax={LEFT_PANEL_BOUNDS.max}
+              aria-valuenow={panelLayout.leftWidth}
+              tabIndex={0}
+              onPointerDown={beginLeftResize}
+              onKeyDown={onLeftResizerKeyDown}
+            />
+            <button
+              type="button"
+              className="panel-collapse-btn"
+              aria-expanded={true}
+              aria-label="トラック一覧をたたむ"
+              title="トラック一覧をたたむ"
+              onClick={toggleLeft}
+            >
+              ◂
+            </button>
+          </div>
+        )}
+      </div>
       <main className="center-pane">
         <ChordLane />
         <EditorArea />
       </main>
-      <InspectorPanel
-        activeTab={rightTab}
-        onTabChange={setRightTab}
-        tutorialTabRef={tutorialTabRef}
-      />
+      <div className="panel-slot panel-slot--right">
+        <InspectorPanel
+          activeTab={rightTab}
+          onTabChange={setRightTab}
+          tutorialTabRef={tutorialTabRef}
+        />
+        {panelLayout.rightCollapsed ? (
+          <div className="panel-rail panel-rail--right">
+            <button
+              type="button"
+              className="panel-rail__btn"
+              aria-expanded={false}
+              aria-label="右パネルを開く"
+              onClick={toggleRight}
+            >
+              ◂ 右パネル
+            </button>
+          </div>
+        ) : (
+          <div className="panel-edge-controls panel-edge-controls--right">
+            <div
+              className="panel-resizer"
+              role="separator"
+              aria-orientation="vertical"
+              aria-label="右パネルの幅を調整"
+              aria-valuemin={RIGHT_PANEL_BOUNDS.min}
+              aria-valuemax={RIGHT_PANEL_BOUNDS.max}
+              aria-valuenow={panelLayout.rightWidth}
+              tabIndex={0}
+              onPointerDown={beginRightResize}
+              onKeyDown={onRightResizerKeyDown}
+            />
+            <button
+              type="button"
+              className="panel-collapse-btn"
+              aria-expanded={true}
+              aria-label="右パネルをたたむ"
+              title="右パネルをたたむ"
+              onClick={toggleRight}
+            >
+              ▸
+            </button>
+          </div>
+        )}
+      </div>
       <MixerStrip />
       <ToastStack />
       <OnboardingOverlay
