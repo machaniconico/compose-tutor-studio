@@ -260,13 +260,19 @@ input[type='range'] {
 .app-shell {
   display: grid;
   grid-template-rows: auto 1fr auto;
-  grid-template-columns: 220px 1fr 280px;
+  grid-template-columns: 236px 1fr 296px;
   grid-template-areas:
     'transport transport transport'
     'tracks    center     inspector'
     'mixer     mixer      mixer';
   height: 100vh;
   width: 100vw;
+}
+
+@media (min-width: 901px) and (max-width: 1120px) {
+  .app-shell {
+    grid-template-columns: 216px 1fr 276px;
+  }
 }
 
 .persistence-notice {
@@ -504,11 +510,11 @@ input[type='range'] {
   z-index: 2;
   top: 0;
   display: flex;
-  min-height: 48px;
+  min-height: 44px;
   align-items: center;
   justify-content: space-between;
-  gap: var(--sp-2);
-  padding: var(--sp-2) var(--sp-3);
+  gap: var(--sp-1);
+  padding: var(--sp-2);
   border-bottom: 1px solid var(--border);
   background: var(--bg-panel);
 }
@@ -516,14 +522,18 @@ input[type='range'] {
 .track-list__header h2 {
   margin: 0;
   font-size: 13px;
+  white-space: nowrap;
 }
 
 .track-list__add {
-  min-height: 36px;
+  min-height: 32px;
   padding: var(--sp-1) var(--sp-2);
   border-color: var(--accent-strong);
   color: var(--accent);
+  font-size: 12px;
   font-weight: 700;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .midi-keyboard__toggle {
@@ -634,9 +644,9 @@ input[type='range'] {
 .track-row__controls {
   grid-column: 2;
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto auto auto;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   align-items: center;
-  gap: var(--sp-2);
+  gap: var(--sp-1);
   margin-top: var(--sp-1);
 }
 
@@ -1067,6 +1077,19 @@ input[type='range'] {
 .editor-tabs > button,
 .editor-options > button {
   flex: 0 0 auto;
+  white-space: nowrap;
+}
+
+.editor-tabs.is-overflow-left {
+  mask-image: linear-gradient(to right, transparent, #000 18px, #000 100%);
+}
+
+.editor-tabs.is-overflow-right {
+  mask-image: linear-gradient(to right, #000 0, #000 calc(100% - 22px), transparent);
+}
+
+.editor-tabs.is-overflow-left.is-overflow-right {
+  mask-image: linear-gradient(to right, transparent, #000 18px, #000 calc(100% - 22px), transparent);
 }
 
 .editor-options {
@@ -1411,9 +1434,11 @@ input[type='range'] {
 }
 
 .right-tabs button {
-  flex: 1;
+  flex: 1 1 0;
+  min-width: 0;
   font-size: 12px;
-  padding: var(--sp-1) var(--sp-1);
+  padding: var(--sp-1) 4px;
+  white-space: nowrap;
 }
 
 .right-tabs__body {
@@ -2900,7 +2925,7 @@ button.pr__note:hover {
 }
 
 .mixer-strip.is-expanded {
-  max-height: min(320px, 40vh);
+  max-height: clamp(185px, 28vh, 250px);
 }
 
 .mixer-strip__toggle-rail {
@@ -2983,14 +3008,15 @@ button.pr__note:hover {
 .mixer-strip__row {
   display: flex;
   gap: var(--sp-2);
-  padding: var(--sp-3);
-  align-items: stretch;
+  padding: var(--sp-2) var(--sp-3);
+  align-items: flex-start;
   flex: 1;
 }
 
 .mixer-strip__master {
   display: flex;
-  padding: var(--sp-3);
+  align-items: flex-start;
+  padding: var(--sp-2) var(--sp-3);
   border-left: 1px solid var(--border-strong);
   background: var(--bg-panel);
 }
