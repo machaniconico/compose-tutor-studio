@@ -30,6 +30,24 @@ export type CoachSeverity = 'good' | 'tip' | 'warn';
 /** 提案のカテゴリ。 */
 export type CoachCategory = 'progression' | 'melody' | 'arrangement' | 'mix';
 
+/** コーチ提案から1クリックで実行できるアクション（純粋データ）。 */
+export type CoachAction =
+  | Readonly<{
+      kind: 'switch-view';
+      view: 'pianoRoll' | 'drums' | 'arranger';
+      trackName?: LearningTrackName;
+      label: string;
+    }>
+  | Readonly<{
+      kind: 'generate-bass';
+      label: string;
+    }>
+  | Readonly<{
+      kind: 'apply-progression';
+      templateId: string;
+      label: string;
+    }>;
+
 /** コーチからの1提案。すべて初心者向け日本語。 */
 export type CoachSuggestion = {
   id: string;
@@ -39,6 +57,8 @@ export type CoachSuggestion = {
   title: string;
   /** なぜ・どうすると良いかの説明。 */
   detail: string;
+  /** 提案に対応する1クリック操作（任意）。 */
+  action?: CoachAction;
 };
 
 const CATEGORY_LABEL: Record<CoachCategory, string> = {
@@ -148,6 +168,11 @@ function coachProgression(project: Project): CoachSuggestion[] {
       title: 'まずはコード進行から置いてみましょう',
       detail:
         'コードトラックがまだ空です。テンプレート(例: I–V–vi–IV)を1つ置くと、曲の骨組みができて次の作業が進めやすくなります。',
+      action: {
+        kind: 'apply-progression',
+        templateId: 'I-V-vi-IV',
+        label: '定番進行（I–V–vi–IV）を置く',
+      },
     });
     return out;
   }
@@ -236,6 +261,12 @@ function coachMelody(project: Project, clipIndex: ClipIndex): CoachSuggestion[] 
       title: 'メロディを乗せると曲になります',
       detail:
         'メロディトラックがまだ空です。コードトーン(コードの構成音)を中心に音を置くと、コードと自然に馴染むメロディになります。まずは主音や3度・5度から。',
+      action: {
+        kind: 'switch-view',
+        view: 'pianoRoll',
+        trackName: 'Melody',
+        label: 'メロディのピアノロールを開く',
+      },
     });
     return out;
   }
@@ -313,6 +344,11 @@ function coachArrangement(project: Project, clipIndex: ClipIndex): CoachSuggesti
       title: 'ドラムを入れるとノリが出ます',
       detail:
         'ドラムトラックがまだ空です。キックを1・3拍、スネアを2・4拍に置く基本パターンだけでも、曲に一気に推進力が生まれます。',
+      action: {
+        kind: 'switch-view',
+        view: 'drums',
+        label: 'ドラム画面を開く',
+      },
     });
   }
 
@@ -326,6 +362,10 @@ function coachArrangement(project: Project, clipIndex: ClipIndex): CoachSuggesti
       title: 'ベースが土台を作ります',
       detail:
         'ベーストラックが空です。各コードのルート音を置くだけでも低音の土台ができ、コードとドラムがまとまって聞こえます。ベース生成アシスタントも使えます。',
+      action: {
+        kind: 'generate-bass',
+        label: 'ベースを自動生成する',
+      },
     });
   }
 
@@ -338,6 +378,11 @@ function coachArrangement(project: Project, clipIndex: ClipIndex): CoachSuggesti
       title: 'セクションで曲の流れを設計しましょう',
       detail:
         'いまはセクションがほとんど分かれていません。Intro→A→サビ のようにラベルを分けると、盛り上がりの設計がしやすく、聴き手にも展開が伝わります。',
+      action: {
+        kind: 'switch-view',
+        view: 'arranger',
+        label: 'アレンジ画面を開く',
+      },
     });
   }
 
