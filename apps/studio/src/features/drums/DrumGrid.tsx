@@ -20,6 +20,10 @@ import { DRUM_PATTERNS, applyDrumPattern, setDrumStepVelocity } from '../../stat
 import { publishAppEvent } from '../../state/appEvents';
 import { useRangeTransaction } from '../common/useRangeTransaction';
 import { DRUM_STEPS_PER_BAR_CHOICES, setDrumStepsPerBar } from '../../state/grooveActions';
+import { pushToast } from '../../state/tutorialBridge';
+import { uid } from '../../state/ids';
+import { activeDrumStepInBar, copyDrumBarEvents } from './drumGridHelpers';
+import './drumGridPolish.css';
 
 /** Six lanes shown top-to-bottom, with Japanese labels. */
 const LANES: { lane: DrumLane; label: string }[] = [
@@ -236,6 +240,8 @@ export function isDrumBeatStart(
  */
 export function DrumGrid() {
   const project = useStore((s) => s.project);
+  const transportPhase = useStore((s) => s.transport.phase);
+  const positionBeat = useStore((s) => s.transport.positionBeat);
   const tracks = project.tracks;
   const selectedClipId = useStore((s) => s.editor.selectedClipId);
   const applyProjectChange = useStore((s) => s.applyProjectChange);
@@ -282,6 +288,14 @@ export function DrumGrid() {
   if (!activeBarLayout) {
     return <div className="empty-hint">ドラムクリップの拍子を読み込めません。</div>;
   }
+  const playingStepInBar = activeDrumStepInBar({
+    transportPhase,
+    positionBeat,
+    clipStartBeat: clip.startBeat,
+    barStartBeat: activeBarLayout.startBeatInClip,
+    barLengthBeats: activeBarLayout.beatsInBar,
+    stepsPerBar,
+  });
   const barOffset = activeBar * stepsPerBar;
   const lastEnabledStep = lastDrumStepInBar(
     activeBar,
@@ -416,6 +430,48 @@ export function DrumGrid() {
                 {b + 1}
               </button>
             ))}
+            <button
+              type="button"
+              className="drums__copy-bar"
+              disabled={recordingBusy || activeBar + 1 >= totalBars}
+              title="表示中の小節パターンを次の小節へコピーします（元に戻すで取り消せます）"
+              onClick={() => {
+                const targetBar = activeBar + 1;
+                if (targetBar >= totalBars) return;
+                const committed = applyProjectChange((currentProject) => {
+                  const ownerId = clipContentOwnerId(currentProject, clip.id);
+                  return {
+                    ...currentProject,
+                    tracks: currentProject.tracks.map((track) => ({
+                      ...track,
+                      clips: track.clips.map((c) =>
+                        c.id === ownerId
+                          ? {
+                              ...c,
+                              drumEvents: copyDrumBarEvents(
+                                c.drumEvents ?? [],
+                                activeBar,
+                                targetBar,
+                                stepsPerBar,
+                                () => uid('de'),
+                              ),
+                            }
+                          : c,
+                      ),
+                    })),
+                  };
+                });
+                if (committed) {
+                  setBar(targetBar);
+                  pushToast(
+                    `${activeBar + 1}小節目のパターンを${targetBar + 1}小節目へコピーしました（元に戻すで取り消せます）。`,
+                    'success',
+                  );
+                }
+              }}
+            >
+              次の小節へコピー
+            </button>
           </div>
         ) : null}
 
@@ -544,7 +600,7 @@ export function DrumGrid() {
                       if (button) cellRefs.current.set(key, button);
                       else cellRefs.current.delete(key);
                     }}
-                    className={`drum-cell${isOn ? ' is-on' : ''}${shade}${isBeatStart ? ' is-beat-start' : ''}`}
+                    className={`drum-cell${isOn ? ' is-on' : ''}${shade}${isBeatStart ? ' is-beat-start' : ''}${stepInBar === playingStepInBar ? ' is-playing-step' : ''}`}
                     disabled={!isWithinClip}
                     tabIndex={
                       isWithinClip &&

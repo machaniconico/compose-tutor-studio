@@ -1,0 +1,17 @@
+/* DrumGrid live playback step highlight & copy-bar button (PR-2) */
+.drum-cell.is-playing-step {
+  box-shadow: inset 0 0 0 2px var(--accent);
+  background: color-mix(in srgb, var(--accent) 22%, var(--bg-panel-2));
+}
+
+.drum-cell.is-on.is-playing-step {
+  filter: brightness(1.25);
+  box-shadow:
+    inset 0 0 0 2px var(--text),
+    0 0 8px color-mix(in srgb, var(--accent) 55%, transparent);
+}
+
+.drums__copy-bar {
+  margin-left: var(--sp-2);
+  font-size: 12px;
+}
