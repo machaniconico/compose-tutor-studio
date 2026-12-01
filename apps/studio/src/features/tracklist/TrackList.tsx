@@ -17,6 +17,8 @@ import {
   focusTrackSelectionControl,
   trackSelectionControlId,
 } from './trackPresentation';
+import { trackSilenceLabel, trackSilenceReason } from './trackAudibility';
+import './trackAudibility.css';
 
 /** Left column listing tracks with volume plus sound-track mute/solo controls. */
 export function TrackList() {
@@ -54,6 +56,8 @@ export function TrackList() {
         {tracks.map((track) => {
           const isSelected = track.id === selectedTrackId;
           const controlName = accessibleTrackName(tracks, track);
+          const silenceReason = trackSilenceReason(tracks, track);
+          const silenceLabel = trackSilenceLabel(silenceReason);
           const assetStatus = track.type === 'audio'
             ? audioTrackAssetSummary(track, audioAssets, audioAssetIssues)
             : null;
@@ -65,7 +69,8 @@ export function TrackList() {
           return (
             <li
               key={track.id}
-              className={`track-row${isSelected ? ' is-selected' : ''}`}
+              className={`track-row${isSelected ? ' is-selected' : ''}${silenceReason ? ' is-silenced' : ''}`}
+              data-silence={silenceReason ?? undefined}
             >
               <button
                 id={trackSelectionControlId(track.id)}
@@ -86,6 +91,11 @@ export function TrackList() {
                     <span className="badge">{TRACK_TYPE_BADGE[track.type]}</span>{' '}
                     {TRACK_TYPE_LABEL[track.type]}
                   </span>
+                  {silenceLabel ? (
+                    <span className={`track-silence-badge is-${silenceReason}`}>
+                      {silenceLabel}
+                    </span>
+                  ) : null}
                   {track.type === 'audio' ? (
                     <span
                       className={`track-row__asset${assetStatus?.problem ? ' is-problem' : ''}`}

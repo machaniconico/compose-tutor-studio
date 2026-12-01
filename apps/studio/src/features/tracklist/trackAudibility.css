@@ -1,0 +1,41 @@
+/* Color-independent silenced track clarity (PR-4) */
+.track-row.is-silenced .track-row__select {
+  opacity: 0.62;
+}
+
+.track-row.is-silenced .track-row__name {
+  text-decoration: line-through;
+  text-decoration-color: var(--text-faint);
+}
+
+.mix-ch.is-silenced .mix-ch__head,
+.mix-ch.is-silenced .mix-ch__fader,
+.mix-ch.is-silenced .mix-ch__pan {
+  opacity: 0.58;
+}
+
+.track-silence-badge {
+  display: inline-flex;
+  align-items: center;
+  width: fit-content;
+  margin-top: 2px;
+  padding: 1px 6px;
+  border: 1px solid var(--border-strong);
+  border-radius: 999px;
+  background: var(--bg-panel-2);
+  color: var(--text-dim);
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1.4;
+  letter-spacing: 0.02em;
+}
+
+.track-silence-badge.is-muted {
+  border-style: dashed;
+}
+
+.mix-ch__silence {
+  display: flex;
+  justify-content: center;
+  margin: 0 0 2px;
+}
