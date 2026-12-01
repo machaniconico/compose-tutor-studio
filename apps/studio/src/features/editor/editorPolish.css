@@ -1,0 +1,85 @@
+/* Editor visual hierarchy & micro-interactions (UI-3B) */
+
+/* Chord lane chips: clearer harmonic function stripe + live playback glow */
+.chord-chip {
+  border-left-width: 4px;
+  transition:
+    transform 100ms ease,
+    border-color 120ms ease,
+    box-shadow 120ms ease,
+    background-color 120ms ease;
+}
+
+.chord-chip:hover {
+  transform: translateY(-1px);
+  border-color: var(--border-strong);
+}
+
+.chord-chip.is-playing {
+  border-color: var(--accent);
+  box-shadow:
+    inset 0 0 0 1px var(--accent),
+    0 0 12px color-mix(in srgb, var(--accent) 32%, transparent);
+  background: color-mix(in srgb, var(--accent) 16%, var(--bg-panel-2));
+}
+
+.chord-chip__symbol {
+  letter-spacing: 0.01em;
+}
+
+/* PianoRoll: clearer bar/beat hierarchy & note selection feedback */
+.pr__gridline {
+  background: color-mix(in srgb, var(--border) 65%, transparent);
+}
+
+.pr__gridline.is-bar {
+  background: color-mix(in srgb, var(--border-strong) 92%, var(--text-dim));
+  width: 1.5px;
+}
+
+.pr__note {
+  transition: filter 100ms ease, box-shadow 100ms ease;
+}
+
+.pr__note:hover {
+  filter: brightness(1.1);
+}
+
+.pr__note.is-selected {
+  box-shadow:
+    0 0 0 1.5px var(--text),
+    0 2px 8px rgb(0 0 0 / 32%);
+}
+
+.pr__empty-hint {
+  position: sticky;
+  left: 16px;
+  top: 40%;
+  z-index: 2;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-2);
+  max-width: min(360px, calc(100% - 32px));
+  padding: var(--sp-2) var(--sp-3);
+  border: 1px dashed var(--border-strong);
+  border-radius: var(--radius);
+  background: color-mix(in srgb, var(--bg-panel) 90%, transparent);
+  color: var(--text-dim);
+  font-size: 12px;
+  line-height: 1.5;
+  pointer-events: none;
+}
+
+/* Arranger: crisper clip & section focus/hover */
+.arr__clip {
+  transition: filter 100ms ease, box-shadow 120ms ease;
+}
+
+.arr__clip:hover {
+  filter: brightness(1.08);
+}
+
+.arr__clip.is-selected,
+.arr__section.is-selected {
+  box-shadow: 0 0 0 2px var(--text);
+}
