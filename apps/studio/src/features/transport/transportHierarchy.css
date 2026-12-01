@@ -1,0 +1,77 @@
+/* TransportBar visual hierarchy & PianoRoll toolbar compactness (UI-2B) */
+.transport-bar__play {
+  background: var(--accent);
+  color: var(--accent-contrast);
+  border-color: var(--accent);
+  font-weight: 700;
+  min-width: 64px;
+}
+
+.transport-bar__play:hover:not(:disabled) {
+  background: var(--accent-strong);
+  border-color: var(--accent-strong);
+}
+
+.transport-bar__play.is-active {
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 35%, transparent);
+}
+
+.transport-bar__sep {
+  width: 1px;
+  height: 20px;
+  background: var(--border);
+  flex: 0 0 1px;
+  margin-inline: 2px;
+}
+
+.transport-bar__more-toggle {
+  display: none;
+}
+
+.transport-bar__secondary {
+  display: contents;
+}
+
+/* Keep PianoRoll toolbar on a single crisp row at desktop widths */
+@media (min-width: 1200px) {
+  .pr__toolbar {
+    gap: 5px;
+    padding: 6px var(--sp-2);
+  }
+
+  .pr__toolbar button,
+  .pr__toolbar select {
+    padding: 3px 7px;
+    font-size: 12px;
+  }
+}
+
+/* Compact mobile header so TransportBar does not consume half the viewport */
+@media (max-width: 640px) {
+  .transport-bar__sep {
+    display: none;
+  }
+
+  .transport-bar__more-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    margin-left: auto;
+    font-size: 12px;
+    color: var(--text-dim);
+  }
+
+  .transport-bar__secondary {
+    display: none;
+  }
+
+  .transport-bar__secondary.is-open {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--sp-2);
+    width: 100%;
+    padding-top: var(--sp-2);
+    border-top: 1px solid var(--border);
+  }
+}

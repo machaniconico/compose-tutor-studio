@@ -30,6 +30,7 @@ import { LazyAudioTrackRecordingDialog } from '../audioTrack/LazyAudioTrackRecor
 import { Dialog } from '../common/Dialog';
 import { KEY_OPTIONS } from './keyOptions';
 import { TransposeSongDialog } from './TransposeSongDialog';
+import './transportHierarchy.css';
 
 const KEYS = KEY_OPTIONS;
 
@@ -639,7 +640,7 @@ export function PlaybackLifecycleControl({
     <>
       <button
         type="button"
-        className={isPlaying ? 'is-active' : ''}
+        className={`transport-bar__play${isPlaying ? ' is-active' : ''}`}
         aria-busy={isStarting || undefined}
         aria-describedby="transport-playback-status"
         disabled={!isActive && playDisabled}
@@ -699,6 +700,7 @@ export function TransportBar({ onOpenGuide, guideButtonRef }: TransportBarProps)
   const [emergencyExportBusy, setEmergencyExportBusy] = useState(false);
   const [recordingOpen, setRecordingOpen] = useState(false);
   const [transposeOpen, setTransposeOpen] = useState(false);
+  const [mobileMoreOpen, setMobileMoreOpen] = useState(false);
   const [loopRangeDraft, setLoopRangeDraft] = useState<{
     startValue: string;
     endValue: string;
@@ -885,6 +887,8 @@ export function TransportBar({ onOpenGuide, guideButtonRef }: TransportBarProps)
           はじめてガイド
         </button>
 
+        <span className="transport-bar__sep" aria-hidden="true" />
+
         <PlaybackLifecycleControl
           transport={transport}
           onPlay={play}
@@ -909,6 +913,20 @@ export function TransportBar({ onOpenGuide, guideButtonRef }: TransportBarProps)
           先頭へ
         </button>
 
+        <button
+          type="button"
+          className="transport-bar__more-toggle"
+          aria-expanded={mobileMoreOpen}
+          aria-controls="transport-secondary-controls"
+          onClick={() => setMobileMoreOpen((open) => !open)}
+        >
+          {mobileMoreOpen ? '詳細を閉じる ▴' : '詳細を開く ▾'}
+        </button>
+
+        <div
+          id="transport-secondary-controls"
+          className={`transport-bar__secondary${mobileMoreOpen ? ' is-open' : ''}`}
+        >
         <LoopRangeControl
           enabled={transport.loopEnabled}
           expanded={loopRangeDraft !== null}
@@ -942,6 +960,8 @@ export function TransportBar({ onOpenGuide, guideButtonRef }: TransportBarProps)
         <div className="position-display" aria-label="再生位置">
           {formatMusicalPosition(musicalTime, transport.positionBeat)}
         </div>
+
+        <span className="transport-bar__sep" aria-hidden="true" />
 
         <div className="field">
           <label htmlFor="bpm-input">BPM</label>
@@ -1006,6 +1026,8 @@ export function TransportBar({ onOpenGuide, guideButtonRef }: TransportBarProps)
           やり直す
         </button>
 
+        <span className="transport-bar__sep" aria-hidden="true" />
+
         <input
           className="transport-bar__title"
           aria-label="プロジェクト名"
@@ -1023,6 +1045,7 @@ export function TransportBar({ onOpenGuide, guideButtonRef }: TransportBarProps)
 
         <ExportMenu />
         <VocalCutTool />
+        </div>
         </div>
       </header>
       {transposeOpen ? <TransposeSongDialog project={project} onClose={() => setTransposeOpen(false)} /> : null}
