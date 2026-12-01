@@ -10,11 +10,18 @@ import {
 import {
   PROGRESSION_TEMPLATES,
   getDiatonicChords,
+  realizeDegrees,
   suggestNextChords,
   type HarmonicFunction,
 } from '@cts/theory-engine';
 import { useStore } from '../../state/store';
 import { previewChord } from '../../audio/livePreview';
+import {
+  getActiveProgressionPreviewId,
+  previewChordProgression,
+  stopProgressionPreview,
+  subscribeProgressionPreview,
+} from '../../audio/progressionPreview';
 import { pxPerBeat, timelineWidth } from '../timeline';
 import {
   addChordWithAnalysis,
@@ -745,7 +752,45 @@ export function ChordLane() {
 
 /** Progression template picker that replaces the whole chord track. */
 function TemplatePicker() {
+  const project = useStore((s) => s.project);
+  const transportPhase = useStore((s) => s.transport.phase);
   const [open, setOpen] = useState(false);
+  const [previewingId, setPreviewingId] = useState<string | null>(() =>
+    getActiveProgressionPreviewId(),
+  );
+
+  useEffect(() => {
+    return subscribeProgressionPreview(setPreviewingId);
+  }, []);
+
+  useEffect(() => {
+    if (!open || transportPhase === 'playing') {
+      stopProgressionPreview();
+    }
+  }, [open, transportPhase]);
+
+  useEffect(() => {
+    const onBlur = () => stopProgressionPreview();
+    window.addEventListener('blur', onBlur);
+    return () => {
+      window.removeEventListener('blur', onBlur);
+      stopProgressionPreview();
+    };
+  }, []);
+
+  const templateItems = useMemo(
+    () =>
+      PROGRESSION_TEMPLATES.map((t) => {
+        let symbols: string[] = [];
+        try {
+          symbols = realizeDegrees(t.degrees, project.key, project.scale);
+        } catch {
+          symbols = [];
+        }
+        return { template: t, symbols };
+      }),
+    [project.key, project.scale],
+  );
 
   return (
     <div className="chord-lane__templates">
@@ -754,26 +799,55 @@ function TemplatePicker() {
       </button>
       {open ? (
         <ul className="template-menu" role="menu">
-          {PROGRESSION_TEMPLATES.map((t) => (
-            <li key={t.id}>
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => {
-                  const ok = window.confirm(
-                    `「${t.name}」でコードトラックをすべて置き換えます。よろしいですか？`,
-                  );
-                  if (!ok) return;
-                  applyProgressionTemplate(t.id);
-                  setOpen(false);
-                }}
-                title={t.description}
-              >
-                <span className="template-menu__name">{t.name}</span>
-                <span className="template-menu__desc">{t.description}</span>
-              </button>
-            </li>
-          ))}
+          {templateItems.map(({ template: t, symbols }) => {
+            const isAuditioning = previewingId === t.id;
+            const previewSummary =
+              symbols.length > 0
+                ? symbols.slice(0, 6).join(' → ') + (symbols.length > 6 ? ' …' : '')
+                : '';
+            return (
+              <li key={t.id} className="template-menu__row">
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="template-menu__apply"
+                  onClick={() => {
+                    stopProgressionPreview();
+                    const ok = window.confirm(
+                      `「${t.name}」でコードトラックをすべて置き換えます。よろしいですか？`,
+                    );
+                    if (!ok) return;
+                    applyProgressionTemplate(t.id);
+                    setOpen(false);
+                  }}
+                  title={t.description}
+                >
+                  <span className="template-menu__name">{t.name}</span>
+                  {previewSummary ? (
+                    <span className="template-menu__chords">{previewSummary}</span>
+                  ) : null}
+                  <span className="template-menu__desc">{t.description}</span>
+                </button>
+                <button
+                  type="button"
+                  className={`template-menu__preview${isAuditioning ? ' is-playing' : ''}`}
+                  aria-pressed={isAuditioning}
+                  aria-label={isAuditioning ? `${t.name}の試聴を停止` : `${t.name}を試聴`}
+                  disabled={symbols.length === 0}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    if (isAuditioning) {
+                      stopProgressionPreview();
+                    } else {
+                      previewChordProgression(t.id, project, symbols);
+                    }
+                  }}
+                >
+                  {isAuditioning ? '停止 ■' : '試聴 ▶'}
+                </button>
+              </li>
+            );
+          })}
         </ul>
       ) : null}
     </div>
