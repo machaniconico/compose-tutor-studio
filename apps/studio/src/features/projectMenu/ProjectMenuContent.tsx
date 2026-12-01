@@ -19,8 +19,15 @@ import {
   formatRuntimeDiagnosticReport,
   getRuntimeDiagnostics,
 } from '../../platform/runtimeDiagnostics';
+import {
+  setUiPreferences,
+  useUiPreferences,
+  type UiFontScale,
+  type UiTheme,
+} from '../../state/uiPreferences';
 import { downloadBlob } from '../export/download';
 import { Dialog } from '../common/Dialog';
+import { ShortcutHelpDialog } from '../common/ShortcutHelpDialog';
 import {
   NativeFileGatewayError,
   nativeFileGateway,
@@ -226,9 +233,86 @@ export function ProjectMenuContent({
               );
             })}
 
+            <DisplayPreferencesSection />
             <DiagnosticsSupportSection />
             {studioRuntime.kind === 'native' ? <LocalDataEraseSection /> : null}
     </div>
+  );
+}
+
+const THEME_OPTIONS: ReadonlyArray<{ value: UiTheme; label: string }> = [
+  { value: 'dark', label: 'ダーク' },
+  { value: 'light', label: 'ライト' },
+  { value: 'high-contrast', label: '高コントラスト' },
+];
+
+const FONT_SCALE_OPTIONS: ReadonlyArray<{ value: UiFontScale; label: string }> = [
+  { value: 'standard', label: '標準' },
+  { value: 'large', label: 'やや大きめ' },
+  { value: 'xlarge', label: '大きめ' },
+];
+
+export function DisplayPreferencesSection() {
+  const prefs = useUiPreferences();
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
+
+  return (
+    <section className="project-menu__prefs" aria-label="表示設定">
+      <h3 className="project-menu__prefs-title">表示設定</h3>
+      <div className="project-menu__prefs-row">
+        <span className="project-menu__prefs-label" id="pref-theme-label">
+          配色テーマ
+        </span>
+        <div
+          className="project-menu__prefs-group"
+          role="group"
+          aria-labelledby="pref-theme-label"
+        >
+          {THEME_OPTIONS.map((opt) => (
+            <button
+              key={opt.value}
+              type="button"
+              className={prefs.theme === opt.value ? 'is-active' : ''}
+              aria-pressed={prefs.theme === opt.value}
+              onClick={() => setUiPreferences({ theme: opt.value })}
+            >
+              {opt.label}
+            </button>
+          ))}
+        </div>
+      </div>
+      <div className="project-menu__prefs-row">
+        <span className="project-menu__prefs-label" id="pref-font-label">
+          文字サイズ
+        </span>
+        <div
+          className="project-menu__prefs-group"
+          role="group"
+          aria-labelledby="pref-font-label"
+        >
+          {FONT_SCALE_OPTIONS.map((opt) => (
+            <button
+              key={opt.value}
+              type="button"
+              className={prefs.fontScale === opt.value ? 'is-active' : ''}
+              aria-pressed={prefs.fontScale === opt.value}
+              onClick={() => setUiPreferences({ fontScale: opt.value })}
+            >
+              {opt.label}
+            </button>
+          ))}
+        </div>
+      </div>
+      <div className="project-menu__prefs-row">
+        <span className="project-menu__prefs-label">操作ガイド</span>
+        <button type="button" onClick={() => setShortcutsOpen(true)}>
+          キーボードショートカット一覧（?）
+        </button>
+      </div>
+      {shortcutsOpen ? (
+        <ShortcutHelpDialog onClose={() => setShortcutsOpen(false)} />
+      ) : null}
+    </section>
   );
 }
 

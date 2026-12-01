@@ -7191,3 +7191,123 @@ fieldset.vocal-cut__step:disabled .vocal-cut__presets label:hover {
   align-items: center;
   gap: var(--sp-2);
 }
+
+
+/* =================================================================== */
+/* UI-1B — Theme tokens (Light / High Contrast), Font scale, Motion    */
+/* =================================================================== */
+:root[data-theme='light'] {
+  --bg-app: #f3f5f8;
+  --bg-panel: #ffffff;
+  --bg-panel-2: #edf1f6;
+  --bg-elevated: #e3e8f0;
+  --bg-input: #ffffff;
+
+  --border: #cfd7e3;
+  --border-strong: #9aa7bc;
+  --text: #161b26;
+  --text-dim: #455066;
+  --text-faint: #5b667d;
+
+  --accent: #0c7c77;
+  --accent-strong: #08635f;
+  --accent-contrast: #ffffff;
+  --learn: #a36409;
+  --danger: #b91c48;
+  --scale-in: #c5e8e4;
+  --chord-tone: #b87314;
+
+  --fn-tonic: #157a67;
+  --fn-subdom: #9c6514;
+  --fn-dom: #a93245;
+  --fn-other: #525d73;
+  --warning: #b34f16;
+  --chordtone-wash: rgba(184, 115, 20, 0.14);
+  --scale-row: rgba(12, 124, 119, 0.08);
+  --marquee: rgba(12, 124, 119, 0.2);
+}
+
+:root[data-theme='high-contrast'] {
+  --bg-app: #000000;
+  --bg-panel: #0a0c10;
+  --bg-panel-2: #141820;
+  --bg-elevated: #1c222d;
+  --bg-input: #000000;
+
+  --border: #7a8599;
+  --border-strong: #c8d1e0;
+  --text: #ffffff;
+  --text-dim: #e2e7f0;
+  --text-faint: #c6cfdf;
+
+  --accent: #5ef2eb;
+  --accent-strong: #92faf5;
+  --accent-contrast: #000000;
+  --learn: #ffd166;
+  --danger: #ff7a99;
+  --scale-in: #2d7a74;
+  --chord-tone: #ffb84d;
+}
+
+:root[data-theme='high-contrast'] :focus-visible {
+  outline: 3px solid var(--accent);
+  outline-offset: 2px;
+}
+
+:root[data-font-scale='large'] body {
+  font-size: 15.5px;
+}
+
+:root[data-font-scale='xlarge'] body {
+  font-size: 17px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+.project-menu__prefs {
+  display: grid;
+  gap: var(--sp-2);
+  margin-top: var(--sp-3);
+  padding-top: var(--sp-3);
+  border-top: 1px solid var(--border);
+}
+
+.project-menu__prefs-title {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.project-menu__prefs-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+}
+
+.project-menu__prefs-label {
+  font-size: 12px;
+  color: var(--text-dim);
+}
+
+.project-menu__prefs-group {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-1);
+}
+
+.project-menu__prefs-group button {
+  min-height: 32px;
+  padding: 2px var(--sp-2);
+  font-size: 12px;
+}
