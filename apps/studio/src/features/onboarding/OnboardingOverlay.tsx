@@ -126,18 +126,6 @@ export function OnboardingOverlay({
             </li>
           ))}
         </ol>
-        <label className="onboarding__density-opt">
-          <input
-            type="checkbox"
-            defaultChecked={getUiPreferences().densityMode === 'simple'}
-            onChange={(event) =>
-              setUiPreferences({
-                densityMode: event.target.checked ? 'simple' : 'standard',
-              })
-            }
-          />
-          <span>かんたん表示で始める（高度な項目を隠す・あとで変更できます）</span>
-        </label>
         {lessonStartError ? (
           <p className="onboarding__error" role="alert">
             {lessonStartError}
@@ -163,6 +151,18 @@ export function OnboardingOverlay({
             あとで
           </button>
         </div>
+        <label className="onboarding__density-opt">
+          <input
+            type="checkbox"
+            defaultChecked={getUiPreferences().densityMode === 'simple'}
+            onChange={(event) =>
+              setUiPreferences({
+                densityMode: event.target.checked ? 'simple' : 'standard',
+              })
+            }
+          />
+          <span>かんたん表示で始める（高度な項目を隠す・あとで変更できます）</span>
+        </label>
       </div>
     </div>
   );
