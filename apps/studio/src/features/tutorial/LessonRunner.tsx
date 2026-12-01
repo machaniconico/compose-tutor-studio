@@ -10,10 +10,11 @@ import {
   type TutorialLessonStep,
 } from '@cts/tutorial-engine';
 import { useStore } from '../../state/store';
-import { requestHint, stopLesson } from '../../state/tutorialBridge';
+import { requestHint, startLesson, stopLesson } from '../../state/tutorialBridge';
 import { useTutorialBridge } from './useTutorialBridge';
 import { ExerciseView } from './ExerciseView';
 import { TermText } from '../common/Term';
+import { getLessonCourseContext } from './lessonFlow';
 
 const GRADE_LABELS: Record<PredicateGrade, string> = {
   success: '達成',
@@ -28,6 +29,7 @@ export function LessonRunner() {
   if (!engineState || engineState.status === 'idle') return null;
 
   const lesson = getLessonById(engineState.lessonId);
+  const courseContext = getLessonCourseContext(engineState.lessonId);
   const total = lesson ? lesson.steps.length : 0;
   const stepNo = Math.min(engineState.stepIndex + 1, Math.max(total, 1));
   const step: TutorialLessonStep | null = engineState.currentStep;
@@ -53,15 +55,35 @@ export function LessonRunner() {
         <div className="lesson-runner__progress-fill" style={{ width: `${progressPct}%` }} />
       </div>
 
+      {courseContext ? (
+        <p className="lesson-runner__course-meta">
+          {courseContext.courseTitle} {courseContext.lessonIndex} / {courseContext.totalLessons}
+        </p>
+      ) : null}
       <h3 className="lesson-runner__lesson-title">{lesson?.title}</h3>
 
       {completed ? (
         <div className="lesson-runner__done">
           <p className="lesson-runner__done-emoji">🎉</p>
-          <p>このレッスンは完了しました！おつかれさまでした。</p>
-          <button type="button" className="lesson-runner__back" onClick={() => stopLesson()}>
-            一覧へ戻る
-          </button>
+          <p>
+            {courseContext?.nextLesson
+              ? 'このレッスンは完了しました！このまま次のステップへ進めます。'
+              : 'このコースをすべて完了しました！上の「保存」や「書き出し」で作品を残しましょう。'}
+          </p>
+          <div className="lesson-runner__done-actions">
+            {courseContext?.nextLesson ? (
+              <button
+                type="button"
+                className="lesson-runner__next-btn"
+                onClick={() => startLesson(courseContext.nextLesson!.id)}
+              >
+                次へ進む：{courseContext.nextLesson.title} →
+              </button>
+            ) : null}
+            <button type="button" className="lesson-runner__back" onClick={() => stopLesson()}>
+              一覧へ戻る
+            </button>
+          </div>
         </div>
       ) : step ? (
         <div className="lesson-runner__step">
