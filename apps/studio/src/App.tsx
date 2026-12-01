@@ -32,7 +32,12 @@ import { useStore } from './state/store';
 import { installPreviewLifecycle } from './audio/livePreview';
 import { startLesson } from './state/tutorialBridge';
 import { isAnyDialogOpen } from './features/common/dialogState';
-import { matchShortcut } from './features/common/keymap';
+import { isImeComposing, matchShortcut } from './features/common/keymap';
+import {
+  DeferredFeature,
+  type DeferredFeatureLoader,
+} from './features/common/DeferredFeature';
+import { isPcKeyboardPlaying } from './features/input/pcKeyboardMode';
 import { registerPersistenceLifecycle } from './state/persistenceLifecycle';
 import {
   registerRecordingLatencyCalibrationInvalidation,
@@ -141,11 +146,17 @@ export function focusTutorialTabAfterOnboarding(
   return true;
 }
 
+const loadShortcutHelpDialog: DeferredFeatureLoader<{ onClose: () => void }> = () =>
+  import('./features/common/ShortcutHelpDialog').then((module) => ({
+    default: module.ShortcutHelpDialog,
+  }));
+
 /** Root layout: CSS-grid studio shell wiring the feature panels together. */
 export function App() {
   // Onboarding visibility is lifted here so the transport bar's guide button can
   // re-open it after the first dismissal.
   const [guideOpen, setGuideOpen] = useState(() => shouldShowOnboarding());
+  const [shortcutHelpOpen, setShortcutHelpOpen] = useState(false);
   const [rightTab, setRightTab] = useState<RightTab>('inspector');
   const [lessonStartState, setLessonStartState] = useState<'idle' | 'pending' | 'error'>('idle');
   const {
@@ -229,6 +240,19 @@ export function App() {
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.defaultPrevented || isAnyDialogOpen()) return;
+      if (
+        e.key === '?' &&
+        !e.ctrlKey &&
+        !e.metaKey &&
+        !e.altKey &&
+        !isImeComposing(e) &&
+        !isInteractiveTarget(e.target) &&
+        !isPcKeyboardPlaying()
+      ) {
+        e.preventDefault();
+        setShortcutHelpOpen(true);
+        return;
+      }
       const action = matchShortcut(e, 'global');
       if (action === null) return;
       const s = useStore.getState();
@@ -492,6 +516,14 @@ export function App() {
         lessonStartPending={lessonStartState === 'pending'}
         lessonStartError={lessonStartState === 'error' ? FIRST_SONG_START_ERROR : null}
       />
+      {shortcutHelpOpen ? (
+        <DeferredFeature
+          load={loadShortcutHelpDialog}
+          componentProps={{ onClose: () => setShortcutHelpOpen(false) }}
+          loadingLabel="ショートカット一覧を読み込んでいます…"
+          errorLabel="ショートカット一覧を読み込めませんでした。"
+        />
+      ) : null}
     </div>
   );
 }
