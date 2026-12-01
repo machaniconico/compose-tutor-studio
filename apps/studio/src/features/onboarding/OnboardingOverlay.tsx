@@ -42,9 +42,9 @@ export function shouldShowOnboarding(): boolean {
 }
 
 const STEPS = [
-  { n: '①', text: '最初のコードを置いて、曲の土台を作ります。' },
-  { n: '②', text: '4つのコードを並べ、8小節の進行へ広げます。' },
-  { n: '③', text: 'できた進行を再生し、響きを確かめます。' },
+  { n: '①', text: '約1分：最初のコードを置いて、曲の土台を作ります。' },
+  { n: '②', text: '約1分：4つのコードを並べ、8小節の進行へ広げます。' },
+  { n: '③', text: '約1分：できた進行を再生し、響きを確かめます。' },
 ];
 
 type OnboardingOverlayProps = {
