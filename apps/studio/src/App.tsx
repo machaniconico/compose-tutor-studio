@@ -269,11 +269,16 @@ export function App() {
       if (action === 'save') void s.saveToLocalStorage();
       else if (action === 'undo') s.undo();
       else if (action === 'redo') s.redo();
+      else if (action === 'toggleLeftPanel') toggleLeft();
+      else if (action === 'toggleRightPanel') toggleRight();
+      else if (action === 'toggleLoop') s.toggleLoop();
+      else if (action === 'toggleMetronome') s.toggleMetronome();
+      else if (action === 'returnToStart') s.stop(true);
     };
 
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, []);
+  }, [toggleLeft, toggleRight]);
 
   // A drag whose pointerup never arrives (window switch or hidden tab
   // mid-gesture) must not stay open: commit it as one Undo step and end it.

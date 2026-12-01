@@ -16,6 +16,11 @@ export type ShortcutAction =
   | 'save'
   | 'undo'
   | 'redo'
+  | 'toggleLeftPanel'
+  | 'toggleRightPanel'
+  | 'toggleLoop'
+  | 'toggleMetronome'
+  | 'returnToStart'
   | 'deleteSelectedNotes'
   | 'copyNotes'
   | 'cutNotes'
@@ -63,6 +68,11 @@ export const KEYMAP: readonly ShortcutEntry[] = [
   { scope: 'global', key: 's', modifiers: ['ctrlOrMeta'], action: 'save', labelJa: '保存する' },
   { scope: 'global', key: 'z', modifiers: ['mod'], action: 'undo', labelJa: '元に戻す' },
   { scope: 'global', key: 'z', modifiers: ['mod', 'shift'], action: 'redo', labelJa: 'やり直す' },
+  { scope: 'global', key: '[', modifiers: ['mod'], action: 'toggleLeftPanel', labelJa: 'トラック一覧をたたむ／開く' },
+  { scope: 'global', key: ']', modifiers: ['mod'], action: 'toggleRightPanel', labelJa: '右パネルをたたむ／開く' },
+  { scope: 'global', key: 'l', modifiers: ['mod', 'shift'], action: 'toggleLoop', labelJa: 'ループ再生を切替' },
+  { scope: 'global', key: 'm', modifiers: ['mod', 'shift'], action: 'toggleMetronome', labelJa: 'メトロノームを切替' },
+  { scope: 'global', key: 'enter', modifiers: ['mod'], action: 'returnToStart', labelJa: '再生位置を先頭へ戻す' },
   { scope: 'pianoRoll', key: 'delete', modifiers: ['any'], action: 'deleteSelectedNotes', labelJa: '選んだ音を消す' },
   { scope: 'pianoRoll', key: 'backspace', modifiers: ['any'], action: 'deleteSelectedNotes', labelJa: '選んだ音を消す' },
   // ノートのクリップボード(アプリ内だけ。OS のクリップボードは使わない)。
