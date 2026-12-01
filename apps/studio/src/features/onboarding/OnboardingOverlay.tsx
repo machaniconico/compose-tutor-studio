@@ -6,7 +6,7 @@
 
 import { useId } from 'react';
 import { useStore } from '../../state/store';
-import { setUiPreferences, useUiPreferences } from '../../state/uiPreferences';
+import { getUiPreferences, setUiPreferences } from '../../state/uiPreferences';
 import { areRendererStorageWritesFenced } from '../../platform/rendererStorageFence';
 import { useModalDialog } from '../common/useModalDialog';
 import '../tutorial/learningPolish.css';
@@ -70,7 +70,6 @@ export function OnboardingOverlay({
 }: OnboardingOverlayProps) {
   const titleId = useId();
   const descriptionId = useId();
-  const prefs = useUiPreferences();
 
   // "あとで" / backdrop: remember we've onboarded, then dismiss.
   const skip = () => {
@@ -130,7 +129,7 @@ export function OnboardingOverlay({
         <label className="onboarding__density-opt">
           <input
             type="checkbox"
-            checked={prefs.densityMode === 'simple'}
+            defaultChecked={getUiPreferences().densityMode === 'simple'}
             onChange={(event) =>
               setUiPreferences({
                 densityMode: event.target.checked ? 'simple' : 'standard',
