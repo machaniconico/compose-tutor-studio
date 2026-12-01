@@ -27,6 +27,7 @@ import {
 } from '../../state/uiPreferences';
 import { downloadBlob } from '../export/download';
 import { Dialog } from '../common/Dialog';
+import { ShortcutHelpDialog } from '../common/ShortcutHelpDialog';
 import {
   NativeFileGatewayError,
   nativeFileGateway,
@@ -253,6 +254,7 @@ const FONT_SCALE_OPTIONS: ReadonlyArray<{ value: UiFontScale; label: string }> =
 
 export function DisplayPreferencesSection() {
   const prefs = useUiPreferences();
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
 
   return (
     <section className="project-menu__prefs" aria-label="表示設定">
@@ -301,6 +303,15 @@ export function DisplayPreferencesSection() {
           ))}
         </div>
       </div>
+      <div className="project-menu__prefs-row">
+        <span className="project-menu__prefs-label">操作ガイド</span>
+        <button type="button" onClick={() => setShortcutsOpen(true)}>
+          キーボードショートカット一覧（?）
+        </button>
+      </div>
+      {shortcutsOpen ? (
+        <ShortcutHelpDialog onClose={() => setShortcutsOpen(false)} />
+      ) : null}
     </section>
   );
 }
