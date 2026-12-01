@@ -269,6 +269,12 @@ input[type='range'] {
   width: 100vw;
 }
 
+@media (min-width: 901px) and (max-width: 1120px) {
+  .app-shell {
+    grid-template-columns: 216px 1fr 276px;
+  }
+}
+
 .persistence-notice {
   position: fixed;
   z-index: 1200;
