@@ -83,3 +83,58 @@
 .arr__section.is-selected {
   box-shadow: 0 0 0 2px var(--text);
 }
+
+
+/* PianoRoll hover guide, key highlight & live sounding note glow */
+.pr__key.is-hovered {
+  background: color-mix(in srgb, var(--accent) 28%, var(--bg-panel-2));
+  color: var(--text);
+  font-weight: 700;
+}
+
+.pr__hover-row {
+  position: absolute;
+  left: 0;
+  right: 0;
+  background: color-mix(in srgb, var(--accent) 8%, transparent);
+  pointer-events: none;
+  z-index: 1;
+}
+
+.pr__hover-cell {
+  position: absolute;
+  border: 1px dashed color-mix(in srgb, var(--accent) 75%, var(--text));
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  pointer-events: none;
+  z-index: 2;
+}
+
+.pr__hover-readout {
+  position: sticky;
+  top: 6px;
+  right: 8px;
+  float: right;
+  z-index: 5;
+  margin: 6px 8px -28px 0;
+  padding: 2px 8px;
+  border: 1px solid var(--border-strong);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--bg-panel) 92%, transparent);
+  color: var(--text);
+  font: 11px/1.4 var(--mono);
+  pointer-events: none;
+}
+
+.pr__hover-readout.is-chordTone {
+  border-color: var(--chord-tone);
+}
+
+.pr__hover-readout.is-scaleTone {
+  border-color: var(--accent-strong);
+}
+
+.pr__note.is-sounding {
+  filter: brightness(1.25);
+  box-shadow: 0 0 10px color-mix(in srgb, var(--accent) 65%, transparent);
+}
