@@ -24,7 +24,13 @@ import {
   registerAutomationGestureLifecycle,
   registerRuntimeCaptureLifecycle,
 } from './state/persistenceLifecycle';
+import {
+  applyUiPreferencesToDocument,
+  getUiPreferences,
+} from './state/uiPreferences';
 import './styles.css';
+
+applyUiPreferencesToDocument(getUiPreferences());
 
 const rootEl = document.getElementById('root');
 if (!rootEl) {
