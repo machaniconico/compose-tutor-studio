@@ -29,6 +29,10 @@ import { useScaleInfo } from './useScaleInfo';
 import { collectGhostNotes } from './ghostNotes';
 import { classifyNote, noteColorLabel } from './noteColor';
 import {
+  describePianoRollHoverCell,
+  isNoteSoundingAtBeat,
+} from './hoverGuide';
+import {
   GRID_SNAP_OPTIONS,
   GRID_SNAP_LABELS,
   addGridBeats,
@@ -417,6 +421,8 @@ function hasFinalPlacementChange(
 export function PianoRoll() {
   const project = useStore((s) => s.project);
   const editor = useStore((s) => s.editor);
+  const transportPhase = useStore((s) => s.transport.phase);
+  const positionBeat = useStore((s) => s.transport.positionBeat);
   const selectNotes = useStore((s) => s.selectNotes);
   const addNote = useStore((s) => s.addNote);
   const setZoomX = useStore((s) => s.setZoomX);
@@ -440,6 +446,10 @@ export function PianoRoll() {
     pitch: 60,
   });
   const [gridKeyboardFocused, setGridKeyboardFocused] = useState(false);
+  const [hoverCell, setHoverCell] = useState<{
+    pitch: number;
+    startBeat: number;
+  } | null>(null);
   const [keyboardAnnouncement, setKeyboardAnnouncement] = useState('');
   const [editMessage, setEditMessage] = useState('');
   const [degreeStep, setDegreeStep] = useState(1);
@@ -826,7 +836,21 @@ export function PianoRoll() {
   const onPointerMove = useCallback(
     (e: React.PointerEvent) => {
       const drag = dragRef.current;
-      if (!drag || e.pointerId !== drag.pointerId) return;
+      if (!drag) {
+        if (e.pointerType !== 'mouse' || !clip) return;
+        const { x, y } = boundedGridPoint(e);
+        const pitch = clampPitch(yToPitch(y, rowHeight));
+        const maxStart = Math.max(0, clip.lengthBeats - gridSnap);
+        const startBeat = Math.min(maxStart, Math.max(0, snapBeat(xToBeat(x, ppb), gridSnap)));
+        setHoverCell((prev) =>
+          prev && prev.pitch === pitch && prev.startBeat === startBeat
+            ? prev
+            : { pitch, startBeat },
+        );
+        return;
+      }
+      if (e.pointerId !== drag.pointerId) return;
+      setHoverCell(null);
       if (drag.kind === 'marquee') {
         const { x, y } = boundedGridPoint(e);
         const rect = normalizeRect(drag.originX, drag.originY, x, y);
@@ -840,7 +864,7 @@ export function PianoRoll() {
       }
       setNotePreview(previewForPointer(drag, e));
     },
-    [boundedGridPoint, previewForPointer],
+    [boundedGridPoint, clip, gridSnap, ppb, previewForPointer, rowHeight],
   );
 
   const onPointerUp = useCallback((e: React.PointerEvent) => {
@@ -1663,15 +1687,33 @@ export function PianoRoll() {
       </div>
 
       <div className="pr__scroll">
+        {hoverCell && clip ? (() => {
+          const info = describePianoRollHoverCell({
+            pitch: hoverCell.pitch,
+            localBeat: hoverCell.startBeat,
+            clipStartBeat: clip.startBeat,
+            chordAtBeat: scaleInfo.chordAtBeat,
+            scalePcs: scaleInfo.scalePcs,
+          });
+          return (
+            <div
+              className={`pr__hover-readout is-${info.roleKind}`}
+              aria-hidden="true"
+            >
+              {info.summary}
+            </div>
+          );
+        })() : null}
         <div className="pr__keyboard" style={{ height: gridHeight }}>
           {rows.map((midi) => {
             const pc = ((midi % 12) + 12) % 12;
             const inScale = scaleInfo.scalePcs.has(pc);
             const isC = pc === 0;
+            const isHovered = hoverCell?.pitch === midi;
             return (
               <div
                 key={midi}
-                className={`pr__key${inScale ? ' is-scale' : ''}${isC ? ' is-c' : ''}`}
+                className={`pr__key${inScale ? ' is-scale' : ''}${isC ? ' is-c' : ''}${isHovered ? ' is-hovered' : ''}`}
                 style={{ height: rowHeight }}
                 data-midi={midi}
                 onPointerDown={(e) => {
@@ -1684,7 +1726,9 @@ export function PianoRoll() {
                   }
                 }}
               >
-                {isC ? <span className="pr__key-label">{midiToNoteName(midi)}</span> : null}
+                {isC || isHovered ? (
+                  <span className="pr__key-label">{midiToNoteName(midi)}</span>
+                ) : null}
               </div>
             );
           })}
@@ -1704,6 +1748,7 @@ export function PianoRoll() {
           onPointerMove={onPointerMove}
           onPointerUp={onPointerUp}
           onPointerCancel={onPointerCancel}
+          onPointerLeave={() => setHoverCell(null)}
           onLostPointerCapture={onPointerCancel}
           onDoubleClick={onGridDoubleClick}
           onKeyDown={onGridKeyDown}
@@ -1820,6 +1865,30 @@ export function PianoRoll() {
             );
           })}
 
+          {/* hover pitch row & ghost placement preview */}
+          {hoverCell ? (
+            <>
+              <div
+                className="pr__hover-row"
+                aria-hidden="true"
+                style={{
+                  top: (PIANO_HIGH_MIDI - hoverCell.pitch) * rowHeight,
+                  height: rowHeight,
+                }}
+              />
+              <div
+                className="pr__hover-cell"
+                aria-hidden="true"
+                style={{
+                  top: (PIANO_HIGH_MIDI - hoverCell.pitch) * rowHeight + noteInset,
+                  left: hoverCell.startBeat * ppb,
+                  width: Math.max(8, gridSnap * ppb - 1),
+                  height: rowHeight - noteInset * 2,
+                }}
+              />
+            </>
+          ) : null}
+
           {/* empty-clip beginner guidance */}
           {visibleNotes.length === 0 ? (
             <div className="pr__empty-hint" role="note">
@@ -1835,6 +1904,12 @@ export function PianoRoll() {
             const pc = ((displayedNote.pitch % 12) + 12) % 12;
             const outOfScale = scaleInfo.scalePcs.size > 0 && !scaleInfo.scalePcs.has(pc);
             const isSelected = selected.has(note.id);
+            const isSounding = isNoteSoundingAtBeat(
+              transportPhase,
+              positionBeat,
+              clip.startBeat,
+              displayedNote,
+            );
             const role = editor.noteRoleColors
               ? classifyNote(
                   displayedNote.pitch,
@@ -1853,7 +1928,7 @@ export function PianoRoll() {
                   if (element) noteRefs.current.set(note.id, element);
                   else noteRefs.current.delete(note.id);
                 }}
-                className={`pr__note${isSelected ? ' is-selected' : ''}${role ? (role.className !== '' ? ` pr__note--${role.className}` : '') : outOfScale ? ' is-out' : ''}`}
+                className={`pr__note${isSelected ? ' is-selected' : ''}${isSounding ? ' is-sounding' : ''}${role ? (role.className !== '' ? ` pr__note--${role.className}` : '') : outOfScale ? ' is-out' : ''}`}
                 tabIndex={note.id === focusableNoteId ? 0 : -1}
                 aria-label={`${noteAccessibilityLabel(displayedNote, isSelected, !outOfScale)}${roleText ? `、${roleText}` : ''}`}
                 aria-pressed={isSelected}
