@@ -700,7 +700,6 @@ export function TransportBar({ onOpenGuide, guideButtonRef }: TransportBarProps)
   const [emergencyExportBusy, setEmergencyExportBusy] = useState(false);
   const [recordingOpen, setRecordingOpen] = useState(false);
   const [transposeOpen, setTransposeOpen] = useState(false);
-  const [mobileMoreOpen, setMobileMoreOpen] = useState(true);
   const [loopRangeDraft, setLoopRangeDraft] = useState<{
     startValue: string;
     endValue: string;
@@ -913,20 +912,6 @@ export function TransportBar({ onOpenGuide, guideButtonRef }: TransportBarProps)
           先頭へ
         </button>
 
-        <button
-          type="button"
-          className="transport-bar__more-toggle"
-          aria-expanded={mobileMoreOpen}
-          aria-controls="transport-secondary-controls"
-          onClick={() => setMobileMoreOpen((open) => !open)}
-        >
-          {mobileMoreOpen ? '詳細を閉じる ▴' : '詳細を開く ▾'}
-        </button>
-
-        <div
-          id="transport-secondary-controls"
-          className={`transport-bar__secondary${mobileMoreOpen ? ' is-open' : ''}`}
-        >
         <LoopRangeControl
           enabled={transport.loopEnabled}
           expanded={loopRangeDraft !== null}
@@ -1045,7 +1030,6 @@ export function TransportBar({ onOpenGuide, guideButtonRef }: TransportBarProps)
 
         <ExportMenu />
         <VocalCutTool />
-        </div>
         </div>
       </header>
       {transposeOpen ? <TransposeSongDialog project={project} onClose={() => setTransposeOpen(false)} /> : null}

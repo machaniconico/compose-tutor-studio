@@ -1,10 +1,19 @@
 /* TransportBar visual hierarchy & PianoRoll toolbar compactness (UI-2B) */
+.transport-bar .transport-bar__row {
+  gap: var(--sp-2);
+  padding: var(--sp-2) var(--sp-3);
+}
+
+.transport-bar .transport-bar__title {
+  max-width: 140px;
+}
+
 .transport-bar__play {
   background: var(--accent);
   color: var(--accent-contrast);
   border-color: var(--accent);
   font-weight: 700;
-  min-width: 64px;
+  padding-inline: 10px;
 }
 
 .transport-bar__play:hover:not(:disabled) {
@@ -17,19 +26,22 @@
 }
 
 .transport-bar__sep {
-  width: 1px;
-  height: 20px;
-  background: var(--border);
-  flex: 0 0 1px;
-  margin-inline: 2px;
-}
-
-.transport-bar__more-toggle {
   display: none;
 }
 
-.transport-bar__secondary {
-  display: contents;
+@media (min-width: 1360px) {
+  .transport-bar__play {
+    min-width: 64px;
+  }
+
+  .transport-bar__sep {
+    display: inline-block;
+    width: 1px;
+    height: 20px;
+    background: var(--border);
+    flex: 0 0 1px;
+    margin-inline: 2px;
+  }
 }
 
 /* Keep PianoRoll toolbar on a single crisp row at desktop widths */
@@ -46,39 +58,16 @@
   }
 }
 
-/* Compact mobile header so TransportBar does not consume half the viewport */
+/* Compact mobile header: single horizontal-scroll strip instead of 6 wrapped rows */
 @media (max-width: 640px) {
-  .transport-bar__sep {
-    display: none;
-  }
-
-  .transport-bar__more-toggle {
-    display: inline-flex;
-    align-items: center;
-    gap: 4px;
-    margin-left: auto;
-    font-size: 12px;
-    color: var(--text-dim);
-  }
-
-  .transport-bar__secondary {
-    display: none;
-  }
-
-  .transport-bar__secondary.is-open {
-    display: flex;
+  .transport-bar__row {
     flex-wrap: nowrap;
-    align-items: center;
-    gap: var(--sp-1);
-    width: 100%;
     overflow-x: auto;
     overscroll-behavior-inline: contain;
     scrollbar-width: thin;
-    padding-top: var(--sp-1);
-    border-top: 1px solid var(--border);
   }
 
-  .transport-bar__secondary.is-open > * {
+  .transport-bar__row > * {
     flex: 0 0 auto;
   }
 }
