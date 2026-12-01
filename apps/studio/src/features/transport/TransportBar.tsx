@@ -30,6 +30,7 @@ import { LazyAudioTrackRecordingDialog } from '../audioTrack/LazyAudioTrackRecor
 import { Dialog } from '../common/Dialog';
 import { KEY_OPTIONS } from './keyOptions';
 import { TransposeSongDialog } from './TransposeSongDialog';
+import './transportHierarchy.css';
 
 const KEYS = KEY_OPTIONS;
 
@@ -639,7 +640,7 @@ export function PlaybackLifecycleControl({
     <>
       <button
         type="button"
-        className={isPlaying ? 'is-active' : ''}
+        className={`transport-bar__play${isPlaying ? ' is-active' : ''}`}
         aria-busy={isStarting || undefined}
         aria-describedby="transport-playback-status"
         disabled={!isActive && playDisabled}
@@ -885,6 +886,8 @@ export function TransportBar({ onOpenGuide, guideButtonRef }: TransportBarProps)
           はじめてガイド
         </button>
 
+        <span className="transport-bar__sep" aria-hidden="true" />
+
         <PlaybackLifecycleControl
           transport={transport}
           onPlay={play}
@@ -942,6 +945,8 @@ export function TransportBar({ onOpenGuide, guideButtonRef }: TransportBarProps)
         <div className="position-display" aria-label="再生位置">
           {formatMusicalPosition(musicalTime, transport.positionBeat)}
         </div>
+
+        <span className="transport-bar__sep" aria-hidden="true" />
 
         <div className="field">
           <label htmlFor="bpm-input">BPM</label>
@@ -1005,6 +1010,8 @@ export function TransportBar({ onOpenGuide, guideButtonRef }: TransportBarProps)
         <button type="button" disabled={!canRedo} onClick={() => redo()}>
           やり直す
         </button>
+
+        <span className="transport-bar__sep" aria-hidden="true" />
 
         <input
           className="transport-bar__title"
