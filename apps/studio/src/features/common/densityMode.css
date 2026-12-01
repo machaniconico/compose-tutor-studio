@@ -1,0 +1,26 @@
+/* Beginner-friendly "Simple" density mode (UI-3A / docs/04 §6) */
+:root[data-density='simple'] .transport-bar__punch-control,
+:root[data-density='simple'] button[aria-label='カラオケ用音源を作る'],
+:root[data-density='simple'] #editor-tab-automation,
+:root[data-density='simple'] #editor-tab-tempoMap,
+:root[data-density='simple'] #editor-tab-comping,
+:root[data-density='simple'] .mix-ch__routing,
+:root[data-density='simple'] .mix-ch__effects {
+  display: none;
+}
+
+.onboarding__density-opt {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  margin: var(--sp-3) 0 0;
+  font-size: 13px;
+  color: var(--text-dim);
+  cursor: pointer;
+}
+
+.onboarding__density-opt input {
+  width: 16px;
+  height: 16px;
+  accent-color: var(--accent);
+}

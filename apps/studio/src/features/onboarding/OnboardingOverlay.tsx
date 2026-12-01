@@ -6,6 +6,7 @@
 
 import { useId } from 'react';
 import { useStore } from '../../state/store';
+import { getUiPreferences, setUiPreferences } from '../../state/uiPreferences';
 import { areRendererStorageWritesFenced } from '../../platform/rendererStorageFence';
 import { useModalDialog } from '../common/useModalDialog';
 import '../tutorial/learningPolish.css';
@@ -150,6 +151,18 @@ export function OnboardingOverlay({
             あとで
           </button>
         </div>
+        <label className="onboarding__density-opt">
+          <input
+            type="checkbox"
+            defaultChecked={getUiPreferences().densityMode === 'simple'}
+            onChange={(event) =>
+              setUiPreferences({
+                densityMode: event.target.checked ? 'simple' : 'standard',
+              })
+            }
+          />
+          <span>かんたん表示で始める（高度な項目を隠す・あとで変更できます）</span>
+        </label>
       </div>
     </div>
   );

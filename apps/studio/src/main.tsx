@@ -29,6 +29,7 @@ import {
   getUiPreferences,
 } from './state/uiPreferences';
 import './styles.css';
+import './features/common/densityMode.css';
 
 applyUiPreferencesToDocument(getUiPreferences());
 

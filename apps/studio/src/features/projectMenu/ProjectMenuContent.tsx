@@ -22,6 +22,7 @@ import {
 import {
   setUiPreferences,
   useUiPreferences,
+  type UiDensityMode,
   type UiFontScale,
   type UiTheme,
 } from '../../state/uiPreferences';
@@ -252,6 +253,11 @@ const FONT_SCALE_OPTIONS: ReadonlyArray<{ value: UiFontScale; label: string }> =
   { value: 'xlarge', label: '大きめ' },
 ];
 
+const DENSITY_OPTIONS: ReadonlyArray<{ value: UiDensityMode; label: string }> = [
+  { value: 'standard', label: '標準表示' },
+  { value: 'simple', label: 'かんたん表示' },
+];
+
 export function DisplayPreferencesSection() {
   const prefs = useUiPreferences();
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
@@ -303,6 +309,31 @@ export function DisplayPreferencesSection() {
           ))}
         </div>
       </div>
+      <div className="project-menu__prefs-row">
+        <span className="project-menu__prefs-label" id="pref-density-label">
+          表示モード
+        </span>
+        <div
+          className="project-menu__prefs-group"
+          role="group"
+          aria-labelledby="pref-density-label"
+        >
+          {DENSITY_OPTIONS.map((opt) => (
+            <button
+              key={opt.value}
+              type="button"
+              className={prefs.densityMode === opt.value ? 'is-active' : ''}
+              aria-pressed={prefs.densityMode === opt.value}
+              onClick={() => setUiPreferences({ densityMode: opt.value })}
+            >
+              {opt.label}
+            </button>
+          ))}
+        </div>
+      </div>
+      <p className="project-menu__hint">
+        かんたん表示ではパンチ録音やオートメーションなどの高度な項目を隠し、基本的な作曲操作に集中できます。
+      </p>
       <div className="project-menu__prefs-row">
         <span className="project-menu__prefs-label">操作ガイド</span>
         <button type="button" onClick={() => setShortcutsOpen(true)}>
