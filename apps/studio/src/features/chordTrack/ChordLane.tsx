@@ -25,6 +25,7 @@ import {
   ChordPopover,
   type ChordPopoverCloseReason,
 } from './ChordPopover';
+import '../editor/editorPolish.css';
 
 const CHORD_POPOVER_WIDTH = 320;
 const CHORD_POPOVER_GUTTER = 8;
@@ -213,6 +214,8 @@ type ChordDragPreview = {
  */
 export function ChordLane() {
   const project = useStore((s) => s.project);
+  const transportPhase = useStore((s) => s.transport.phase);
+  const positionBeat = useStore((s) => s.transport.positionBeat);
   const zoomX = useStore((s) => s.editor.zoomX);
   const selectedChordId = useStore((s) => s.editor.selectedChordId);
   const selectChord = useStore((s) => s.selectChord);
@@ -666,6 +669,10 @@ export function ChordLane() {
 
           {sortedChords.map((chord) => {
             const isSelected = chord.id === selectedChordId;
+            const isPlaying =
+              transportPhase === 'playing' &&
+              positionBeat >= chord.startBeat &&
+              positionBeat < chord.startBeat + chord.durationBeats;
             const isOpen = chord.id === popoverChordId;
             const popoverId = chordPopoverId(chord.id);
             const preview = dragPreview?.chordId === chord.id ? dragPreview : null;
@@ -683,7 +690,7 @@ export function ChordLane() {
                 aria-expanded={isOpen}
                 aria-controls={popoverId}
                 aria-keyshortcuts="Enter Space F2"
-                className={`chord-chip ${functionClass(chord.function)}${isSelected ? ' is-selected' : ''}`}
+                className={`chord-chip ${functionClass(chord.function)}${isSelected ? ' is-selected' : ''}${isPlaying ? ' is-playing' : ''}`}
                 style={{
                   left: (preview?.startBeat ?? chord.startBeat) * ppb,
                   width: (preview?.durationBeats ?? chord.durationBeats) * ppb,

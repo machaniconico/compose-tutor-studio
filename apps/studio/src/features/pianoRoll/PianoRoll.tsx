@@ -1820,6 +1820,13 @@ export function PianoRoll() {
             );
           })}
 
+          {/* empty-clip beginner guidance */}
+          {visibleNotes.length === 0 ? (
+            <div className="pr__empty-hint" role="note">
+              グリッドをクリックして音を置くか、左の ⌨ ボタンからPC鍵盤で試聴できます。
+            </div>
+          ) : null}
+
           {/* notes */}
           {visibleNotes.map((note) => {
             const displayedNote = previewById.get(note.id) ?? note;
