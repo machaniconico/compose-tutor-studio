@@ -110,13 +110,15 @@
   z-index: 2;
 }
 
+.pr__scroll {
+  position: relative;
+}
+
 .pr__hover-readout {
-  position: sticky;
+  position: absolute;
   top: 6px;
-  right: 8px;
-  float: right;
-  z-index: 5;
-  margin: 6px 8px -28px 0;
+  right: 12px;
+  z-index: 6;
   padding: 2px 8px;
   border: 1px solid var(--border-strong);
   border-radius: 999px;
