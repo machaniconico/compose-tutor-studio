@@ -25,6 +25,14 @@ import {
 } from '../../state/audioTrackActions';
 import { pushToast } from '../../state/tutorialBridge';
 import {
+  VOCAL_CUT_PRESETS,
+  type VocalCutPresetId,
+} from '../../audio/vocalCut';
+import {
+  createVocalCutAudioTrackFromClip,
+  vocalCutTrackDisabledReason,
+} from '../../state/vocalCutTrackAction';
+import {
   addStudioAudioClipToTakeFolder,
   groupSelectedStudioAudioClipIntoTakeFolder,
   matchingAudioClipIdsForTakeFolder,
@@ -259,6 +267,8 @@ export function AudioClipEditor({
 }: AudioClipEditorProps) {
   const [status, setStatus] = useState<EditorStatus | null>(null);
   const [deleteArmed, setDeleteArmed] = useState(false);
+  const [vocalCutPreset, setVocalCutPreset] = useState<VocalCutPresetId>('standard');
+  const [vocalCutBusy, setVocalCutBusy] = useState(false);
   const helpId = useId();
   const compingHelpId = useId();
   const project = useStore((state) => state.project);
@@ -593,6 +603,67 @@ export function AudioClipEditor({
           この位置で分割
         </button>
       </div>
+
+      {(() => {
+        const disabledReason = vocalCutTrackDisabledReason({
+          projectOperationBusy,
+          recordingActive: audioRecordingOperationId !== null,
+          asset,
+          issue,
+        });
+        return (
+          <div className="arranger__clip-split" role="group" aria-label="ボーカル軽減トラック作成">
+            <label>
+              <span>ボーカル軽減</span>
+              <select
+                aria-label="ボーカル軽減の強さ"
+                value={vocalCutPreset}
+                disabled={disabledReason !== null || vocalCutBusy}
+                onChange={(event) => setVocalCutPreset(event.target.value as VocalCutPresetId)}
+              >
+                {(Object.keys(VOCAL_CUT_PRESETS) as VocalCutPresetId[]).map((id) => (
+                  <option key={id} value={id}>
+                    {VOCAL_CUT_PRESETS[id].label}（{VOCAL_CUT_PRESETS[id].description}）
+                  </option>
+                ))}
+              </select>
+            </label>
+            <button
+              type="button"
+              disabled={disabledReason !== null || vocalCutBusy || !persisted}
+              title={disabledReason ?? '元のトラックを残したまま、中央定位のボーカルを軽減した新しいオーディオトラックを作成します。'}
+              onClick={() => {
+                if (!persisted || vocalCutBusy || disabledReason !== null) return;
+                setVocalCutBusy(true);
+                setStatus({ kind: 'status', message: 'ボーカル軽減トラックを作成しています…' });
+                void createVocalCutAudioTrackFromClip({
+                  asset: persisted,
+                  trackName,
+                  startBeat: clip.startBeat,
+                  presetId: vocalCutPreset,
+                })
+                  .then((result) => {
+                    if (!result.ok) {
+                      setStatus({ kind: 'error', message: result.message });
+                      return;
+                    }
+                    const msg = `「${result.trackName}」を作成しました（元のトラックはそのまま残っています）。`;
+                    setStatus({ kind: 'status', message: msg });
+                    pushToast(msg, 'success');
+                  })
+                  .finally(() => {
+                    setVocalCutBusy(false);
+                  });
+              }}
+            >
+              {vocalCutBusy ? '作成中…' : 'ボーカル軽減トラックを作成'}
+            </button>
+            {disabledReason ? (
+              <span className="arranger__clip-notice">{disabledReason}</span>
+            ) : null}
+          </div>
+        );
+      })()}
 
       <div className="arranger__clip-actions" role="group" aria-label="オーディオクリップ操作">
         <button
