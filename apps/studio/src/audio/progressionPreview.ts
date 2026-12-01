@@ -1,6 +1,6 @@
 import type { ChordEvent, Project } from '@cts/project-model';
 import { parseChord } from '@cts/theory-engine';
-import { previewChord, stopPreview } from './livePreview';
+import * as livePreview from './livePreview';
 
 export const MIN_STEP_MS = 450;
 export const MAX_STEP_MS = 1200;
@@ -53,8 +53,12 @@ export type ProgressionPreviewDeps = {
 };
 
 const defaultDeps: ProgressionPreviewDeps = {
-  playChord: previewChord,
-  stopAudio: stopPreview,
+  playChord: (project, chord) => livePreview.previewChord(project, chord),
+  stopAudio: () => {
+    if (typeof livePreview.stopPreview === 'function') {
+      livePreview.stopPreview();
+    }
+  },
   setTimer: (fn, ms) => setTimeout(fn, ms),
   clearTimer: (handle) => clearTimeout(handle),
 };
