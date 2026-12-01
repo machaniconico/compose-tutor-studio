@@ -6,6 +6,7 @@
 
 import { useId } from 'react';
 import { useStore } from '../../state/store';
+import { setUiPreferences, useUiPreferences } from '../../state/uiPreferences';
 import { areRendererStorageWritesFenced } from '../../platform/rendererStorageFence';
 import { useModalDialog } from '../common/useModalDialog';
 import '../tutorial/learningPolish.css';
@@ -69,6 +70,7 @@ export function OnboardingOverlay({
 }: OnboardingOverlayProps) {
   const titleId = useId();
   const descriptionId = useId();
+  const prefs = useUiPreferences();
 
   // "あとで" / backdrop: remember we've onboarded, then dismiss.
   const skip = () => {
@@ -125,6 +127,18 @@ export function OnboardingOverlay({
             </li>
           ))}
         </ol>
+        <label className="onboarding__density-opt">
+          <input
+            type="checkbox"
+            checked={prefs.densityMode === 'simple'}
+            onChange={(event) =>
+              setUiPreferences({
+                densityMode: event.target.checked ? 'simple' : 'standard',
+              })
+            }
+          />
+          <span>かんたん表示で始める（高度な項目を隠す・あとで変更できます）</span>
+        </label>
         {lessonStartError ? (
           <p className="onboarding__error" role="alert">
             {lessonStartError}
