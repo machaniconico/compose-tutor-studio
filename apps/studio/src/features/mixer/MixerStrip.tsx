@@ -26,6 +26,12 @@ import {
 import { readMeterLevel, type MeterLevel } from '../../audio/graph';
 import { accessibleTrackName } from '../tracklist/trackPresentation';
 import {
+  trackSilenceLabel,
+  trackSilenceReason,
+  type TrackSilenceReason,
+} from '../tracklist/trackAudibility';
+import '../tracklist/trackAudibility.css';
+import {
   addStudioAudioSend,
   addStudioReverbReturn,
   removeStudioAudioSend,
@@ -269,6 +275,7 @@ export function MixerStrip() {
               track={track}
               accessibleName={accessibleTrackName(tracks, track)}
               buses={buses}
+              silenceReason={trackSilenceReason(tracks, track)}
             />
           ))}
         </div>
@@ -278,6 +285,7 @@ export function MixerStrip() {
               track={master}
               accessibleName={accessibleTrackName(tracks, master)}
               buses={buses}
+              silenceReason={null}
               isMaster
             />
           </div>
@@ -291,9 +299,11 @@ function ChannelStrip(props: {
   track: Track;
   accessibleName: string;
   buses: readonly Track[];
+  silenceReason: TrackSilenceReason;
   isMaster?: boolean;
 }) {
-  const { track, accessibleName, buses, isMaster = false } = props;
+  const { track, accessibleName, buses, silenceReason, isMaster = false } = props;
+  const silenceLabel = trackSilenceLabel(silenceReason);
   const meter = useMeterLevel(track.id);
   const setTrackVolume = useStore((s) => s.setTrackVolume);
   const setTrackPan = useStore((s) => s.setTrackPan);
@@ -323,7 +333,10 @@ function ChannelStrip(props: {
   const automationDescriptionId = `mixer-automation-${encodeURIComponent(track.id)}`;
 
   return (
-    <div className={`mix-ch${isMaster ? ' is-master' : ''}`}>
+    <div
+      className={`mix-ch${isMaster ? ' is-master' : ''}${silenceReason ? ' is-silenced' : ''}`}
+      data-silence={silenceReason ?? undefined}
+    >
       <div className="mix-ch__head">
         <span
           className="mix-ch__dot"
@@ -334,6 +347,13 @@ function ChannelStrip(props: {
           {isMaster ? 'マスター' : `${track.name}${track.type === 'bus' ? '（Bus）' : ''}`}
         </span>
       </div>
+      {silenceLabel ? (
+        <div className="mix-ch__silence">
+          <span className={`track-silence-badge is-${silenceReason}`}>
+            {silenceLabel}
+          </span>
+        </div>
+      ) : null}
 
       <div className="mix-ch__fader">
         <LevelMeter level={meter} trackName={isMaster ? 'マスター' : accessibleName} />
