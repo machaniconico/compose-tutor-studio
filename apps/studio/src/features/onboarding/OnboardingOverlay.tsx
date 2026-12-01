@@ -8,6 +8,7 @@ import { useId } from 'react';
 import { useStore } from '../../state/store';
 import { areRendererStorageWritesFenced } from '../../platform/rendererStorageFence';
 import { useModalDialog } from '../common/useModalDialog';
+import '../tutorial/learningPolish.css';
 
 const ONBOARDED_KEY = 'cts.onboarded';
 
