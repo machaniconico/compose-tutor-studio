@@ -21,7 +21,7 @@ const budgets = {
   // 起動時に読み込む JS(index.html の entry + modulepreload)の gzip。2026-11-29: エディタタブ遅延読込で
   // 433.8 -> 379.8 KiB。2026-12-01: 録音ダイアログ遅延読込(#99)で 368.9 KiB に縮小したため 430 -> 410 KiB へ引き締め。
   jsInitialGzip: 410 * KiB,
-  cssRaw: 125 * KiB, // 2026-11-28: 107.2 KiB after the port; same headroom rule as JS
+  cssRaw: 135 * KiB, // 2026-12-01: 122.2 KiB after UI enhancement phases (dark/light/high-contrast + panel layout + hover guide); ~10% headroom
   cssGzip: 24 * KiB,
 };
 

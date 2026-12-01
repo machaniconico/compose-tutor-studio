@@ -242,6 +242,7 @@ export function ProjectMenuContent({
 }
 
 const THEME_OPTIONS: ReadonlyArray<{ value: UiTheme; label: string }> = [
+  { value: 'system', label: 'OSに合わせる' },
   { value: 'dark', label: 'ダーク' },
   { value: 'light', label: 'ライト' },
   { value: 'high-contrast', label: '高コントラスト' },

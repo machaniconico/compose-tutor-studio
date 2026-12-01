@@ -27,11 +27,13 @@ import {
 import {
   applyUiPreferencesToDocument,
   getUiPreferences,
+  installSystemThemeListener,
 } from './state/uiPreferences';
 import './styles.css';
 import './features/common/densityMode.css';
 
 applyUiPreferencesToDocument(getUiPreferences());
+installSystemThemeListener();
 
 const rootEl = document.getElementById('root');
 if (!rootEl) {

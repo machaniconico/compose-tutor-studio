@@ -8,6 +8,7 @@ import {
   loadUiPreferences,
   parseUiPreferences,
   resetUiPreferencesForTests,
+  resolveEffectiveTheme,
   setUiPreferences,
 } from '../src/state/uiPreferences';
 import {
@@ -71,5 +72,20 @@ describe('uiPreferences', () => {
     expect(root.dataset.theme).toBe('high-contrast');
     expect(root.dataset.fontScale).toBe('xlarge');
     expect(root.dataset.density).toBe('standard');
+  });
+
+  it('resolves system theme against prefers-contrast and prefers-color-scheme', () => {
+    expect(
+      resolveEffectiveTheme('system', (q) => ({
+        matches: q === '(prefers-contrast: more)',
+      })),
+    ).toBe('high-contrast');
+    expect(
+      resolveEffectiveTheme('system', (q) => ({
+        matches: q === '(prefers-color-scheme: light)',
+      })),
+    ).toBe('light');
+    expect(resolveEffectiveTheme('system', () => ({ matches: false }))).toBe('dark');
+    expect(resolveEffectiveTheme('light', () => ({ matches: false }))).toBe('light');
   });
 });

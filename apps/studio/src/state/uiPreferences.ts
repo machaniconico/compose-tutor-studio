@@ -1,7 +1,8 @@
 import { useSyncExternalStore } from 'react';
 import { areRendererStorageWritesFenced } from '../platform/rendererStorageFence';
 
-export type UiTheme = 'dark' | 'light' | 'high-contrast';
+export type UiTheme = 'system' | 'dark' | 'light' | 'high-contrast';
+export type EffectiveUiTheme = 'dark' | 'light' | 'high-contrast';
 export type UiFontScale = 'standard' | 'large' | 'xlarge';
 export type UiDensityMode = 'standard' | 'simple';
 
@@ -19,7 +20,7 @@ export const DEFAULT_UI_PREFERENCES: UiPreferences = {
   densityMode: 'standard',
 };
 
-const VALID_THEMES: readonly UiTheme[] = ['dark', 'light', 'high-contrast'];
+const VALID_THEMES: readonly UiTheme[] = ['system', 'dark', 'light', 'high-contrast'];
 const VALID_FONT_SCALES: readonly UiFontScale[] = ['standard', 'large', 'xlarge'];
 const VALID_DENSITY_MODES: readonly UiDensityMode[] = ['standard', 'simple'];
 
@@ -75,14 +76,49 @@ export function loadUiPreferences(): UiPreferences {
   }
 }
 
+/** Resolve 'system' against OS contrast and color-scheme media queries. */
+export function resolveEffectiveTheme(
+  theme: UiTheme,
+  matchMediaFn: ((query: string) => { matches: boolean }) | undefined =
+    typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+      ? (q) => window.matchMedia(q)
+      : undefined,
+): EffectiveUiTheme {
+  if (theme !== 'system') return theme;
+  if (!matchMediaFn) return 'dark';
+  if (matchMediaFn('(prefers-contrast: more)').matches) return 'high-contrast';
+  if (matchMediaFn('(prefers-color-scheme: light)').matches) return 'light';
+  return 'dark';
+}
+
 export function applyUiPreferencesToDocument(
   prefs: UiPreferences,
   root: HTMLElement | null = typeof document !== 'undefined' ? document.documentElement : null,
 ): void {
   if (!root) return;
-  root.dataset.theme = prefs.theme;
+  root.dataset.theme = resolveEffectiveTheme(prefs.theme);
   root.dataset.fontScale = prefs.fontScale;
   root.dataset.density = prefs.densityMode;
+}
+
+/** Re-apply resolved theme live when OS color-scheme or contrast changes. */
+export function installSystemThemeListener(): () => void {
+  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
+    return () => {};
+  }
+  const contrastQuery = window.matchMedia('(prefers-contrast: more)');
+  const lightQuery = window.matchMedia('(prefers-color-scheme: light)');
+  const onChange = () => {
+    if (currentPreferences.theme === 'system') {
+      applyUiPreferencesToDocument(currentPreferences);
+    }
+  };
+  contrastQuery.addEventListener?.('change', onChange);
+  lightQuery.addEventListener?.('change', onChange);
+  return () => {
+    contrastQuery.removeEventListener?.('change', onChange);
+    lightQuery.removeEventListener?.('change', onChange);
+  };
 }
 
 let currentPreferences: UiPreferences = loadUiPreferences();
