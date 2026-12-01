@@ -13,6 +13,7 @@ import {
   lessonStatus,
   startLesson,
 } from '../../state/tutorialBridge';
+import './learningPolish.css';
 
 const STATUS_LABEL: Record<LessonStatus, string> = {
   idle: '未開始',
@@ -25,20 +26,32 @@ export function LessonBrowser() {
   return (
     <div className="lesson-browser">
       <p className="panel-section__title">レッスン一覧</p>
-      {ALL_COURSES.map((course) => (
-        <section key={course.id} className="course-card">
-          <h3 className="course-card__title">{course.title}</h3>
-          <p className="course-card__desc">{course.description}</p>
-          <ul className="lesson-list">
-            {course.lessonIds
-              .map((id) => getLessonById(id))
-              .filter((l): l is TutorialLesson => Boolean(l))
-              .map((lesson) => (
+      {ALL_COURSES.map((course) => {
+        const lessons = course.lessonIds
+          .map((id) => getLessonById(id))
+          .filter((l): l is TutorialLesson => Boolean(l));
+        const completedCount = lessons.filter((l) => lessonStatus(l.id) === 'completed').length;
+        const pct = lessons.length > 0 ? Math.round((completedCount / lessons.length) * 100) : 0;
+        return (
+          <section key={course.id} className="course-card">
+            <div className="course-card__head">
+              <h3 className="course-card__title">{course.title}</h3>
+              <span className="course-card__count">
+                {completedCount} / {lessons.length} 完了
+              </span>
+            </div>
+            <div className="course-card__progress" aria-hidden="true">
+              <div className="course-card__progress-fill" style={{ width: `${pct}%` }} />
+            </div>
+            <p className="course-card__desc">{course.description}</p>
+            <ul className="lesson-list">
+              {lessons.map((lesson) => (
                 <LessonCard key={lesson.id} lesson={lesson} />
               ))}
-          </ul>
-        </section>
-      ))}
+            </ul>
+          </section>
+        );
+      })}
     </div>
   );
 }
@@ -54,7 +67,7 @@ function LessonCard({ lesson }: { lesson: TutorialLesson }) {
     <li className="lesson-card">
       <button
         type="button"
-        className="lesson-card__btn"
+        className={`lesson-card__btn is-${status}`}
         onClick={() => startLesson(lesson.id)}
       >
         <span className="lesson-card__head">

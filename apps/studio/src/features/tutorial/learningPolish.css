@@ -1,0 +1,88 @@
+/* Learning, onboarding, and assistant card visual polish (UI-4A) */
+
+.onboarding {
+  box-shadow: 0 24px 64px rgb(0 0 0 / 42%);
+}
+
+.onboarding__steps {
+  display: grid;
+  gap: var(--sp-2);
+}
+
+.onboarding__step {
+  padding: var(--sp-2) var(--sp-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg-panel-2);
+}
+
+.course-card__head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--sp-2);
+}
+
+.course-card__count {
+  font-size: 11px;
+  color: var(--text-dim);
+  white-space: nowrap;
+}
+
+.course-card__progress {
+  height: 4px;
+  margin: var(--sp-1) 0 var(--sp-2);
+  border-radius: 999px;
+  background: var(--bg-elevated);
+  overflow: hidden;
+}
+
+.course-card__progress-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--learn);
+  transition: width 220ms ease;
+}
+
+.lesson-card__btn {
+  transition:
+    transform 120ms ease,
+    border-color 140ms ease,
+    background-color 140ms ease;
+}
+
+.lesson-card__btn:hover {
+  transform: translateY(-1px);
+  border-color: var(--accent-strong);
+}
+
+.lesson-card__btn.is-inProgress {
+  border-left: 3px solid var(--learn);
+}
+
+.lesson-card__btn.is-completed {
+  border-left: 3px solid var(--accent);
+}
+
+.lesson-runner__progress-fill {
+  transition: width 240ms ease;
+}
+
+.lesson-runner__feedback.is-success {
+  border-left: 3px solid var(--accent);
+}
+
+.lesson-runner__feedback.is-close {
+  border-left: 3px solid var(--learn);
+}
+
+.lesson-runner__feedback.is-needs_work {
+  border-left: 3px solid var(--border-strong);
+}
+
+.lesson-runner__done {
+  border: 1px solid color-mix(in srgb, var(--learn) 55%, var(--border));
+  border-radius: var(--radius);
+  background: color-mix(in srgb, var(--learn) 10%, var(--bg-panel-2));
+  padding: var(--sp-4);
+}
