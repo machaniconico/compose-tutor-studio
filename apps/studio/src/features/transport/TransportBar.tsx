@@ -700,7 +700,7 @@ export function TransportBar({ onOpenGuide, guideButtonRef }: TransportBarProps)
   const [emergencyExportBusy, setEmergencyExportBusy] = useState(false);
   const [recordingOpen, setRecordingOpen] = useState(false);
   const [transposeOpen, setTransposeOpen] = useState(false);
-  const [mobileMoreOpen, setMobileMoreOpen] = useState(false);
+  const [mobileMoreOpen, setMobileMoreOpen] = useState(true);
   const [loopRangeDraft, setLoopRangeDraft] = useState<{
     startValue: string;
     endValue: string;
