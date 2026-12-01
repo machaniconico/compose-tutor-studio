@@ -39,6 +39,10 @@ import {
   nativeFileGateway,
 } from '../../platform/nativeFileGateway';
 import { pushToast } from '../../state/tutorialBridge';
+import {
+  addVocalCutBlobAsAudioTrack,
+  vocalCutDerivedTrackName,
+} from '../../state/vocalCutTrackAction';
 import type { VocalCutToolContentProps } from './VocalCutTool';
 
 type SourceSelection = Readonly<{
@@ -55,7 +59,7 @@ type CompletedResult = Readonly<{
   fileName: string;
 }>;
 
-type Operation = 'selecting' | 'processing' | 'cancelling' | 'saving' | null;
+type Operation = 'selecting' | 'processing' | 'cancelling' | 'saving' | 'adding-track' | null;
 
 class VocalCutUiError extends Error {
   constructor(readonly code: 'metadata' | 'decode' | 'decode-busy' | 'selection-busy') {
@@ -853,6 +857,39 @@ export function VocalCutToolContent({ onBusyChange }: VocalCutToolContentProps) 
               onClick={() => void saveResult()}
             >
               {operation === 'saving' ? '保存中…' : 'カラオケ用WAVを書き出す'}
+            </button>
+            <button
+              type="button"
+              disabled={controlsLocked}
+              onClick={() => {
+                if (!result || !source || operation !== null) return;
+                setErrorMessage(null);
+                setOperation('adding-track');
+                setStatusMessage('オーディオトラックとして追加しています…');
+                void addVocalCutBlobAsAudioTrack({
+                  blob: result.rendered.blob,
+                  fileName: result.fileName,
+                  trackName: vocalCutDerivedTrackName(
+                    sourceAudioStem(source.fileName),
+                    presetId,
+                  ),
+                })
+                  .then((added) => {
+                    if (!added.ok) {
+                      setErrorMessage(added.message);
+                      setStatusMessage(added.message);
+                      return;
+                    }
+                    const msg = `「${added.trackName}」をオーディオトラックに追加しました（元に戻すで取り消せます）。`;
+                    setStatusMessage(msg);
+                    pushToast(msg, 'success');
+                  })
+                  .finally(() => {
+                    setOperation((current) => (current === 'adding-track' ? null : current));
+                  });
+              }}
+            >
+              {operation === 'adding-track' ? '追加中…' : 'オーディオトラックとして曲に追加'}
             </button>
             <span>{result.fileName}</span>
           </div>
