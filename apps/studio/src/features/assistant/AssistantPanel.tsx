@@ -4,6 +4,7 @@ import type { BassMode, GeneratedNote, MelodyAnalysis, MelodyFinding } from '@ct
 import { analyzeMelody } from '@cts/theory-engine';
 import { useStore } from '../../state/store';
 import {
+  applyProgressionTemplate,
   chordTrackInputs,
   firstMidiClipOfTrack,
   generateBassIntoClip,
@@ -14,8 +15,10 @@ import {
   analyzeProjectForCoaching,
   coachCategoryLabel,
   melodyNotesOnProjectTimeline,
+  type CoachAction,
   type CoachSeverity,
 } from '../../state/coach';
+import { pushToast } from '../../state/tutorialBridge';
 import { AutoAccompanimentAssistant } from './AutoAccompanimentAssistant';
 import { CompingAssistant } from './CompingAssistant';
 import { HummingMelodyAssistant } from '../hummingToMelody/HummingMelodyAssistant';
@@ -53,8 +56,47 @@ const COACH_ICON: Record<CoachSeverity, string> = {
  */
 function CoachPanel() {
   const project = useStore((s) => s.project);
+  const setActiveView = useStore((s) => s.setActiveView);
+  const selectTrack = useStore((s) => s.selectTrack);
+  const selectClip = useStore((s) => s.selectClip);
   // project 参照が変わったときだけ再解析(純粋関数なのでメモ化して無駄な再計算を避ける)。
   const suggestions = useMemo(() => analyzeProjectForCoaching(project), [project]);
+
+  const runCoachAction = (action: CoachAction) => {
+    if (action.kind === 'switch-view') {
+      if (action.trackName) {
+        const track = findLearningTrack(project, action.trackName);
+        if (track) {
+          selectTrack(track.id);
+          const firstClip = track.clips[0];
+          if (firstClip) selectClip(firstClip.id);
+        }
+      }
+      setActiveView(action.view);
+      return;
+    }
+    if (action.kind === 'apply-progression') {
+      applyProgressionTemplate(action.templateId);
+      pushToast('定番のコード進行を置きました（元に戻すで取り消せます）。', 'success');
+      return;
+    }
+    if (action.kind === 'generate-bass') {
+      const bassTrack = findLearningTrack(project, 'Bass');
+      const bassClip = bassTrack ? firstMidiClipOfTrack(project, bassTrack.id) : null;
+      if (!bassTrack || !bassClip) {
+        pushToast('ベース用のクリップが見つかりませんでした。', 'error');
+        return;
+      }
+      if (project.chordTrack.length === 0) {
+        pushToast('先にコードトラックへコードを置いてください。', 'error');
+        return;
+      }
+      generateBassIntoClip(bassClip.id, 'rootOnly');
+      selectTrack(bassTrack.id);
+      selectClip(bassClip.id);
+      pushToast('コードに合わせたベースを自動生成しました（元に戻すで取り消せます）。', 'success');
+    }
+  };
 
   return (
     <section className="panel-section">
@@ -75,6 +117,15 @@ function CoachPanel() {
                   {s.title}
                 </p>
                 <p className="assistant__coach-detail">{s.detail}</p>
+                {s.action ? (
+                  <button
+                    type="button"
+                    className="assistant__coach-action"
+                    onClick={() => runCoachAction(s.action!)}
+                  >
+                    {s.action.label}
+                  </button>
+                ) : null}
               </div>
             </li>
           ))}
