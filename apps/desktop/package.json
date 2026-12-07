@@ -27,7 +27,7 @@
     "@wdio/mocha-framework": "9.27.1",
     "@wdio/native-types": "2.4.0",
     "@wdio/spec-reporter": "9.27.1",
-    "@wdio/tauri-service": "1.2.0",
+    "@wdio/tauri-service": "1.5.1",
     "@wdio/types": "9.27.1",
     "smol-toml": "1.7.0",
     "typescript": "^5.8.0",
