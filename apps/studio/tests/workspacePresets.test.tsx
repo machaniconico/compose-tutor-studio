@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 import { act, fireEvent, render, renderHook, screen, within } from '@testing-library/react';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from '../src/App';
+import { WorkspacePresetBar } from '../src/features/common/WorkspacePresetBar';
 import { matchShortcut } from '../src/features/common/keymap';
 import {
   MIXER_PANEL_BOUNDS,
@@ -189,5 +190,77 @@ describe('preset shortcuts', () => {
     act(() => useStore.setState({ project: { ...project, tracks: [] } }));
     expect(rail().getAttribute('aria-label')).toBe('選択中トラック: なし');
     act(() => useStore.setState({ project }));
+  });
+});
+
+describe('preset shortcuts on macOS and other platforms', () => {
+  const ACTIONS = ['applyPresetFocus', 'applyPresetLearn', 'applyPresetMix'] as const;
+  const keys = (digit: number, mods: { ctrl?: boolean; meta?: boolean; alt?: boolean }) => ({
+    key: '!',
+    code: `Digit${digit}`,
+    shiftKey: true,
+    ctrlKey: mods.ctrl ?? false,
+    metaKey: mods.meta ?? false,
+    altKey: mods.alt ?? false,
+  });
+
+  it('macOS: Ctrl+Shift+1/2/3 and Cmd+Shift+1/2/3 both switch presets', () => {
+    ACTIONS.forEach((action, i) => {
+      expect(matchShortcut(keys(i + 1, { ctrl: true }), 'global', true)).toBe(action);
+      expect(matchShortcut(keys(i + 1, { meta: true }), 'global', true)).toBe(action);
+    });
+  });
+
+  it('macOS: Alt or Ctrl+Cmd together, or no Shift, do not switch presets', () => {
+    expect(matchShortcut(keys(1, { ctrl: true, alt: true }), 'global', true)).toBeNull();
+    expect(matchShortcut(keys(1, { meta: true, alt: true }), 'global', true)).toBeNull();
+    expect(matchShortcut(keys(1, { ctrl: true, meta: true }), 'global', true)).toBeNull();
+    expect(matchShortcut({ ...keys(1, { ctrl: true }), shiftKey: false }, 'global', true)).toBeNull();
+    expect(matchShortcut(keys(1, {}), 'global', true)).toBeNull();
+  });
+
+  it('non-macOS: Ctrl+Shift+N works, Meta does not, Alt blocks', () => {
+    ACTIONS.forEach((action, i) => {
+      expect(matchShortcut(keys(i + 1, { ctrl: true }), 'global', false)).toBe(action);
+    });
+    expect(matchShortcut(keys(1, { meta: true }), 'global', false)).toBeNull();
+    expect(matchShortcut(keys(1, { ctrl: true, meta: true }), 'global', false)).toBeNull();
+    expect(matchShortcut(keys(1, { ctrl: true, alt: true }), 'global', false)).toBeNull();
+  });
+
+  it('does not collide with Cmd/Ctrl+Shift+Z redo on macOS', () => {
+    const redo = { key: 'Z', code: 'KeyZ', shiftKey: true, altKey: false };
+    expect(matchShortcut({ ...redo, ctrlKey: true, metaKey: false }, 'global', true)).toBeNull();
+    expect(matchShortcut({ ...redo, ctrlKey: false, metaKey: true }, 'global', true)).toBe('redo');
+  });
+
+  describe('shortcut labels', () => {
+    const labels = (platform: string) => {
+      vi.stubGlobal('navigator', { platform, userAgent: platform });
+      const { unmount } = render(<WorkspacePresetBar activePreset={null} onApply={() => {}} />);
+      const buttons = within(screen.getByRole('group', { name: '画面レイアウト切替' })).getAllByRole('button');
+      const result = buttons.map((b) => ({
+        aria: b.getAttribute('aria-keyshortcuts'),
+        title: b.getAttribute('title') ?? '',
+      }));
+      unmount();
+      return result;
+    };
+    afterEach(() => vi.unstubAllGlobals());
+
+    it('macOS shows Control and Meta, with the Control key first', () => {
+      labels('MacIntel').forEach(({ aria, title }, i) => {
+        expect(aria).toBe(`Control+Shift+${i + 1} Meta+Shift+${i + 1}`);
+        expect(title).toContain(`⌃+Shift+${i + 1}`);
+      });
+    });
+
+    it('non-macOS shows only Control', () => {
+      labels('Win32').forEach(({ aria, title }, i) => {
+        expect(aria).toBe(`Control+Shift+${i + 1}`);
+        expect(title).toContain(`Ctrl+Shift+${i + 1}`);
+        expect(title).not.toContain('⌘');
+      });
+    });
   });
 });

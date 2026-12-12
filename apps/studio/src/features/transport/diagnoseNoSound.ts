@@ -10,9 +10,11 @@ import {
   compileAudioRouting,
   findChordTrack,
   realizeChordTrack,
+  type AutomationLane,
   type CompiledAudioRoutingPlan,
   type Project,
 } from '@cts/project-model';
+import { isAutomationReadEnabled } from '../../audio/automation';
 import { audioRoutingEdgeKey, resolveAudioRoutingMix } from '../../audio/graph';
 import { clampVolume, resolveMasterMix } from '../../audio/mixState';
 
@@ -31,6 +33,7 @@ export type NoSoundIssueId =
   | 'allAudibleTracksMuted'
   | 'selectedTrackMuted'
   | 'routeBusMutedOrZero'
+  | 'volumeAutomationSilent'
   | 'noNotesOrClipsInProject'
   | 'osOrDeviceOutputCheck';
 
@@ -38,6 +41,7 @@ export type NoSoundFixAction =
   | Readonly<{ type: 'resetMasterVolume'; trackId: string; targetGain: number }>
   | Readonly<{ type: 'unmuteTracks'; trackIds: readonly string[]; restoreGain: number }>
   | Readonly<{ type: 'clearAllSolo'; trackIds: readonly string[] }>
+  | Readonly<{ type: 'disableSilentVolumeAutomation'; laneIds: readonly string[] }>
   | Readonly<{ type: 'unmuteSelectedTrack'; trackId: string; restoreGain: number }>
   | Readonly<{ type: 'insertStarterChordProgression' }>;
 
@@ -90,6 +94,11 @@ export type NoSoundDiagnosisInput = Readonly<{
   hasChordTrack: boolean;
   /** マスター以外のトラック。 */
   tracks: readonly NoSoundTrackInput[];
+  /**
+   * 再生に使われる音量オートメーション(track-volume)のうち、再生区間全体が無音のレーン。
+   * 音量オートメーションは 0..2 の倍率(1 = 標準)で、トラックの音量そのものを置き換える。
+   */
+  silentVolumeAutomationLanes?: readonly Readonly<{ laneId: string; trackId: string }>[];
   /** 経路(出力・センド)が壊れていてエンジンが組み立てられないときの理由。 */
   routingError?: string;
 }>;
@@ -245,6 +254,30 @@ function resolveRoute(
   };
 }
 
+/** 再生区間 [0, lengthBeats) での音量の上限。 */
+function peakPlaybackGain(lane: AutomationLane, baseVolume: number, lengthBeats: number): number {
+  // 最初の点より前は、エンジンと同じく基準音量で鳴る。
+  const firstPoint = lane.points.find((point) => Number.isFinite(point.beat));
+  let peak = !firstPoint || firstPoint.beat > 0 ? clampVolume(baseVolume) : 0;
+  let previous: AutomationLane['points'][number] | undefined;
+  for (const point of lane.points) {
+    if (!Number.isFinite(point.beat)) continue;
+    if (point.beat >= lengthBeats) {
+      // 曲末の点へのランプは曲中にも現れる。hold の切り替えは再生終了後に起こる。
+      if (previous && previous.interpolation !== 'hold'
+        && Number.isFinite(previous.value) && Number.isFinite(point.value)) {
+        const progress = (lengthBeats - previous.beat) / (point.beat - previous.beat);
+        const endGain = previous.value * (1 - progress) + point.value * progress;
+        peak = Math.max(peak, endGain);
+      }
+      break;
+    }
+    if (Number.isFinite(point.value)) peak = Math.max(peak, point.value);
+    previous = point;
+  }
+  return clampVolume(peak);
+}
+
 /** 保存されている曲を診断の入力にする。 */
 export function buildNoSoundInput(
   project: Project,
@@ -253,8 +286,45 @@ export function buildNoSoundInput(
   const master = resolveMasterMix(project.tracks);
   const chords = realizeChordTrack(project);
   const compiled = compileAudioRouting(project);
+  const trackById = new Map(project.tracks.map((track) => [track.id, track]));
+  const masterFactor = isSilentGain(master.gain) ? 1 : master.gain;
+  // Read が有効な音量レーンだけ、再生時の音量を求める。
+  const volumeLanes = project.automationLanes.filter((lane) => lane.target.type === 'track-volume'
+    && lane.points.length > 0
+    && isAutomationReadEnabled(project.automationReadState, lane));
+  const peakByTrackId = new Map(volumeLanes.map((lane) => {
+    const { trackId } = lane.target;
+    return [trackId, peakPlaybackGain(lane, trackById.get(trackId)?.volume ?? 0, project.lengthBeats)];
+  }));
+  // 通常の経路診断は基準音量も考慮する。オートメーションで音が届く経路も拾う。
+  const routeProject: Project = {
+    ...project,
+    tracks: project.tracks.map((track) => {
+      const peak = peakByTrackId.get(track.id);
+      return peak !== undefined && peak > clampVolume(track.volume) ? { ...track, volume: peak } : track;
+    }),
+  };
+  // 音量オートメーションはフェーダー(volume)を置き換える。音量 0 にしても有効な
+  // プリフェーダーセンド経由で Master に届くなら、このレーンのせいで無音にはならない。
+  const reachesWithoutFader = (trackId: string) => {
+    const track = trackById.get(trackId);
+    if (!compiled.ok || track === undefined || track.type === 'master') return false;
+    const faderDown: Project = {
+      ...project,
+      tracks: project.tracks.map((candidate) => ({
+        ...candidate,
+        volume: candidate.id === trackId ? 0 : peakByTrackId.get(candidate.id) ?? candidate.volume,
+      })),
+    };
+    return !isSilentGain(gainToMaster(faderDown, compiled.plan, trackId) * masterFactor);
+  };
+  const silentVolumeAutomationLanes = volumeLanes
+    .filter((lane) => isSilentGain(peakByTrackId.get(lane.target.trackId) ?? 0)
+      && !reachesWithoutFader(lane.target.trackId))
+    .map((lane) => ({ laneId: lane.id, trackId: lane.target.trackId }));
   return {
     masterTrackId: master.trackId,
+    silentVolumeAutomationLanes,
     masterGain: master.gain,
     selectedTrackId,
     hasChordTrack: findChordTrack(project) !== null,
@@ -286,7 +356,7 @@ export function buildNoSoundInput(
             .map((send) => send.targetBusId),
           // 経路が壊れている曲はエンジンも鳴らせないので、従来の推定にまかせる。
           ...(compiled.ok
-            ? { route: resolveRoute(project, compiled.plan, track.id, master.gain) }
+            ? { route: resolveRoute(routeProject, compiled.plan, track.id, master.gain) }
             : {}),
         };
       }),
@@ -440,6 +510,37 @@ export function diagnoseNoSound(input: NoSoundDiagnosisInput): NoSoundDiagnosisR
         fixAction: { type: 'unmuteTracks', trackIds: silentBusIds, restoreGain: 1 },
       });
     }
+  }
+
+  // 3c. 音量オートメーションが全区間 0(トラックの音量を直しても、再生中は 0 のまま)
+  const sourceIds = new Set(sources.map((track) => track.id));
+  // 音のあるトラックからバスをたどって、鳴らす経路に入っているバスも対象にする。
+  for (const id of sourceIds) {
+    const from = tracks.find((track) => track.id === id);
+    for (const busId of [from?.outputBusId, ...(from?.sendBusIds ?? [])]) {
+      if (busId !== undefined && !sourceIds.has(busId)) {
+        sourceIds.add(busId);
+      }
+    }
+  }
+  const silentLanes = (input.silentVolumeAutomationLanes ?? []).filter((lane) =>
+    lane.trackId === input.masterTrackId || sourceIds.has(lane.trackId));
+  if (silentLanes.length > 0) {
+    const silentTrackIds = new Set(silentLanes.map((lane) => lane.trackId));
+    const names = [...silentTrackIds]
+      .map((id) => `「${tracks.find((track) => track.id === id)?.name ?? '全体（マスター）'}」`)
+      .join('、');
+    // マスター、または音のあるトラックがすべて対象なら、曲全体が無音になる。
+    const songWide = silentTrackIds.has(input.masterTrackId ?? '')
+      || (sources.length > 0 && sources.every((track) => silentTrackIds.has(track.id)));
+    items.push({
+      id: 'volumeAutomationSilent',
+      status: songWide ? 'error' : 'warn',
+      titleJa: '音量オートメーションがずっと 0 になっていて音が出ません',
+      detailJa: `${names}の音量オートメーションが、曲のどこでも 0 です。再生中はミキサーの音量ではなく、この線の高さで鳴ります。`,
+      fixLabelJa: '音量オートメーションをオフにする',
+      fixAction: { type: 'disableSilentVolumeAutomation', laneIds: silentLanes.map((lane) => lane.laneId) },
+    });
   }
 
   // 4. 鳴らす中身があるか

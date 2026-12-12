@@ -46,11 +46,13 @@ export type ShortcutAction =
 
 /**
  * `mod` is Cmd on macOS and Ctrl elsewhere, and the other modifiers must match
+ * exactly. `modOrCtrl` is `mod`, plus Ctrl alone on macOS (Cmd+Shift+3 is the OS
+ * screenshot shortcut there). The other modifiers must match
  * exactly. The two legacy values keep the bindings that predate this table
  * byte-for-byte: `ctrlOrMeta` accepts Ctrl or Cmd on every platform and
  * ignores Shift/Alt (Save); `any` ignores every modifier (Space, Delete).
  */
-export type ShortcutModifier = 'mod' | 'shift' | 'ctrlOrMeta' | 'ctrlOrMetaNoAlt' | 'any';
+export type ShortcutModifier = 'mod' | 'modOrCtrl' | 'shift' | 'ctrlOrMeta' | 'ctrlOrMetaNoAlt' | 'any';
 
 export type ShortcutEntry = Readonly<{
   scope: ShortcutScope;
@@ -79,9 +81,9 @@ export const KEYMAP: readonly ShortcutEntry[] = [
   { scope: 'global', key: 'enter', modifiers: ['mod'], action: 'returnToStart', labelJa: '再生位置を先頭へ戻す' },
   { scope: 'global', key: 'k', modifiers: ['mod'], action: 'openQuickSearch', labelJa: '機能や用語を検索' },
   // 画面レイアウト。数字は配列差(JIS は Shift+1 が '!')を避けて物理キー Digit1〜3 で判定する。
-  { scope: 'global', key: '1', modifiers: ['mod', 'shift'], action: 'applyPresetFocus', labelJa: 'レイアウト: 集中（書く）' },
-  { scope: 'global', key: '2', modifiers: ['mod', 'shift'], action: 'applyPresetLearn', labelJa: 'レイアウト: 学習（学ぶ）' },
-  { scope: 'global', key: '3', modifiers: ['mod', 'shift'], action: 'applyPresetMix', labelJa: 'レイアウト: ミックス（整える）' },
+  { scope: 'global', key: '1', modifiers: ['modOrCtrl', 'shift'], action: 'applyPresetFocus', labelJa: 'レイアウト: 集中（書く）' },
+  { scope: 'global', key: '2', modifiers: ['modOrCtrl', 'shift'], action: 'applyPresetLearn', labelJa: 'レイアウト: 学習（学ぶ）' },
+  { scope: 'global', key: '3', modifiers: ['modOrCtrl', 'shift'], action: 'applyPresetMix', labelJa: 'レイアウト: ミックス（整える）' },
   { scope: 'pianoRoll', key: 'delete', modifiers: ['any'], action: 'deleteSelectedNotes', labelJa: '選んだ音を消す' },
   { scope: 'pianoRoll', key: 'backspace', modifiers: ['any'], action: 'deleteSelectedNotes', labelJa: '選んだ音を消す' },
   // ノートのクリップボード(アプリ内だけ。OS のクリップボードは使わない)。
@@ -159,6 +161,12 @@ function modifiersMatch(
   const wantsShift = entry.modifiers.includes('shift');
   if (event.shiftKey !== wantsShift || event.altKey) return false;
   if (entry.modifiers.includes('ctrlOrMetaNoAlt')) return event.ctrlKey || event.metaKey;
+  if (entry.modifiers.includes('modOrCtrl')) {
+    // macOS は Cmd+Shift+3 が OS のスクリーンショットと競合するので Ctrl 単独も受ける。
+    return mac
+      ? event.metaKey !== event.ctrlKey
+      : event.ctrlKey && !event.metaKey;
+  }
   if (entry.modifiers.includes('mod')) {
     return mac
       ? event.metaKey && !event.ctrlKey

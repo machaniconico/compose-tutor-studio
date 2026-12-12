@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   CURRENT_SCHEMA_VERSION,
   type AudioRouting,
+  type AutomationLane,
   type Project,
   type Track,
 } from '@cts/project-model';
@@ -589,5 +590,202 @@ describe('diagnoseNoSound without routing: Master gain is part of the heard volu
     });
     expect(diagnoseNoSound(input({ masterGain: 0.1, tracks: [track('a', { gain: 1 })] }))
       .hasBlockingIssue).toBe(false);
+  });
+});
+
+describe('diagnoseNoSound: track-volume automation that is silent over the whole lane', () => {
+  const point = (index: number, value: number) => ({
+    id: `p${index}`, beat: index, value, interpolation: 'hold' as const,
+  });
+  const lane = (
+    id: string,
+    trackId: string,
+    values: number[],
+    patch: Partial<AutomationLane> = {},
+  ): AutomationLane => ({
+    id,
+    bypassed: false,
+    target: { type: 'track-volume', trackId },
+    points: values.map((value, index) => point(index, value)),
+    ...patch,
+  });
+  const base = (id: string, patch: Partial<Track> = {}): Track => ({
+    id, name: id, type: 'instrument', role: 'general', clips: [], volume: 0.8, pan: 0,
+    mute: false, solo: false, effects: [], ...patch,
+  });
+  const inst = (id: string): Track => base(id, {
+    clips: [{
+      id: `${id}-clip`, trackId: id, type: 'midi', startBeat: 0, lengthBeats: 4, loop: false,
+      notes: [{ id: `${id}-n`, pitch: 60, startBeat: 0, durationBeats: 1, velocity: 100 }],
+    }],
+  });
+  const project = (
+    lanes: AutomationLane[],
+    readState: Project['automationReadState'] = { globalEnabled: true, disabledTrackIds: [] },
+  ): Project => ({
+    id: 'auto-silent',
+    schemaVersion: CURRENT_SCHEMA_VERSION,
+    swing: 0,
+    hiHatChoke: false,
+    title: 'Automation silent',
+    bpm: 120,
+    timeSignature: [4, 4],
+    key: 'C',
+    scale: 'major',
+    lengthBars: 1,
+    lengthBeats: 4,
+    tempoMap: [{ id: 'tempo-0', beat: 0, bpm: 120 }],
+    timeSignatureMap: [{ id: 'meter-0', beat: 0, numerator: 4, denominator: 4 }],
+    audioAssets: [],
+    audioTakeFolders: [],
+    automationLanes: lanes,
+    automationReadState: readState,
+    audioRouting: {
+      outputs: [{ sourceTrackId: 'inst', destination: { type: 'master' } }],
+      sends: [],
+    },
+    tracks: [inst('inst'), base('master', { type: 'master', volume: 1 })],
+    chordTrack: [],
+    sections: [],
+    createdAt: 'now',
+    updatedAt: 'now',
+  });
+  const found = (value: Project) => diagnoseNoSound(buildNoSoundInput(value, 'inst')).items
+    .find((candidate) => candidate.id === 'volumeAutomationSilent');
+
+  it.each([
+    ['an instrument', 'inst'],
+    ['the master', 'master'],
+  ])('flags an always-zero enabled lane on %s and offers to disable that lane', (_label, trackId) => {
+    const result = found(project([lane('lane-1', trackId, [0, 0.005, 0])]));
+    expect(result).toMatchObject({
+      status: 'error',
+      fixAction: { type: 'disableSilentVolumeAutomation', laneIds: ['lane-1'] },
+    });
+    expect(result!.titleJa).toContain('0');
+  });
+
+  it('treats a lane with only non-finite values as silent', () => {
+    expect(found(project([lane('lane-1', 'inst', [Number.NaN, Number.NEGATIVE_INFINITY])])))
+      .toMatchObject({ fixAction: { laneIds: ['lane-1'] } });
+  });
+
+  it('does not flag a lane that is only zero for part of the song (max >= 0.01)', () => {
+    expect(found(project([lane('lane-1', 'inst', [0, 0.01, 0])]))).toBeUndefined();
+    expect(found(project([lane('lane-1', 'master', [0, 0.8, 0])]))).toBeUndefined();
+  });
+
+  it('ignores a hold step at the end of playback but counts a ramp to that point', () => {
+    const held = lane('lane-1', 'inst', [0, 0, 0, 0, 1]);
+    expect(found(project([held]))).toMatchObject({
+      status: 'error',
+      fixAction: { laneIds: ['lane-1'] },
+    });
+
+    const ramp = {
+      ...held,
+      points: held.points.map((p) => p.beat === 3 ? { ...p, interpolation: 'linear' as const } : p),
+    };
+    expect(found(project([ramp]))).toBeUndefined();
+  });
+
+  it('does not flag a bypassed lane, a lane gated off by Read, or a project without automation', () => {
+    expect(found(project([lane('lane-1', 'inst', [0, 0], { bypassed: true })]))).toBeUndefined();
+    expect(found(project([lane('lane-1', 'inst', [0, 0])], { globalEnabled: false, disabledTrackIds: [] })))
+      .toBeUndefined();
+    expect(found(project([lane('lane-1', 'inst', [0, 0])], { globalEnabled: true, disabledTrackIds: ['inst'] })))
+      .toBeUndefined();
+    expect(found(project([]))).toBeUndefined();
+  });
+
+  it('ignores pan lanes, empty lanes, and a silent lane on a track that makes no sound', () => {
+    const pan = lane('pan', 'inst', [0, 0], { target: { type: 'track-pan', trackId: 'inst' } });
+    expect(found(project([pan]))).toBeUndefined();
+    expect(found(project([lane('empty', 'inst', [])]))).toBeUndefined();
+    const withEmptyTrack = project([lane('lane-1', 'idle', [0])]);
+    expect(found({
+      ...withEmptyTrack,
+      tracks: [...withEmptyTrack.tracks, base('idle')],
+    })).toBeUndefined();
+  });
+
+  it('does not flag a lane whose first point comes after beat 0 while the track volume sounds', () => {
+    // 最初の 2 拍は基準音量(0.8)で鳴るので、全区間無音ではない。
+    const late = lane('lane-1', 'inst', [], {
+      points: [{ id: 'p2', beat: 2, value: 0, interpolation: 'hold' }],
+    });
+    expect(found(project([late]))).toBeUndefined();
+    // 基準音量そのものが無音なら、最初のポイントより前も無音のまま。
+    const quiet = project([late]);
+    expect(found({
+      ...quiet,
+      tracks: quiet.tracks.map((t) => (t.id === 'inst' ? { ...t, volume: 0 } : t)),
+    })).toMatchObject({ fixAction: { laneIds: ['lane-1'] } });
+  });
+
+  it('does not flag a silent lane when a pre-fader send still reaches the Master', () => {
+    const value = project([lane('lane-1', 'inst', [0, 0])]);
+    const withSend: Project = {
+      ...value,
+      tracks: [...value.tracks, base('bus', { type: 'bus', volume: 1 })],
+      audioRouting: {
+        outputs: [
+          { sourceTrackId: 'inst', destination: { type: 'master' } },
+          { sourceTrackId: 'bus', destination: { type: 'master' } },
+        ],
+        sends: [{
+          id: 'inst-pre', sourceTrackId: 'inst', targetBusId: 'bus',
+          position: 'pre-fader', gain: 1, enabled: true,
+        }],
+      },
+    };
+    expect(found(withSend)).toBeUndefined();
+    // post-fader や無効なセンドは音量 0 の影響を受けるので、従来どおり無音と判定する。
+    const sendWith = (patch: Partial<AudioRouting['sends'][number]>): Project => ({
+      ...withSend,
+      audioRouting: {
+        ...withSend.audioRouting,
+        sends: [{ ...withSend.audioRouting.sends[0]!, ...patch }],
+      },
+    });
+    expect(found(sendWith({ position: 'post-fader' }))).toMatchObject({ status: 'error' });
+    expect(found(sendWith({ enabled: false }))).toMatchObject({ status: 'error' });
+  });
+
+  it('hears a pre-fader send through a Bus raised from zero by volume automation', () => {
+    const busLane = lane('bus-volume', 'bus', [], {
+      points: [{ ...point(0, 1), id: 'bus-p0' }, { ...point(1, 1), id: 'bus-p1' }],
+    });
+    const value = project([lane('lane-1', 'inst', [0, 0]), busLane]);
+    const throughBus: Project = {
+      ...value,
+      tracks: [
+        ...value.tracks.map((track) => track.id === 'inst' ? { ...track, volume: 0 } : track),
+        base('bus', { type: 'bus', volume: 0 }),
+      ],
+      audioRouting: {
+        outputs: [
+          ...value.audioRouting.outputs,
+          { sourceTrackId: 'bus', destination: { type: 'master' } },
+        ],
+        sends: [{
+          id: 'inst-pre', sourceTrackId: 'inst', targetBusId: 'bus',
+          position: 'pre-fader', gain: 1, enabled: true,
+        }],
+      },
+    };
+    expect(found(throughBus)).toBeUndefined();
+    expect(diagnoseNoSound(buildNoSoundInput(throughBus, 'inst')).hasBlockingIssue).toBe(false);
+
+    expect(found({
+      ...throughBus,
+      automationReadState: { globalEnabled: true, disabledTrackIds: ['bus'] },
+    })).toMatchObject({ fixAction: { laneIds: ['lane-1'] } });
+  });
+
+  it('lists every silent lane in one repair and makes the project blocking', () => {
+    const value = project([lane('lane-a', 'inst', [0]), lane('lane-b', 'master', [0])]);
+    expect(found(value)).toMatchObject({ fixAction: { laneIds: ['lane-a', 'lane-b'] } });
+    expect(diagnoseNoSound(buildNoSoundInput(value, 'inst')).hasBlockingIssue).toBe(true);
   });
 });

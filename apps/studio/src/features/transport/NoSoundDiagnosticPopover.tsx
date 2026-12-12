@@ -1,6 +1,7 @@
 import { useMemo, useState, type MouseEvent } from 'react';
-import { findChordTrack } from '@cts/project-model';
+import { automationValueRange, findChordTrack } from '@cts/project-model';
 import { applyProgressionTemplate } from '../../state/editorActions';
+import { resolveMasterMix } from '../../audio/mixState';
 import { useStore } from '../../state/store';
 import { pushToast } from '../../state/tutorialBridge';
 import { isTemplateAuditionBlocked } from '../common/templateAuditionGuard';
@@ -25,7 +26,10 @@ function applyNoSoundFix(action: NoSoundFixAction): boolean {
   const state = useStore.getState();
   if (isTemplateAuditionBlocked(state) || state.projectOperationBusy) return false;
 
-  if (action.type === 'resetMasterVolume') {
+  // 壊れた音量(NaN / ±Infinity)のトラックが他にもあると、保存時の検証で弾かれる。
+  // どの修復でも、同じ曲の壊れた音量はまとめて標準(1)に戻す。
+  const hasBrokenVolume = state.project.tracks.some((track) => !Number.isFinite(track.volume));
+  if (action.type === 'resetMasterVolume' && !hasBrokenVolume) {
     // 音量はミキサーと同じ入り口を通す(オートメーションの扱いをそろえる)。
     state.setTrackVolume(action.trackId, action.targetGain);
     return useStore.getState().project.tracks
@@ -38,30 +42,71 @@ function applyNoSoundFix(action: NoSoundFixAction): boolean {
   }
 
   // まとめて 1 回の変更にする(「元に戻す」1 回で戻る)。
-  return state.applyProjectChange((project) => ({
-    ...project,
-    tracks: project.tracks.map((track) => {
-      if (action.type === 'clearAllSolo') {
-        return action.trackIds.includes(track.id) ? { ...track, solo: false } : track;
-      }
-      const targeted = action.type === 'unmuteTracks'
-        ? action.trackIds.includes(track.id)
-        : track.id === action.trackId;
-      if (!targeted) return track;
+  return state.applyProjectChange((project) => {
+    if (action.type === 'disableSilentVolumeAutomation') {
+      // レーンの点は消さず、再生で読まれないようにオフ(バイパス)にするだけ。
+      // ただし壊れた値が残ると保存時の検証で弾かれるので、ここでまとめて直す:
+      // 他トラックの壊れた音量は標準(1)へ、位置が壊れた点は外し、値が壊れた点は範囲内へ。
       return {
-        ...track,
-        mute: false,
-        // 壊れた値(NaN / ±Infinity)と、ほぼ 0 の音量は標準に戻す。ミュートしていないのに
-        // 無音と判定されたトラック(楽器 0.05 × バス 0.1 のような重なり)も標準に戻す。
-        // ミュートしていたトラックは、ふつうの音量ならそのまま残す。
-        volume: !Number.isFinite(track.volume)
-          || track.volume < 0.01
-          || (!track.mute && track.volume < action.restoreGain)
-          ? action.restoreGain
-          : track.volume,
+        ...project,
+        tracks: project.tracks.map((track) =>
+          Number.isFinite(track.volume) ? track : { ...track, volume: 1 }),
+        automationLanes: project.automationLanes.map((lane) => {
+          const [minValue, maxValue] = automationValueRange(lane.target.type);
+          const safeValue = Math.min(maxValue, Math.max(minValue, 0));
+          const broken = lane.points.some((point) =>
+            !Number.isFinite(point.beat) || !Number.isFinite(point.value)
+            || point.value < minValue || point.value > maxValue);
+          const points = broken
+            ? lane.points
+              .filter((point) => Number.isFinite(point.beat))
+              .map((point) => {
+                const value = Number.isFinite(point.value)
+                  ? Math.min(maxValue, Math.max(minValue, point.value))
+                  : safeValue;
+                return value === point.value ? point : { ...point, value };
+              })
+            : lane.points;
+          return action.laneIds.includes(lane.id)
+            ? { ...lane, points, bypassed: true }
+            : broken ? { ...lane, points } : lane;
+        }),
       };
-    }),
-  }));
+    }
+    const masterGain = resolveMasterMix(project.tracks).gain;
+    // マスターが鳴る音量のときは、ミュート解除後も 音量 × マスター が無音なら標準に戻す。
+    const masterFactor = Number.isFinite(masterGain) && masterGain >= 0.01 ? masterGain : 1;
+    return {
+      ...project,
+      tracks: project.tracks.map((track) => {
+        const sanitized = Number.isFinite(track.volume) ? track : { ...track, volume: 1 };
+        if (action.type === 'clearAllSolo') {
+          return action.trackIds.includes(track.id) ? { ...sanitized, solo: false } : sanitized;
+        }
+        if (action.type === 'resetMasterVolume') {
+          return track.id === action.trackId ? { ...sanitized, volume: action.targetGain } : sanitized;
+        }
+        const targeted = action.type === 'unmuteTracks'
+          ? action.trackIds.includes(track.id)
+          : track.id === action.trackId;
+        if (!targeted) return sanitized;
+        return {
+          ...track,
+          mute: false,
+          // 壊れた値(NaN / ±Infinity)と、ほぼ 0 の音量は標準に戻す。ミュートしていないのに
+          // 無音と判定されたトラック(楽器 0.05 × バス 0.1 のような重なり)も標準に戻す。
+          // ミュートしていたトラックは、ふつうの音量ならそのまま残す。ただし
+          // 音量 × マスターがなお無音になるなら標準に戻す(ミュート × 小さいマスター)。
+          volume: !Number.isFinite(track.volume)
+            || track.volume < 0.01
+            || (!track.mute && track.volume < action.restoreGain)
+            || track.volume * masterFactor < 0.01
+            ? action.restoreGain
+            : track.volume,
+        };
+      }),
+    };
+  });
 }
 
 function DiagnosisList() {

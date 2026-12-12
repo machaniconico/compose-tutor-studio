@@ -3,6 +3,7 @@ import { act, fireEvent, render, screen } from '@testing-library/react';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { NoSoundDiagnosticPopover } from '../src/features/transport/NoSoundDiagnosticPopover';
 import { buildNoSoundInput } from '../src/features/transport/diagnoseNoSound';
+import { encodeProjectJson, validateProject } from '@cts/project-model';
 import { useStore } from '../src/state/store';
 import { addStudioTrack } from '../src/state/trackActions';
 import { startEmptyProject } from './startEmptyProject';
@@ -206,6 +207,142 @@ describe('NoSoundDiagnosticPopover', () => {
       expect(tracks().find((t) => t.id === sourceId)!.volume).toBe(1);
       expect(check('allAudibleTracksMuted').textContent).toContain('OK');
       expect(check('masterVolumeMutedOrZero').textContent).toContain('OK');
+    });
+
+    it('raises a muted quiet instrument (0.05) under a quiet Master (0.1) in one click', () => {
+      const sourceId = setupSource();
+      patchTracks((t) => {
+        if (t.type === 'master') return { ...t, volume: 0.1 };
+        return t.id === sourceId ? { ...t, mute: true, volume: 0.05 } : t;
+      });
+      expect(check('allAudibleTracksMuted').textContent).toContain('要対応');
+      fixAll();
+      const fixed = tracks().find((t) => t.id === sourceId)!;
+      expect(fixed.mute).toBe(false);
+      expect(fixed.volume).toBe(1);
+      expect(check('allAudibleTracksMuted').textContent).toContain('OK');
+      expect(buildNoSoundInput(useStore.getState().project, null).tracks
+        .find((t) => t.id === sourceId)!.route?.reachesMaster).toBe(true);
+    });
+
+    it('recovers an instrument (NaN) and the Master (Infinity) broken at the same time in one click', () => {
+      const sourceId = setupSource();
+      patchTracks((t) => {
+        if (t.type === 'master') return { ...t, volume: Number.POSITIVE_INFINITY };
+        return t.id === sourceId ? { ...t, volume: Number.NaN } : t;
+      });
+      fireEvent.click(screen.getByRole('button', { name: 'マスター音量を標準に戻す' }));
+      expect(tracks().every((t) => Number.isFinite(t.volume))).toBe(true);
+      expect(tracks().find((t) => t.type === 'master')!.volume).toBe(1);
+      expect(tracks().find((t) => t.id === sourceId)!.volume).toBe(1);
+      expect(validateProject(useStore.getState().project).ok).toBe(true);
+      expect(check('masterVolumeMutedOrZero').textContent).toContain('OK');
+      expect(check('allAudibleTracksMuted').textContent).toContain('OK');
+    });
+
+    it('recovers the instrument first when Master is also broken (unmute repair)', () => {
+      const sourceId = setupSource();
+      patchTracks((t) => {
+        if (t.type === 'master') return { ...t, volume: Number.POSITIVE_INFINITY };
+        return t.id === sourceId ? { ...t, volume: Number.NaN } : t;
+      });
+      fixAll();
+      expect(tracks().every((t) => Number.isFinite(t.volume))).toBe(true);
+      expect(validateProject(useStore.getState().project).ok).toBe(true);
+    });
+
+    it('turns off an always-zero volume automation lane in one click and the item clears', () => {
+      const sourceId = setupSource();
+      act(() => {
+        useStore.getState().applyProjectChange((project) => ({
+          ...project,
+          automationLanes: [{
+            id: 'silent-lane',
+            bypassed: false,
+            target: { type: 'track-volume', trackId: sourceId },
+            points: [
+              { id: 'p0', beat: 0, value: 0, interpolation: 'hold' },
+              { id: 'p1', beat: 2, value: 0, interpolation: 'hold' },
+            ],
+          }],
+        }));
+      });
+      expect(check('volumeAutomationSilent').textContent).toContain('要対応');
+      fireEvent.click(screen.getByRole('button', { name: '音量オートメーションをオフにする' }));
+      const lane = useStore.getState().project.automationLanes.find((l) => l.id === 'silent-lane')!;
+      expect(lane.bypassed).toBe(true);
+      expect(lane.points).toHaveLength(2);
+      expect(validateProject(useStore.getState().project).ok).toBe(true);
+      expect(document.querySelector('[data-check="volumeAutomationSilent"]')).toBeNull();
+    });
+
+    // 壊れた値の入ったレーンを直接置く(保存済みの曲を読んだ状態)。
+    const setLanes = (lanes: ReturnType<typeof useStore.getState>['project']['automationLanes']) =>
+      act(() => {
+        const { project } = useStore.getState();
+        useStore.setState({ project: { ...project, automationLanes: lanes } });
+      });
+    const disableLane = () =>
+      fireEvent.click(screen.getByRole('button', { name: '音量オートメーションをオフにする' }));
+
+    it('sanitizes non-finite point values of the bypassed lane so the project can be saved', () => {
+      const sourceId = setupSource();
+      setLanes([{
+        id: 'broken-lane',
+        bypassed: false,
+        target: { type: 'track-volume', trackId: sourceId },
+        points: [
+          { id: 'p0', beat: 0, value: Number.NaN, interpolation: 'hold' },
+          { id: 'p1', beat: 2, value: Number.NEGATIVE_INFINITY, interpolation: 'hold' },
+        ],
+      }]);
+      expect(check('volumeAutomationSilent').textContent).toContain('要対応');
+      disableLane();
+      const { project } = useStore.getState();
+      const lane = project.automationLanes.find((l) => l.id === 'broken-lane')!;
+      expect(lane.bypassed).toBe(true);
+      expect(lane.points.every((p) => Number.isFinite(p.value))).toBe(true);
+      expect(validateProject(project).ok).toBe(true);
+      expect(encodeProjectJson(project).ok).toBe(true);
+    });
+
+    it('clamps out-of-range values when bypassing a silent lane so the project can be saved', () => {
+      const sourceId = setupSource();
+      setLanes([{
+        id: 'broken-lane',
+        bypassed: false,
+        target: { type: 'track-volume', trackId: sourceId },
+        points: [{ id: 'p0', beat: 0, value: -1, interpolation: 'hold' }],
+      }]);
+      expect(check('volumeAutomationSilent').textContent).toContain('要対応');
+      disableLane();
+      const { project } = useStore.getState();
+      const lane = project.automationLanes[0]!;
+      expect(lane.bypassed).toBe(true);
+      expect(lane.points).toEqual([{ id: 'p0', beat: 0, value: 0, interpolation: 'hold' }]);
+      expect(validateProject(project).ok).toBe(true);
+      expect(encodeProjectJson(project).ok).toBe(true);
+    });
+
+    it('also restores a broken (NaN) volume on another track when bypassing a silent lane', () => {
+      const sourceId = setupSource();
+      patchTracks((t) => (t.id !== sourceId && t.type !== 'master' ? { ...t, volume: Number.NaN } : t));
+      expect(tracks().some((t) => Number.isNaN(t.volume))).toBe(true);
+      setLanes([{
+        id: 'silent-lane',
+        bypassed: false,
+        target: { type: 'track-volume', trackId: sourceId },
+        points: [
+          { id: 'p0', beat: 0, value: 0, interpolation: 'hold' },
+          { id: 'p1', beat: 2, value: 0, interpolation: 'hold' },
+        ],
+      }]);
+      disableLane();
+      const { project } = useStore.getState();
+      expect(project.tracks.every((t) => Number.isFinite(t.volume))).toBe(true);
+      expect(project.automationLanes[0]!.bypassed).toBe(true);
+      expect(validateProject(project).ok).toBe(true);
+      expect(encodeProjectJson(project).ok).toBe(true);
     });
 
     it('keeps the normal volume of a muted track when unmuting it', () => {

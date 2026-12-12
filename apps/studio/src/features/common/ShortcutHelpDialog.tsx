@@ -34,7 +34,9 @@ const KEY_LABELS: Record<string, string> = {
 export function formatShortcutKeys(entry: ShortcutEntry, mac: boolean): string {
   const parts: string[] = [];
   for (const mod of entry.modifiers) {
-    if (mod === 'mod' || mod === 'ctrlOrMeta' || mod === 'ctrlOrMetaNoAlt') {
+    if (mod === 'modOrCtrl') {
+      parts.push(mac ? 'Ctrl / Cmd' : 'Ctrl');
+    } else if (mod === 'mod' || mod === 'ctrlOrMeta' || mod === 'ctrlOrMetaNoAlt') {
       parts.push(mac ? 'Cmd' : 'Ctrl');
     } else if (mod === 'shift') {
       parts.push('Shift');
