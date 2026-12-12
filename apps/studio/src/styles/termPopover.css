@@ -1,0 +1,132 @@
+@layer legacy {
+/* body 直下に描画し、位置は Term.tsx が画面内に収まるよう決めて inline で与える(パネルの overflow で切れない) */
+.term__tip { position: fixed; z-index: 100; width: max-content; max-width: 240px; padding: 6px 8px; border-radius: 4px; background: #222; color: #fff; font-size: 12px; font-weight: normal; line-height: 1.5; box-shadow: 0 2px 8px rgba(0, 0, 0, 0.4); }
+/* 語と説明の隙間(4px)でもホバーが切れないよう、隙間を説明側の当たり判定で埋める */
+.term__tip::before { content: ''; position: absolute; left: 0; right: 0; top: -4px; height: 4px; }
+.term__tip--above::before { top: auto; bottom: -4px; }
+.term__tip strong { display: block; margin-bottom: 2px; }
+.glossary-panel { display: flex; flex-direction: column; gap: var(--sp-3); }
+.glossary-panel__search { width: 100%; }
+.glossary-panel__list { margin: 0; display: flex; flex-direction: column; gap: var(--sp-2); }
+.glossary-panel__item dt { font-weight: bold; }
+.glossary-panel__item dd { margin: 0; font-size: 12px; line-height: 1.5; }
+
+.mix-ch__reverb-return {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+  align-items: flex-start;
+}
+
+.timeline-ruler-wrap {
+  /* editor-body と同じセルに重ね、上余白(--sp-3)の中に収める。行の高さを増やさない */
+  grid-area: 2 / 1;
+  align-self: start;
+  position: relative;
+  z-index: 1;
+  height: var(--sp-3);
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+  background: var(--bg-panel-2);
+  box-shadow: inset 0 -1px 0 var(--border);
+}
+
+.timeline-ruler {
+  position: relative;
+  height: var(--sp-3);
+  cursor: pointer;
+  touch-action: none;
+  color: var(--text-faint);
+  font: 10px/1 var(--mono);
+}
+
+.timeline-ruler__bar {
+  position: absolute;
+  top: 1px;
+  transform: translateX(4px);
+  pointer-events: none;
+}
+
+.timeline-ruler__loop {
+  position: absolute;
+  inset: 0 auto 0 0;
+  background: color-mix(in srgb, var(--accent, #4a90d9) 35%, transparent);
+  pointer-events: none;
+}
+
+.timeline-ruler__loop.is-off {
+  opacity: 0.45;
+}
+
+.timeline-ruler__message {
+  font-size: 10px;
+  position: absolute;
+  inset: 0 0 auto auto;
+  margin: 0;
+  padding: 0 var(--sp-2);
+  background: var(--bg-panel-2);
+  pointer-events: none;
+  color: var(--text-faint);
+}
+
+.timeline-ruler__message:empty {
+  display: none;
+}
+
+/* BPM 欄はトランスポート 1 行目の末尾にあり、余りは 25px ほどしかない(CI の書体で計測)。
+   タップぶん欄が広がると BPM 以降が折り返し、「カラオケ」が 3 行目へ落ちて中央ペインが縮む。
+   ボタンの左右余白と BPM 入力を詰め、増える幅を 1 行目に収める */
+.transport-bar__tap {
+  flex: 0 0 auto;
+  min-width: 0;
+  padding: 0 var(--sp-1);
+}
+
+.field #bpm-input {
+  width: 56px;
+}
+
+.groove-panel summary {
+  cursor: pointer;
+}
+
+.groove-panel > :not(summary) {
+  display: block;
+  margin-top: var(--sp-2);
+}
+
+.groove-panel__check {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+}
+
+.groove-panel input[type='range'] {
+  width: 100%;
+  margin: 0;
+}
+
+.pr__popover input[type='range'] {
+  width: 100%;
+}
+
+.song-length-panel {
+  display: grid;
+  gap: var(--sp-2);
+  padding: var(--sp-3);
+}
+
+.song-length-panel h3,
+.song-length-panel p {
+  margin: 0;
+}
+
+.song-length-panel [role='group'],
+.song-length-panel form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-2);
+}
+}

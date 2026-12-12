@@ -1,13 +1,10 @@
-import { readFileSync } from 'node:fs';
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { createAudioTrackClip, type AudioClip, type ReadyAudioAsset } from '@cts/project-model';
 import { installLocalStorage } from './localStorageStub';
+import { readStudioStyles } from './readStudioStyles';
 
-const studioStyles = readFileSync(
-  new URL('../src/styles.css', import.meta.url),
-  'utf8',
-);
+const studioStyles = readStudioStyles();
 
 let useStore: typeof import('../src/state/store')['useStore'];
 let TrackList: typeof import('../src/features/tracklist/TrackList')['TrackList'];

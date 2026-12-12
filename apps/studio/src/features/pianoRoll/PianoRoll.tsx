@@ -7,6 +7,7 @@ import {
   useRef,
   useState,
 } from 'react';
+import '../common/emptyState.css';
 import { useStore } from '../../state/store';
 import { instrumentForClip, previewNote } from '../../audio/livePreview';
 import {
@@ -468,6 +469,9 @@ export function PianoRoll() {
   const positionBeat = useStore((s) => s.transport.positionBeat);
   const selectNotes = useStore((s) => s.selectNotes);
   const addNote = useStore((s) => s.addNote);
+  const isRecording = useStore(
+    (s) => s.audioRecordingOperationId !== null || s.midiRecordingActive,
+  );
   const setZoomX = useStore((s) => s.setZoomX);
   const toggleGhostNotes = useStore((s) => s.toggleGhostNotes);
   const toggleNoteRoleColors = useStore((s) => s.toggleNoteRoleColors);
@@ -1989,6 +1993,20 @@ export function PianoRoll() {
         ) : null}
       </div>
 
+      {notes.length === 0 && !isRecording && marquee === null && notePreview === null ? (
+        <div className="pr-empty-anchor">
+          <div className="pr-empty-guide" role="note">
+            <strong>まだ音がありません。</strong>
+            <span>
+              {tool === 'eraser'
+                ? '道具を「スマート」か「鉛筆」にすると、音を追加できます。'
+                : `グリッドを${tool === 'pencil' ? 'クリック' : 'ダブルクリック'}して音を追加できます${coarsePointer ? '。' : '（Enterキーでも追加できます）。'}`}
+            </span>
+            <span className="pr-empty-guide__extra">左の ⌨ ボタンから、PC鍵盤で試聴もできます。</span>
+          </div>
+        </div>
+      ) : null}
+
       <div
         className="pr__scroll"
         ref={scrollRef}
@@ -2196,13 +2214,6 @@ export function PianoRoll() {
                 }}
               />
             </>
-          ) : null}
-
-          {/* empty-clip beginner guidance */}
-          {visibleNotes.length === 0 ? (
-            <div className="pr__empty-hint" role="note">
-              グリッドをクリックして音を置くか、左の ⌨ ボタンからPC鍵盤で試聴できます。
-            </div>
           ) : null}
 
           {/* notes */}

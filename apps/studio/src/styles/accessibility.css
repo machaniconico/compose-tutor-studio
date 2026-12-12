@@ -1,0 +1,31 @@
+/* 動きを減らす設定は最上位で守る。!important は前のレイヤーほど強いので reset に置く。 */
+@layer reset {
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+}
+
+/* 高コントラストはどのコンポーネント装飾よりも優先する。 */
+@layer overrides {
+:root[data-theme='high-contrast'] {
+
+
+  --accent: #5ef2eb;
+  --accent-strong: #92faf5;
+  --accent-contrast: #000000;
+  --learn: #ffd166;
+  --danger: #ff7a99;
+}
+
+:root[data-theme='high-contrast'] :focus-visible {
+  outline: 3px solid var(--accent);
+  outline-offset: 2px;
+}
+}

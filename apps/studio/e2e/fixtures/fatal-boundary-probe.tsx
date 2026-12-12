@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client';
 import { AppErrorBoundary } from '../../src/platform/AppErrorBoundary';
 import { FatalRecoveryScreen } from '../../src/platform/FatalRecoveryScreen';
 import { __resetRuntimeDiagnosticsForTest } from '../../src/platform/runtimeDiagnostics';
+import '../../src/styles/tokens.css';
 import '../../src/styles.css';
 
 const rootElement = document.getElementById('root');

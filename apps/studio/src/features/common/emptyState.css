@@ -1,0 +1,95 @@
+@layer components {
+/* 高さを増やさないために、高さ 0 の台座から下の領域へ重ねる。 */
+.chord-lane__empty-anchor,
+.pr-empty-anchor {
+  position: relative;
+  height: 0;
+  z-index: 2;
+}
+
+/* ボタン以外はクリックを下のコードグリッドへ通す。 */
+.chord-lane__empty {
+  position: absolute;
+  top: 6px;
+  left: var(--sp-2);
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  max-width: calc(100% - var(--sp-2) * 2);
+  pointer-events: none;
+}
+
+.chord-lane__empty-pill {
+  flex: 0 0 auto;
+  min-height: 44px;
+  padding-inline: var(--sp-3);
+  white-space: nowrap;
+  border-radius: 999px;
+  background: var(--bg-panel);
+  border-color: var(--border-strong);
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1.4;
+  pointer-events: auto;
+}
+
+.chord-lane__empty-hint {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-dim);
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ピアノロールの案内は見るだけ。クリック・ダブルクリック・指のパンを一切受け取らない。 */
+.pr-empty-guide,
+.pr-empty-guide * {
+  pointer-events: none;
+}
+
+.pr-empty-guide {
+  position: absolute;
+  top: var(--sp-3);
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  width: max-content;
+  max-width: calc(100% - 96px);
+  padding: var(--sp-2) var(--sp-3);
+  border: 1px dashed var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: color-mix(in srgb, var(--bg-panel) 88%, transparent);
+  color: var(--text-dim);
+  font-size: 12px;
+  line-height: 1.7;
+  text-align: center;
+  line-break: strict;
+  user-select: none;
+}
+
+.pr-empty-guide strong {
+  color: var(--text);
+}
+
+/* 低い画面はグリッドの表示高が小さいので、案内を短く詰める。 */
+@media (max-height: 700px) {
+  .pr-empty-guide {
+    top: var(--sp-1);
+    padding-block: var(--sp-1);
+    line-height: 1.5;
+  }
+
+  .pr-empty-guide__extra {
+    display: none;
+  }
+}
+
+@media (max-width: 900px) {
+  .chord-lane__empty-hint {
+    display: none;
+  }
+}
+}

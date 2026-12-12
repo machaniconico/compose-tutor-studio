@@ -22,6 +22,9 @@ export type ShortcutAction =
   | 'toggleMetronome'
   | 'returnToStart'
   | 'openQuickSearch'
+  | 'applyPresetFocus'
+  | 'applyPresetLearn'
+  | 'applyPresetMix'
   | 'deleteSelectedNotes'
   | 'copyNotes'
   | 'cutNotes'
@@ -75,6 +78,10 @@ export const KEYMAP: readonly ShortcutEntry[] = [
   { scope: 'global', key: 'm', modifiers: ['mod', 'shift'], action: 'toggleMetronome', labelJa: 'メトロノームを切替' },
   { scope: 'global', key: 'enter', modifiers: ['mod'], action: 'returnToStart', labelJa: '再生位置を先頭へ戻す' },
   { scope: 'global', key: 'k', modifiers: ['mod'], action: 'openQuickSearch', labelJa: '機能や用語を検索' },
+  // 画面レイアウト。数字は配列差(JIS は Shift+1 が '!')を避けて物理キー Digit1〜3 で判定する。
+  { scope: 'global', key: '1', modifiers: ['mod', 'shift'], action: 'applyPresetFocus', labelJa: 'レイアウト: 集中（書く）' },
+  { scope: 'global', key: '2', modifiers: ['mod', 'shift'], action: 'applyPresetLearn', labelJa: 'レイアウト: 学習（学ぶ）' },
+  { scope: 'global', key: '3', modifiers: ['mod', 'shift'], action: 'applyPresetMix', labelJa: 'レイアウト: ミックス（整える）' },
   { scope: 'pianoRoll', key: 'delete', modifiers: ['any'], action: 'deleteSelectedNotes', labelJa: '選んだ音を消す' },
   { scope: 'pianoRoll', key: 'backspace', modifiers: ['any'], action: 'deleteSelectedNotes', labelJa: '選んだ音を消す' },
   // ノートのクリップボード(アプリ内だけ。OS のクリップボードは使わない)。
@@ -134,6 +141,11 @@ function normalizedKey(event: ShortcutEventLike, scope: ShortcutScope): string {
     return event.code.slice(3).toLowerCase();
   }
   if (event.key === ' ' || event.code === 'Space') return 'space';
+  if (scope === 'global' && typeof event.code === 'string') {
+    if (/^Digit[0-9]$/.test(event.code)) return event.code.slice(5);
+    // テンキーは数字の割り当てに当てない。
+    if (/^Numpad[0-9]$/.test(event.code)) return event.code.toLowerCase();
+  }
   return event.key.toLowerCase();
 }
 
@@ -158,6 +170,13 @@ function modifiersMatch(
 /** Shared guard for both window shortcuts and control-local shortcuts. */
 export function canHandleShortcut(event: ShortcutEventLike): boolean {
   return !event.defaultPrevented && !isImeComposing(event) && !isTypingTarget(event.target ?? null);
+}
+
+/** モーダルが画面にあるか。`dialogState` に登録しないダイアログも拾う。 */
+export function isModalDialogOpen(
+  doc: Document | undefined = typeof document === 'undefined' ? undefined : document,
+): boolean {
+  return Boolean(doc?.querySelector('dialog[open], [role="dialog"][aria-modal="true"]'));
 }
 
 /** The action bound to this key event in `scope`, or null. */

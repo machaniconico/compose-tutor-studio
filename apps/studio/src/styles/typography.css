@@ -1,0 +1,53 @@
+/* 和文×欧文のタイポグラフィ。base / components は legacy より強いので、
+ * 上書きして困らないプロパティ(字詰め・数字の字幅・音楽記号の書体)だけを扱う。 */
+
+/* 本文の行間は「初期値」。弱い tokens レイヤーに置き、部品ごとの指定を優先させる。 */
+@layer tokens {
+  p {
+    line-height: var(--leading-body);
+  }
+}
+
+@layer base {
+  /* 見出し・ボタンは和文を詰める。 */
+  :where(h1, h2, h3, button, .panel-section__title, .transport-bar__title) {
+    font-feature-settings: 'palt' 1;
+  }
+
+  /* 本文解説は、ボタン内にあっても標準の字送りで読ませる。 */
+  :where(p, li) {
+    font-feature-settings: normal;
+  }
+}
+
+@layer components {
+  /* 桁が変わっても揺れないように、数値・拍位置・BPM・メーターは等幅数字。 */
+  .tabular-nums,
+  .transport-bar,
+  .transport-bar :is(button, input, select),
+  .transport-popover,
+  .position-display,
+  .timeline-ruler-wrap,
+  .chord-lane,
+  .mixer-strip,
+  .mixer-strip :is(button, input, select),
+  .meter-panel,
+  input[type='number'],
+  output {
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* コード名と度数。♭♯ の高さや幅が崩れないようにする。 */
+  .chord-chip__symbol,
+  .chord-chip__degree,
+  .chord-pop__input,
+  .chord-pop__chip-sym,
+  .chord-pop__chip-roman,
+  .template-menu__chords,
+  .pr__chord-suggestions,
+  .chord-headline,
+  .music-symbol {
+    font-family: var(--font-music);
+    font-variant-ligatures: none;
+  }
+}

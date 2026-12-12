@@ -1,0 +1,68 @@
+@layer components {
+/* 下部のステータスバーに置く(ヘッダーは 1024px 幅で空きが無いため)。
+ * マウス操作ではバーの高さ(24px)に収め、指で触れる端末では 44px にする。 */
+.workspace-preset {
+  display: inline-flex;
+  flex: 0 0 auto;
+  margin-inline-start: auto;
+}
+
+.workspace-preset__button {
+  min-width: 44px;
+  min-height: 24px;
+  height: 100%;
+  padding: 0 var(--sp-2);
+  font-size: 11px;
+  line-height: 1;
+  white-space: nowrap;
+  border-radius: 0;
+}
+
+.workspace-preset__button + .workspace-preset__button {
+  margin-inline-start: -1px;
+}
+
+.workspace-preset__button:first-child {
+  border-start-start-radius: var(--radius-sm);
+  border-end-start-radius: var(--radius-sm);
+}
+
+.workspace-preset__button:last-child {
+  border-start-end-radius: var(--radius-sm);
+  border-end-end-radius: var(--radius-sm);
+}
+
+/* 押下状態は色だけでなく下線と太字でも示す */
+.workspace-preset__button[aria-pressed='true'] {
+  position: relative;
+  border-color: var(--accent-strong);
+  background: color-mix(in srgb, var(--accent) 18%, var(--bg-control));
+  box-shadow: inset 0 -2px 0 var(--accent-strong);
+  color: var(--text);
+  font-weight: 700;
+}
+
+/* バーは overflow: hidden なので、フォーカス枠は内側に描く */
+.workspace-preset__button:focus-visible {
+  position: relative;
+  z-index: 1;
+  outline: 2px solid var(--accent-strong);
+  outline-offset: -2px;
+}
+
+@media (any-pointer: coarse) {
+  .status-hint-bar:has(.workspace-preset) {
+    height: 44px;
+  }
+
+  .workspace-preset__button {
+    min-height: 44px;
+  }
+}
+
+@media (max-width: 900px) {
+  .workspace-preset {
+    display: none;
+  }
+}
+}

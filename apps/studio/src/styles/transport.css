@@ -1,0 +1,169 @@
+@layer legacy {
+/* ------------------------------------------------------------------ */
+/* Transport bar                                                       */
+/* ------------------------------------------------------------------ */
+.transport-bar__row {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+  padding: var(--sp-2) var(--sp-4);
+  flex-wrap: wrap;
+}
+
+.transport-bar__title {
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  color: var(--text);
+  font-weight: 600;
+  min-width: 160px;
+}
+
+.transport-bar__title:hover,
+.transport-bar__title:focus {
+  border-color: var(--border);
+  background: var(--bg-input);
+}
+
+.transport-bar__record {
+  min-height: 44px;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-2);
+  border-color: color-mix(in srgb, var(--danger) 70%, var(--border-strong));
+}
+
+.transport-bar__record > span {
+  width: 10px;
+  height: 10px;
+  flex: 0 0 10px;
+  border-radius: 50%;
+  background: var(--danger);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--danger) 18%, transparent);
+}
+
+.transport-bar__record:hover:not(:disabled) {
+  border-color: var(--danger);
+}
+
+.transport-bar__record small {
+  max-width: 96px;
+  overflow: hidden;
+  color: var(--text-dim);
+  font-size: 10px;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.transport-bar__loop-control {
+  display: inline-flex;
+  min-width: 0;
+  align-items: stretch;
+}
+
+.transport-bar__loop-control > button {
+  min-height: 44px;
+}
+
+.transport-bar__loop-toggle {
+  border-start-end-radius: 0;
+  border-end-end-radius: 0;
+}
+
+.transport-bar__loop-range {
+  display: inline-grid;
+  min-width: 86px;
+  max-width: 126px;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-content: center;
+  align-items: baseline;
+  gap: var(--sp-1);
+  margin-inline-start: -1px;
+  border-start-start-radius: 0;
+  border-end-start-radius: 0;
+  color: var(--text-dim);
+  font-size: 10px;
+  line-height: 1.15;
+}
+
+.transport-bar__loop-range output {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text);
+  font: 650 11px/1.15 var(--mono);
+  font-variant-numeric: tabular-nums;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.field {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-1);
+}
+
+.field > label {
+  color: var(--text-dim);
+  font-size: 12px;
+}
+
+.field input[type='number'] {
+  width: 64px;
+}
+
+.transport-bar__save {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-2);
+  min-width: 0;
+  max-width: 100%;
+}
+
+.transport-bar__save-button {
+  flex: 0 0 auto;
+}
+
+.transport-bar__save-button--retry {
+  border-color: var(--danger);
+  color: var(--danger);
+}
+
+.save-indicator {
+  min-width: 8rem;
+  max-width: 28rem;
+  color: var(--text-faint);
+  font-size: 12px;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+
+.save-indicator--pending {
+  color: var(--learn);
+}
+
+.save-indicator--saved {
+  color: var(--accent);
+}
+
+.save-indicator--error {
+  color: var(--danger);
+}
+
+.position-display {
+  font-family: var(--mono);
+  color: var(--accent);
+  min-width: 84px;
+}
+
+/* 値が変わっても数字の横幅が揺れないようにする */
+#bpm-input,
+.mix-ch__db,
+.mix-ch__db-scale,
+.meter-panel__metric,
+.course-card__count,
+.lesson-runner__progress-text {
+  font-variant-numeric: tabular-nums;
+}
+}

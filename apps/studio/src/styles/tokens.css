@@ -1,0 +1,88 @@
+/* デザイントークン(サーフェス3階層・文字・境界・音楽の役割色・書体)の唯一の定義場所。
+ * legacy レイヤーは tokens より強いので、ここにある変数を styles.css 側で再定義しないこと
+ * (tokensContrast.test.ts が検査する)。コントラストは同テストが自動で確認する。 */
+@layer tokens {
+  :root {
+    /* サーフェス: canvas(最背面・最も暗い) < panel < elevated(浮いた面) */
+    --bg-canvas: #0f1218;
+    --bg-panel: #1b1e26;
+    --bg-elevated: #2a2f3b;
+    /* ボタンやセルなど操作部品の塗り。浮いた面とは役割が違うので分ける。 */
+    --bg-control: #2a2f3b;
+    --bg-panel-2: #21252f;
+    --bg-input: #0f1116;
+    --bg-app: var(--bg-canvas);
+
+    --border: #2f343f;
+    --border-strong: #3c4250;
+    --text: #e7e9ef;
+    --text-dim: #9aa1b2;
+    --text-faint: #8b93a7;
+
+    /* 音楽の役割色。色だけに頼らず、記号(● ○ ◇)や文字と併用する。 */
+    --role-chord: #c9923f;
+    --role-chord-bg: rgba(201, 146, 63, 0.16);
+    --role-scale: #3fbfb0;
+    --role-scale-bg: rgba(63, 208, 201, 0.07);
+    /* スケール外は誤りではなく彩りの音。警告色ではない中立の薄紫。 */
+    --role-outside: #a99ae0;
+    --role-outside-bg: rgba(169, 154, 224, 0.16);
+
+    /* 互換エイリアス(既存の変数名) */
+    --chord-tone: var(--role-chord);
+    --chordtone-wash: var(--role-chord-bg);
+    --scale-in: var(--role-scale);
+    --scale-row: var(--role-scale-bg);
+
+    /* 欧文を先頭に置き、♭♯♮ は記号フォントで受ける(和文フォントの全角記号にしない)。 */
+    --font-music: 'Inter', 'Segoe UI', 'Helvetica Neue', 'Noto Music', 'Segoe UI Symbol',
+      'Apple Symbols', 'Hiragino Sans', 'Noto Sans JP', 'Yu Gothic UI', 'Meiryo', sans-serif;
+    --leading-body: 1.7;
+  }
+
+  :root[data-theme='light'] {
+    --bg-canvas: #e9edf3;
+    --bg-panel: #f8f9fb;
+    --bg-elevated: #ffffff;
+    --bg-control: #e3e8f0;
+    --bg-panel-2: #edf1f6;
+    --bg-input: #ffffff;
+
+    --border: #cfd7e3;
+    --border-strong: #9aa7bc;
+    --text: #161b26;
+    --text-dim: #455066;
+    --text-faint: #5b667d;
+
+    --role-chord: #9a6210;
+    --role-chord-bg: rgba(184, 115, 20, 0.14);
+    --role-scale: #0f7568;
+    --role-scale-bg: rgba(12, 124, 119, 0.08);
+    --role-outside: #6b579e;
+    --role-outside-bg: rgba(107, 87, 158, 0.12);
+  }
+}
+
+@layer overrides {
+  :root[data-theme='high-contrast'] {
+    --bg-canvas: #000000;
+    --bg-panel: #10131a;
+    --bg-elevated: #1c222d;
+    --bg-control: #1c222d;
+    --bg-panel-2: #141820;
+    --bg-input: #000000;
+
+    --border: #7a8599;
+    --border-strong: #c8d1e0;
+    --text: #ffffff;
+    --text-dim: #e2e7f0;
+    --text-faint: #c6cfdf;
+
+    --role-chord: #ffb84d;
+    --role-chord-bg: rgba(255, 184, 77, 0.3);
+    --role-scale: #5fe0c8;
+    --role-scale-bg: rgba(95, 224, 200, 0.22);
+    --role-outside: #cdbcff;
+    --role-outside-bg: rgba(205, 188, 255, 0.28);
+  }
+}

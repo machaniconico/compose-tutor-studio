@@ -43,6 +43,7 @@ import { Dialog } from '../common/Dialog';
 import { KEY_OPTIONS } from './keyOptions';
 import { TransposeSongDialog } from './TransposeSongDialog';
 import { TransportPopover } from './TransportPopover';
+import { NoSoundDiagnosticPopover } from './NoSoundDiagnosticPopover';
 import { IconMetronome, IconRedo, IconSkipBack, IconUndo } from '../common/Icons';
 import './transportHierarchy.css';
 
@@ -1199,6 +1200,9 @@ export function TransportBar({ onOpenGuide, guideButtonRef, onOpenQuickSearch }:
               ) : null}
             </span>
           ) : null}
+
+          {/* 初心者向けなので、かんたん表示でも出す。 */}
+          <NoSoundDiagnosticPopover />
         </div>
 
         <div className="transport-bar__group" role="group" aria-label="曲の設定と履歴">

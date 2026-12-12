@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react';
 import { useStore, type EditorView } from '../../state/store';
 import { setUiPreferences, useUiPreferences } from '../../state/uiPreferences';
 
@@ -40,7 +41,7 @@ function hintForEditorView(
   }
 }
 
-export function StatusHintBar() {
+export function StatusHintBar({ workspaceControl }: { workspaceControl?: ReactNode } = {}) {
   const activeView = useStore((s) => s.editor.activeView);
   const scaleSnap = useStore((s) => s.editor.scaleSnap);
   const selectedNoteCount = useStore((s) => s.editor.selectedNoteIds.length);
@@ -61,6 +62,7 @@ export function StatusHintBar() {
       <span className="status-hint-bar__keys" aria-hidden="true">
         Space: 再生 / Ctrl+S: 保存 / Ctrl+K: 検索 / ?: 一覧
       </span>
+      {workspaceControl}
       <button
         type="button"
         className="status-hint-bar__density"

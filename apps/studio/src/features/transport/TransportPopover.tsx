@@ -18,6 +18,9 @@ type TransportPopoverProps = {
   label: string;
   triggerLabel: string;
   triggerTitle?: string;
+  /** Defaults to the compact ▾ used next to the loop toggle. */
+  triggerClassName?: string;
+  triggerContent?: ReactNode;
   /** Changing this value closes the popover (e.g. the density mode). */
   resetKey?: string;
   /** `close` returns focus to the trigger; call it before opening a dialog. */
@@ -32,6 +35,8 @@ export function TransportPopover({
   label,
   triggerLabel,
   triggerTitle,
+  triggerClassName = 'transport-bar__loop-more',
+  triggerContent = <span aria-hidden="true">▾</span>,
   resetKey,
   children,
 }: TransportPopoverProps) {
@@ -109,7 +114,7 @@ export function TransportPopover({
       <button
         ref={triggerRef}
         type="button"
-        className="transport-bar__loop-more"
+        className={triggerClassName}
         aria-haspopup="dialog"
         aria-expanded={open}
         aria-controls={open ? panelId : undefined}
@@ -117,7 +122,7 @@ export function TransportPopover({
         title={triggerTitle ?? triggerLabel}
         onClick={() => setOpen((value) => !value)}
       >
-        <span aria-hidden="true">▾</span>
+        {triggerContent}
       </button>
       {open ? (
         <div

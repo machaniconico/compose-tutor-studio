@@ -1,0 +1,100 @@
+@layer legacy {
+/* =================================================================== */
+/* UI-1B — Theme tokens (Light / High Contrast), Font scale, Motion    */
+/* =================================================================== */
+:root[data-theme='light'] {
+
+
+  --accent: #0c7c77;
+  --accent-strong: #08635f;
+  --accent-contrast: #ffffff;
+  --learn: #a36409;
+  --danger: #b91c48;
+
+  --fn-tonic: #157a67;
+  --fn-subdom: #9c6514;
+  --fn-dom: #a93245;
+  --fn-other: #525d73;
+  --warning: #b34f16;
+  --marquee: rgba(12, 124, 119, 0.2);
+}
+
+:root[data-font-scale='large'] body {
+  font-size: 15.5px;
+}
+
+:root[data-font-scale='xlarge'] body {
+  font-size: 17px;
+}
+
+.project-menu__prefs {
+  display: grid;
+  gap: var(--sp-2);
+  margin-top: var(--sp-3);
+  padding-top: var(--sp-3);
+  border-top: 1px solid var(--border);
+}
+
+.project-menu__prefs-title {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.project-menu__prefs-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+}
+
+.project-menu__prefs-label {
+  font-size: 12px;
+  color: var(--text-dim);
+}
+
+.project-menu__prefs-group {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-1);
+}
+
+.project-menu__prefs-group button {
+  min-height: 32px;
+  padding: 2px var(--sp-2);
+  font-size: 12px;
+}
+
+/* Contextual micro-popup tip line & glossary categories */
+.term__tip-hint {
+  display: block;
+  margin-top: 4px;
+  padding-top: 4px;
+  border-top: 1px solid var(--border);
+  color: var(--accent);
+  font-size: 11px;
+}
+
+.glossary-panel__cats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin: var(--sp-2) 0;
+}
+
+.glossary-panel__cat {
+  font-size: 11px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--bg-panel-2);
+  border-color: var(--border);
+  color: var(--text-dim);
+}
+
+.glossary-panel__tip {
+  margin: 4px 0 0;
+  font-size: 11px;
+  color: var(--accent-strong);
+}
+}

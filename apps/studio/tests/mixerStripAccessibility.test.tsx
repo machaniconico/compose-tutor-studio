@@ -1,13 +1,10 @@
-import { readFileSync } from 'node:fs';
 import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { installLocalStorage } from './localStorageStub';
+import { readStudioStyles } from './readStudioStyles';
 import { addTrackEffect } from '../src/state/editorActions';
 
-const studioStyles = readFileSync(
-  new URL('../src/styles.css', import.meta.url),
-  'utf8',
-);
+const studioStyles = readStudioStyles();
 
 let useStore: typeof import('../src/state/store')['useStore'];
 let MixerStrip: typeof import('../src/features/mixer/MixerStrip')['MixerStrip'];

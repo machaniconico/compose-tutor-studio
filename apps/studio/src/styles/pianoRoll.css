@@ -1,0 +1,578 @@
+@layer legacy {
+/* ---- Piano roll (interactive) ---- */
+.pr {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  height: 100%;
+}
+
+.pr__toolbar {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+  padding-bottom: var(--sp-2);
+  flex-wrap: wrap;
+}
+
+.pr__field {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-1);
+  font-size: 12px;
+  color: var(--text-dim);
+}
+
+.pr__zoom {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-1);
+}
+
+.pr__zoom-val {
+  font-family: var(--mono);
+  font-size: 12px;
+  color: var(--text-dim);
+  min-width: 42px;
+  text-align: center;
+}
+
+.pr__view-opts {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-2);
+}
+
+.pr__view-opts .pr__field {
+  font-size: 11px;
+  line-height: 1.3;
+  white-space: nowrap;
+}
+
+.pr__view-opts input {
+  margin: 0;
+}
+
+/* 選んだ音の編集ツール(P33)。最小ウィンドウでも行を増やしすぎないよう小さく保つ。 */
+.pr__toolbar {
+  position: relative;
+  row-gap: var(--sp-1);
+  column-gap: var(--sp-2);
+}
+
+.pr__icon-btn {
+  min-width: 28px;
+  padding: var(--sp-1) var(--sp-1);
+  line-height: 1;
+  font-size: 12px;
+}
+
+.pr__icon-btn svg { display: block; margin: auto; }
+.lesson-runner__hint svg, .assistant__coach-icon svg, .assistant__finding-icon svg { vertical-align: -2px; }
+
+.pr__popover-anchor {
+  position: relative;
+}
+
+.pr__popover {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 0;
+  z-index: 20;
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+  width: max-content;
+  max-width: min(360px, 80vw);
+  padding: var(--sp-2);
+  background: var(--bg-panel);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  max-height: min(70vh, 460px);
+  overflow-y: auto;
+}
+
+.pr__note-tools {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+}
+
+.pr__note-tools-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: var(--sp-1);
+}
+
+.pr__note-tools-ramp {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: var(--sp-1);
+}
+
+.pr__note-tools-ramp input {
+  width: 4.5em;
+}
+
+.pr__chord-suggestions {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.pr__chord-suggestions > li > div {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+}
+
+.pr__popover-help {
+  margin: 0;
+  font-size: 11px;
+  color: var(--text-dim);
+}
+
+/* トラック一覧の見出しにある ⌨ ボタン。パネルは一覧のスクロールに切られないよう画面に固定して出す。 */
+.track-list__header .pr__popover-anchor {
+  margin-left: auto;
+}
+
+.track-list__header .pr__popover-anchor + .midi-keyboard {
+  margin-left: 0;
+}
+
+.pr__pckeys {
+  position: fixed;
+  right: auto;
+  max-width: min(420px, 90vw);
+}
+
+.pr__midi-recording {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-2);
+  padding-top: var(--sp-2);
+  border-top: 1px solid var(--border);
+}
+
+.pr__pckeys-title {
+  font-size: 12px;
+}
+
+.pr__keymap {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px var(--sp-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: 11px;
+}
+
+.pr__keymap li.is-off {
+  color: var(--text-dim);
+}
+
+/* 結果の 1 行は行を増やさず、ツールバーの下に重ねて出す。 */
+.pr__edit-message {
+  position: absolute;
+  top: 100%;
+  right: 0;
+  z-index: 10;
+  margin: 0;
+  max-width: min(480px, 90%);
+  padding: 2px var(--sp-2);
+  font-size: 11px;
+  color: var(--text);
+  background: var(--bg-panel-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  pointer-events: none;
+}
+
+.pr__scroll {
+  display: flex;
+  flex: 1 1 0;
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-input);
+  min-height: 0;
+}
+
+.pr__keyboard {
+  position: sticky;
+  left: 0;
+  z-index: 3;
+  width: 52px;
+  flex: 0 0 52px;
+  background: var(--bg-panel-2);
+  border-right: 1px solid var(--border);
+}
+
+.pr__key {
+  display: flex;
+  align-items: center;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.03);
+}
+
+.pr__key.is-scale {
+  background: var(--scale-row);
+}
+
+.pr__key.is-c {
+  background: var(--bg-control);
+}
+
+.pr__key-label {
+  font-size: 9px;
+  font-family: var(--mono);
+  color: var(--text-faint);
+  padding-left: var(--sp-1);
+}
+
+.pr__grid {
+  position: relative;
+  flex: 0 0 auto;
+  cursor: crosshair;
+  touch-action: none;
+  user-select: none;
+}
+
+.pr__row {
+  position: absolute;
+  left: 0;
+  right: 0;
+}
+
+.pr__row.is-scale {
+  background: var(--scale-row);
+}
+
+.pr__gridline {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  background: rgba(255, 255, 255, 0.04);
+}
+
+.pr__gridline.is-bar {
+  background: rgba(255, 255, 255, 0.12);
+}
+
+.pr__chordtone {
+  position: absolute;
+  background: var(--chordtone-wash);
+  pointer-events: none;
+}
+
+.pr__note,
+.pr__note-preview-copy {
+  position: absolute;
+  background: var(--accent);
+  border-radius: 2px;
+  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.25);
+}
+
+.pr__note {
+  cursor: grab;
+}
+
+button.pr__note {
+  padding: 0;
+  border: 0;
+  color: inherit;
+}
+
+button.pr__note:hover {
+  border-color: transparent;
+}
+
+.pr__note.is-selected {
+  box-shadow:
+    inset 0 0 0 2px var(--text),
+    inset 0 0 0 3px rgba(0, 0, 0, 0.3);
+  z-index: 2;
+}
+
+.pr__note:focus-visible {
+  outline: 3px solid var(--accent-strong);
+  outline-offset: 2px;
+  z-index: 5;
+}
+
+.pr__note.is-out,
+.pr__note-preview-copy.is-out {
+  background: var(--warning);
+}
+
+/* 音の役割の色分け(表示専用)。スケール外は警告色にせず中立の薄紫にし、記号でも区別する。
+   背景に対するコントラスト: コード=6.9:1 / スケール=10.0:1 / 外=7.5:1、記号(暗色)は 6.2 以上。 */
+.pr__note--chordTone { background: var(--role-chord); color: var(--accent-contrast); }
+.pr__note--scaleTone { background: var(--role-scale); color: var(--accent-contrast); }
+.pr__note--outside { background: var(--role-outside); color: var(--accent-contrast); }
+
+.pr__note-role {
+  position: absolute;
+  left: 2px;
+  top: 50%;
+  transform: translateY(-50%);
+  font-size: 9px;
+  line-height: 1;
+  pointer-events: none;
+}
+
+.pr__legend {
+  order: 2;
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: var(--sp-1) var(--sp-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: 11px;
+}
+
+.pr__legend-item {
+  padding: 1px 6px;
+  border-radius: 2px;
+}
+
+/* 役割色の凡例は、役割色が ON のときだけツールバーの下に重ねて出す(行を増やさない)。 */
+.pr__legend--overlay {
+  position: absolute;
+  top: 100%;
+  left: 0;
+  z-index: 10;
+  max-width: 55%;
+  padding: 2px var(--sp-2);
+  background: var(--bg-panel-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  pointer-events: none;
+}
+
+/* ゴーストノート(表示専用): 編集中のノートより下に薄く出し、ポインタ操作は一切受けない。 */
+.pr__ghost {
+  position: absolute;
+  background: var(--text-faint);
+  opacity: 0.28;
+  border-radius: 2px;
+  outline: 1px dashed var(--text-faint);
+  outline-offset: -1px;
+  pointer-events: none;
+}
+
+.pr__note-preview-copy {
+  pointer-events: none;
+  z-index: 3;
+  opacity: 0.72;
+  outline: 2px dashed var(--text);
+  outline-offset: -1px;
+}
+
+.pr__note-resize {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: min(6px, 33.333%);
+  cursor: ew-resize;
+}
+
+.pr__marquee {
+  position: absolute;
+  background: var(--marquee);
+  border: 1px solid var(--accent);
+  pointer-events: none;
+  z-index: 4;
+}
+
+.pr__step-cursor {
+  position: absolute;
+  top: 0;
+  width: 2px;
+  pointer-events: none;
+  z-index: 5;
+  background: var(--accent);
+}
+
+.pr__keyboard-cursor {
+  position: absolute;
+  pointer-events: none;
+  z-index: 4;
+  border: 2px dashed var(--accent);
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+}
+
+.pr__tools {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-panel-2);
+}
+
+.pr__tool-btn,
+.pr__follow-btn {
+  padding: 2px 7px;
+  font-size: 11px;
+  line-height: 1.4;
+  border: 1px solid transparent;
+  border-radius: calc(var(--radius-sm) - 1px);
+  background: transparent;
+  color: var(--text-dim);
+}
+
+.pr__tool-btn:hover,
+.pr__follow-btn:hover {
+  color: var(--text);
+  background: var(--bg-control);
+}
+
+.pr__tool-btn.is-active,
+.pr__follow-btn.is-active {
+  color: var(--text);
+  border-color: var(--accent-strong);
+  background: color-mix(in srgb, var(--accent) 22%, var(--bg-panel));
+}
+
+.pr__velocity-wrap {
+  position: relative;
+  margin-top: var(--sp-1);
+}
+
+.pr__lane-resizer {
+  height: 7px;
+  cursor: row-resize;
+  touch-action: none;
+  user-select: none;
+  border-radius: 3px;
+  background: transparent;
+  transition: background-color 120ms ease;
+}
+
+.pr__lane-resizer:hover,
+.pr__lane-resizer:focus-visible {
+  background: color-mix(in srgb, var(--accent) 45%, transparent);
+  outline: none;
+}
+
+.pr__velocity {
+  display: flex;
+  align-items: flex-end;
+  gap: var(--sp-2);
+  margin-top: 2px;
+  overflow-x: auto;
+}
+
+.pr__velocity-lane {
+  position: relative;
+  flex: 0 0 auto;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-input);
+  touch-action: none;
+  user-select: none;
+}
+
+.pr__velbar {
+  position: absolute;
+  width: 6px;
+  background: var(--accent-strong);
+  border-radius: 1px 1px 0 0;
+  cursor: ns-resize;
+}
+
+.pr__lane-controls {
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding-bottom: var(--sp-1);
+}
+
+.pr__lane-select {
+  font-size: 11px;
+  padding: 2px 4px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-input);
+  color: var(--text);
+}
+
+.pr__cc-wrap {
+  display: flex;
+  align-items: flex-end;
+  gap: var(--sp-2);
+}
+
+.pr__cc-lane {
+  position: relative;
+  flex: 0 0 auto;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-input);
+  cursor: crosshair;
+  user-select: none;
+}
+
+.pr__cc-svg {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.pr__cc-zero {
+  stroke: var(--border);
+  stroke-dasharray: 3 3;
+}
+
+.pr__cc-line {
+  fill: none;
+  stroke: var(--accent-strong);
+  stroke-width: 1.5;
+}
+
+.pr__cc-point {
+  position: absolute;
+  width: 10px;
+  height: 10px;
+  padding: 0;
+  border-radius: 50%;
+  border: 1.5px solid var(--bg-panel);
+  background: var(--accent-strong);
+  transform: translate(-50%, -50%);
+  cursor: pointer;
+}
+
+.pr__cc-empty {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  padding: 0 8px;
+  font-size: 11px;
+  color: var(--text-dim);
+  pointer-events: none;
+}
+
+.pr__cc-clear {
+  font-size: 11px;
+  padding: 2px 6px;
+}
+
+.pr__velbar.is-selected {
+  background: var(--accent);
+}
+}

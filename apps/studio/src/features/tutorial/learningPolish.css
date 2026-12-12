@@ -35,7 +35,7 @@
   height: 4px;
   margin: var(--sp-1) 0 var(--sp-2);
   border-radius: 999px;
-  background: var(--bg-elevated);
+  background: var(--bg-control);
   overflow: hidden;
 }
 

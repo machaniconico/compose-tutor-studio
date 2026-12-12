@@ -1,0 +1,126 @@
+@layer legacy {
+/* ------------------------------------------------------------------ */
+/* App shell — CSS grid                                                 */
+/* ------------------------------------------------------------------ */
+.app-shell {
+  display: grid;
+  grid-template-rows: auto 1fr auto auto;
+  grid-template-columns: var(--left-panel-col, 236px) minmax(0, 1fr) var(--right-panel-col, 296px);
+  grid-template-areas:
+    'transport transport transport'
+    'tracks    center     inspector'
+    'mixer     mixer      mixer'
+    'status    status     status';
+  height: 100vh;
+  width: 100vw;
+}
+
+@media (min-width: 901px) and (max-width: 1120px) {
+  .app-shell {
+    grid-template-columns: var(--left-panel-col, 216px) minmax(0, 1fr) var(--right-panel-col, 276px);
+  }
+}
+
+.persistence-notice {
+  position: fixed;
+  z-index: 1200;
+  top: 3.75rem;
+  left: 50%;
+  display: flex;
+  width: min(44rem, calc(100vw - 2rem));
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: 0.75rem 0.9rem;
+  border: 1px solid var(--accent);
+  border: 1px solid color-mix(in srgb, var(--accent) 55%, var(--border));
+  border-radius: 0.7rem;
+  background: var(--bg-panel);
+  background: color-mix(in srgb, var(--bg-panel) 94%, var(--accent));
+  box-shadow: 0 0.8rem 2rem rgb(0 0 0 / 28%);
+  color: var(--text);
+  transform: translateX(-50%);
+}
+
+.persistence-notice--warning {
+  border-color: var(--danger);
+  border-color: color-mix(in srgb, var(--danger) 65%, var(--border));
+  background: var(--bg-panel);
+  background: color-mix(in srgb, var(--bg-panel) 92%, var(--danger));
+}
+
+.persistence-notice button {
+  flex: 0 0 auto;
+}
+
+.transport-bar {
+  grid-area: transport;
+  background: var(--bg-panel);
+  border-bottom: 1px solid var(--border);
+}
+
+.track-list {
+  grid-area: tracks;
+  background: var(--bg-panel);
+  border-right: 1px solid var(--border);
+  min-height: 0;
+  overflow: hidden;
+}
+
+.center-pane {
+  grid-area: center;
+  display: grid;
+  grid-template-rows: auto 1fr;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.inspector-panel {
+  grid-area: inspector;
+  background: var(--bg-panel);
+  border-left: 1px solid var(--border);
+  overflow-y: auto;
+}
+
+.mixer-strip {
+  grid-area: mixer;
+  background: var(--bg-panel-2);
+  border-top: 1px solid var(--border);
+  overflow-x: auto;
+}
+
+.status-hint-bar {
+  grid-area: status;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-3);
+  height: 24px;
+  padding: 0 var(--sp-3);
+  border-top: 1px solid var(--border);
+  background: var(--bg-panel);
+  font-size: 11px;
+  color: var(--text-dim);
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+.status-hint-bar__text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.status-hint-bar__keys {
+  flex: 0 0 auto;
+  font-family: var(--mono);
+  font-size: 10px;
+  color: var(--text-faint);
+}
+
+@media (max-width: 900px) {
+  .status-hint-bar {
+    display: none;
+  }
+}
+}

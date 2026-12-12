@@ -1,0 +1,104 @@
+@layer components {
+.no-sound-trigger {
+  position: relative;
+  min-width: 32px;
+  min-height: 44px;
+  padding-inline: var(--sp-1);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+@media (any-pointer: coarse) {
+  .no-sound-trigger {
+    min-width: 44px;
+  }
+}
+
+/* 901〜1279px はヘッダーが 1 行ぎりぎりなので、診断ボタンの分だけ曲名欄を詰める。 */
+@media (min-width: 901px) and (max-width: 1279px) {
+  .transport-bar__title {
+    width: 76px;
+    min-width: 0;
+  }
+}
+
+/* 点滅させない(動きを減らす設定でもそのまま使える)。 */
+.no-sound-trigger__dot {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--danger);
+}
+
+.no-sound {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+  width: min(320px, calc(100vw - 48px));
+}
+
+.no-sound__note {
+  margin: 0;
+  color: var(--text-dim);
+  font-size: 12px;
+  line-height: 1.7;
+}
+
+.no-sound__list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.no-sound__item {
+  display: grid;
+  grid-template-columns: 4em minmax(0, 1fr);
+  gap: var(--sp-2);
+  align-items: start;
+  font-size: 12px;
+  line-height: 1.7;
+}
+
+.no-sound__status {
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  text-align: center;
+  font-weight: 700;
+}
+
+.no-sound__item--error .no-sound__status {
+  border-color: var(--danger);
+  border-width: 2px;
+}
+
+.no-sound__item--warn .no-sound__status {
+  border-color: var(--learn);
+  border-width: 2px;
+}
+
+.no-sound__item--ok .no-sound__status {
+  border-color: var(--role-scale);
+}
+
+.no-sound__text {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+}
+
+.no-sound__text > span {
+  color: var(--text-dim);
+}
+
+.no-sound__fix {
+  min-height: 44px;
+  margin-top: var(--sp-1);
+}
+}

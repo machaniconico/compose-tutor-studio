@@ -35,7 +35,10 @@ import {
   PANEL_RESIZE_STEP,
   RIGHT_PANEL_BOUNDS,
   usePanelLayout,
+  type WorkspacePresetId,
 } from './features/common/usePanelLayout';
+import { WorkspacePresetBar } from './features/common/WorkspacePresetBar';
+import { LeftRailSummary } from './features/tracklist/LeftRailSummary';
 import './features/common/panelLayout.css';
 import { findLearningTrack } from '@cts/project-model';
 import { useStore } from './state/store';
@@ -52,7 +55,7 @@ import { getCommandDisabledReason } from './features/common/commandAvailability'
 import { focusQuickTarget } from './features/common/quickTarget';
 import type { QuickSearchDialogProps } from './features/common/QuickSearchDialog';
 import { isAnyDialogOpen } from './features/common/dialogState';
-import { isImeComposing, matchShortcut } from './features/common/keymap';
+import { isImeComposing, isModalDialogOpen, matchShortcut, type ShortcutAction } from './features/common/keymap';
 import {
   DeferredFeature,
   type DeferredFeatureLoader,
@@ -87,6 +90,12 @@ function isInteractiveTarget(target: EventTarget | null): boolean {
 }
 
 type FocusTarget = { focus: () => void };
+
+const PRESET_BY_ACTION: Partial<Record<ShortcutAction, WorkspacePresetId>> = {
+  applyPresetFocus: 'focus',
+  applyPresetLearn: 'learn',
+  applyPresetMix: 'mix',
+};
 
 const FIRST_SONG_TITLE = '最初の1曲';
 const FIRST_COMPOSITION_LESSON_ID = 'compose-1';
@@ -288,6 +297,8 @@ export function App() {
   const [lessonStartState, setLessonStartState] = useState<'idle' | 'pending' | 'error'>('idle');
   const {
     layout: panelLayout,
+    activePreset,
+    applyPreset,
     toggleLeft,
     toggleRight,
     expandRight,
@@ -299,6 +310,14 @@ export function App() {
     stepMixerHeight,
     resetMixerHeight,
   } = usePanelLayout();
+  const applyWorkspacePreset = useCallback(
+    (id: WorkspacePresetId) => {
+      applyPreset(id);
+      // 低い画面ではミキサーがたたまれて始まるので、「ミックス」では開く。
+      if (id === 'mix') useStore.getState().requestExpandMixer();
+    },
+    [applyPreset],
+  );
   const tutorialTabRef = useRef<HTMLButtonElement>(null);
   const guideButtonRef = useRef<HTMLButtonElement>(null);
   const shouldFocusTutorialRef = useRef(false);
@@ -438,6 +457,14 @@ export function App() {
       if (action === null) return;
       const s = useStore.getState();
 
+      const preset = PRESET_BY_ACTION[action];
+      if (preset) {
+        if (isModalDialogOpen() || isPcKeyboardPlaying()) return;
+        e.preventDefault();
+        applyWorkspacePreset(preset);
+        return;
+      }
+
       if (action === 'togglePlayback') {
         if (isInteractiveTarget(e.target)) return;
         e.preventDefault();
@@ -460,7 +487,7 @@ export function App() {
 
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [toggleLeft, toggleRight]);
+  }, [applyWorkspacePreset, toggleLeft, toggleRight]);
 
   // A drag whose pointerup never arrives (window switch or hidden tab
   // mid-gesture) must not stay open: commit it as one Undo step and end it.
@@ -621,6 +648,7 @@ export function App() {
             >
               ▸ トラック
             </button>
+            <LeftRailSummary />
           </div>
         ) : (
           <div className="panel-edge-controls panel-edge-controls--left">
@@ -704,7 +732,9 @@ export function App() {
         onStepMixerHeight={stepMixerHeight}
         onResetMixerHeight={resetMixerHeight}
       />
-      <StatusHintBar />
+      <StatusHintBar
+        workspaceControl={<WorkspacePresetBar activePreset={activePreset} onApply={applyWorkspacePreset} />}
+      />
       <ToastStack />
       <OnboardingOverlay
         open={guideOpen}

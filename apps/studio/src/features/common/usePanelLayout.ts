@@ -106,6 +106,62 @@ function persistPanelLayout(layout: PanelLayoutState): void {
   }
 }
 
+export type WorkspacePresetId = 'focus' | 'learn' | 'mix';
+
+export type WorkspacePresetSpec = Readonly<{
+  id: WorkspacePresetId;
+  labelJa: string;
+  subLabelJa: string;
+  apply: (prev: PanelLayoutState) => PanelLayoutState;
+}>;
+
+export const MIX_PRESET_MIXER_HEIGHT = 340;
+/** ミキサーがこの高さ以上なら「ミックス」とみなす(ドラッグの小さなずれは許す)。 */
+const MIX_PRESET_MIN_DETECT_HEIGHT = 300;
+
+// プリセットは開閉とミキサー高さだけを変える。手で調整した左右の幅は触らない。
+export const WORKSPACE_PRESETS: readonly WorkspacePresetSpec[] = [
+  {
+    id: 'focus',
+    labelJa: '集中',
+    subLabelJa: '書く',
+    apply: (prev) => ({
+      ...prev,
+      leftCollapsed: true,
+      rightCollapsed: true,
+      mixerHeight: MIXER_PANEL_BOUNDS.min,
+    }),
+  },
+  {
+    id: 'learn',
+    labelJa: '学習',
+    subLabelJa: '学ぶ',
+    apply: (prev) => ({ ...prev, leftCollapsed: false, rightCollapsed: false, mixerHeight: null }),
+  },
+  {
+    id: 'mix',
+    labelJa: 'ミックス',
+    subLabelJa: '整える',
+    apply: (prev) => ({
+      ...prev,
+      leftCollapsed: false,
+      rightCollapsed: true,
+      mixerHeight: clampMixerHeight(MIX_PRESET_MIXER_HEIGHT),
+    }),
+  },
+];
+
+/** 保存するのはレイアウトの値だけで、どのプリセットかは毎回ここで導く。手で調整した状態は null。 */
+export function detectActivePreset(layout: PanelLayoutState): WorkspacePresetId | null {
+  const { leftCollapsed, rightCollapsed, mixerHeight } = layout;
+  if (leftCollapsed && rightCollapsed && mixerHeight === MIXER_PANEL_BOUNDS.min) return 'focus';
+  if (!leftCollapsed && rightCollapsed && (mixerHeight ?? 0) >= MIX_PRESET_MIN_DETECT_HEIGHT) {
+    return 'mix';
+  }
+  if (!leftCollapsed && !rightCollapsed && mixerHeight === null) return 'learn';
+  return null;
+}
+
 export function usePanelLayout() {
   const [layout, setLayout] = useState<PanelLayoutState>(() => loadPanelLayout());
 
@@ -209,8 +265,18 @@ export function usePanelLayout() {
     );
   }, [update]);
 
+  const applyPreset = useCallback(
+    (id: WorkspacePresetId) => {
+      const preset = WORKSPACE_PRESETS.find((candidate) => candidate.id === id);
+      if (preset) update(preset.apply);
+    },
+    [update],
+  );
+
   return {
     layout,
+    activePreset: detectActivePreset(layout),
+    applyPreset,
     toggleLeft,
     toggleRight,
     expandRight,

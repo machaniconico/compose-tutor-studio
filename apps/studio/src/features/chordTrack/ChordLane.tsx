@@ -15,6 +15,8 @@ import {
   type HarmonicFunction,
 } from '@cts/theory-engine';
 import { useStore } from '../../state/store';
+import { pushToast } from '../../state/tutorialBridge';
+import '../common/emptyState.css';
 import { previewChord } from '../../audio/livePreview';
 import {
   getActiveProgressionPreviewId,
@@ -234,6 +236,8 @@ export function ChordLane() {
   const focusAfterCloseRef = useRef<'trigger' | 'delete-fallback' | 'grid' | null>(null);
   const gridInstructionsId = useId();
   const gridStatusId = useId();
+  const emptyCtaBlocked = useStore(isTemplateAuditionBlocked);
+  const [pickChordAtStart, setPickChordAtStart] = useState(false);
 
   const musicalTime = useMemo(
     () => compileMusicalTime(project),
@@ -538,6 +542,31 @@ export function ChordLane() {
     [addChordAtBar, keyboardBar, project.lengthBars],
   );
 
+  // 「最初のコードを選ぶ」: 追加したコードが描画されてから、編集パネルを開く。
+  useEffect(() => {
+    if (!pickChordAtStart) return;
+    const first = sortedChords[0];
+    const trigger = first ? chordButtonRefs.current.get(first.id) : undefined;
+    if (!first || !trigger) return;
+    setPickChordAtStart(false);
+    openChordPopover(first.id, trigger);
+  }, [openChordPopover, pickChordAtStart, sortedChords]);
+
+  const placeStarterProgression = useCallback(() => {
+    if (applyProgressionTemplate('I-V-vi-IV')) {
+      pushToast('定番のコード進行を置きました（元に戻すで取り消せます）。', 'success');
+      // このボタンは消えるので、フォーカスをグリッドへ移す。
+      gridRef.current?.focus({ preventScroll: true });
+    } else {
+      pushToast('コード進行を置けませんでした。録音などの操作を終えてから、もう一度お試しください。', 'error');
+    }
+  }, []);
+
+  const chooseFirstChord = useCallback(() => {
+    setKeyboardBar(0);
+    if (addChordAtBar(0)) setPickChordAtStart(true);
+  }, [addChordAtBar]);
+
   const onChipPointerDown = useCallback(
     (e: React.PointerEvent, chord: ChordEvent, kind: 'move' | 'resize') => {
       if (e.button !== 0 || !e.isPrimary) return;
@@ -642,6 +671,20 @@ export function ChordLane() {
       <span id={gridStatusId} className="visually-hidden" aria-live="polite" aria-atomic="true">
         {gridAnnouncement}
       </span>
+
+      {project.chordTrack.length === 0 && !emptyCtaBlocked ? (
+        <div className="chord-lane__empty-anchor">
+          <div className="chord-lane__empty">
+            <button type="button" className="chord-lane__empty-pill" onClick={placeStarterProgression}>
+              定番コード進行を置く
+            </button>
+            <button type="button" className="chord-lane__empty-pill" onClick={chooseFirstChord}>
+              最初のコードを選ぶ
+            </button>
+            <span className="chord-lane__empty-hint">空の小節をクリックしても追加できます</span>
+          </div>
+        </div>
+      ) : null}
 
       <div
         ref={scrollRef}

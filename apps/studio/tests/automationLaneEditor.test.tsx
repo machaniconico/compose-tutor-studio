@@ -1,14 +1,11 @@
-import { readFileSync } from 'node:fs';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import type { AutomationPoint } from '@cts/project-model';
 import { automationRecordingStatusMessage } from '../src/audio/automationRecording';
 import { installLocalStorage } from './localStorageStub';
+import { readStudioStyles } from './readStudioStyles';
 
-const studioStyles = readFileSync(
-  new URL('../src/styles.css', import.meta.url),
-  'utf8',
-);
+const studioStyles = readStudioStyles();
 
 let AutomationLaneEditor:
   typeof import('../src/features/automation/AutomationLaneEditor')['AutomationLaneEditor'];

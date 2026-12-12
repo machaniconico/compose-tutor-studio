@@ -1,6 +1,4 @@
 // @vitest-environment jsdom
-import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
   CONTROLLER_LANE_BOUNDS,
@@ -15,6 +13,7 @@ import {
   loadPanelLayout,
   parsePanelLayout,
 } from '../src/features/common/usePanelLayout';
+import { readStudioStyles } from './readStudioStyles';
 import {
   __resetRendererStorageFenceForTest,
   fenceRendererStorageWrites,
@@ -96,7 +95,7 @@ describe('usePanelLayout helpers', () => {
   });
 
   it('keeps .app-shell desktop grid-template-columns bound to CSS panel width variables', () => {
-    const stylesCss = readFileSync(resolve(__dirname, '../src/styles.css'), 'utf8');
+    const stylesCss = readStudioStyles();
     const matches = [...stylesCss.matchAll(/\.app-shell\s*\{[^}]*grid-template-columns:\s*([^;]+);/g)].map(
       (match) => (match[1] ?? '').trim(),
     );

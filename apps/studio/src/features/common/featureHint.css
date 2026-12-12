@@ -1,6 +1,6 @@
 /* styles.css と同じ legacy レイヤー: 従来の「詳細度→読み込み順」の関係を保つ。 */
 @layer legacy {
-button.feature-hint__btn { flex: none; align-self: center; width: 22px; height: 22px; min-width: 24px; min-height: 24px; margin-left: 4px; padding: 0; border: 1px solid var(--border-strong); border-radius: 50%; background: var(--bg-elevated); color: var(--text-dim); font-size: 11px; line-height: 1; }
+button.feature-hint__btn { flex: none; align-self: center; width: 22px; height: 22px; min-width: 24px; min-height: 24px; margin-left: 4px; padding: 0; border: 1px solid var(--border-strong); border-radius: 50%; background: var(--bg-control); color: var(--text-dim); font-size: 11px; line-height: 1; }
 button.feature-hint__btn[aria-expanded='true'] { border-color: var(--accent); color: var(--accent); }
 .feature-hint__panel { position: fixed; z-index: 100; width: max-content; max-width: 280px; padding: 8px 10px; border: 1px solid var(--border-strong); border-radius: 6px; background: var(--bg-elevated); color: var(--text); font-size: 12px; line-height: 1.6; max-height: calc(100dvh - 16px); overflow-y: auto; box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35); animation: feature-hint-in 0.12s ease-out; }
 .feature-hint__panel:focus:not(:focus-visible) { outline: none; }
