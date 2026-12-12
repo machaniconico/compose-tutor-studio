@@ -128,6 +128,7 @@ async function createAndArmPunchTarget(page: Page): Promise<void> {
 }
 
 async function setPunchRange(page: Page): Promise<void> {
+  await page.getByRole('button', { name: /ループとパンチの設定を開く/ }).click();
   await page.getByRole('button', { name: /パンチ範囲を編集/ }).click();
   const dialog = page.getByRole('dialog', { name: 'オートパンチ範囲' });
   await dialog.getByLabel('パンチイン拍', { exact: true }).fill('1');
@@ -140,10 +141,12 @@ async function setPunchRange(page: Page): Promise<void> {
   }).click();
 
   await expect(dialog).toBeHidden();
+  await page.getByRole('button', { name: /ループとパンチの設定を開く/ }).click();
   await expect(page.getByRole('button', {
     name: 'パンチ',
     exact: true,
   })).toHaveAttribute('aria-pressed', 'true');
+  await page.keyboard.press('Escape');
   await expect(page.getByRole('button', {
     name: 'ループ',
     exact: true,

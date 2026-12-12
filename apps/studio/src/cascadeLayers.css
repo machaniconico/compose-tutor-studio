@@ -1,0 +1,4 @@
+/* カスケードレイヤーの順序宣言。どの CSS よりも先に読み込むこと(main.tsx の最初の import)。
+ * 後ろのレイヤーほど強い。!important だけは順序が逆転し、前のレイヤーほど強くなる。
+ * src 配下の CSS は必ずどれかのレイヤーに入れる(レイヤー外の規則は全レイヤーに勝ってしまう)。 */
+@layer reset, tokens, legacy, base, layout, components, utilities, overrides;

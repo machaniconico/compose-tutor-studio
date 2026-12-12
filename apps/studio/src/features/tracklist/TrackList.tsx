@@ -3,7 +3,7 @@ import {
   effectiveMasterTrackId,
   type Track,
 } from '@cts/project-model';
-import { useStore } from '../../state/store';
+import { useStore, type EditorView } from '../../state/store';
 import { renameStudioTrack, trackCommandErrorMessage } from '../../state/trackActions';
 import { pushToast } from '../../state/tutorialBridge';
 import { useAutomationGesture } from '../automation/useAutomationGesture';
@@ -22,6 +22,18 @@ import {
 import { trackSilenceLabel, trackSilenceReason } from './trackAudibility';
 import './trackAudibility.css';
 
+// 楽器・ドラムの編集画面を開いているときだけ、選んだトラックに合わせて切り替える。
+const TRACK_FOLLOW_VIEWS: readonly EditorView[] = ['pianoRoll', 'drums', 'comping'];
+
+function resolveFollowView(
+  track: Track,
+  currentView: EditorView,
+): 'pianoRoll' | 'drums' | null {
+  if (!TRACK_FOLLOW_VIEWS.includes(currentView)) return null;
+  const next = track.type === 'instrument' ? 'pianoRoll' : track.type === 'drum' ? 'drums' : null;
+  return next === currentView ? null : next;
+}
+
 /** Left column listing tracks with volume plus sound-track mute/solo controls. */
 export function TrackList() {
   const [addOpen, setAddOpen] = useState(false);
@@ -39,10 +51,26 @@ export function TrackList() {
     (s) => s.projectOperationBusy || s.audioRecordingOperationId !== null,
   );
   const masterTrackId = effectiveMasterTrackId(project);
+  // seq を key にして、同じ文言が続いても読み上げ直されるようにする。
+  const [followNotice, setFollowNotice] = useState({ seq: 0, text: '' });
+
+  // store.selectTrack は内部処理からも呼ばれるため、追従はユーザー操作のここだけで行う。
+  const selectTrackAndClip = (target: Track) => {
+    const { editor, setActiveView } = useStore.getState();
+    selectTrack(target.id);
+    selectClip(target.clips[0]?.id ?? null);
+    const nextView = resolveFollowView(target, editor.activeView);
+    if (nextView) setActiveView(nextView);
+    const viewLabel = nextView === 'drums' ? 'ドラム' : 'ピアノロール';
+    setFollowNotice(({ seq }) => ({
+      seq: seq + 1,
+      text: nextView ? `${target.name} に合わせて${viewLabel}へ切り替えました。` : '',
+    }));
+  };
 
   return (
     <nav className="track-list" aria-label="トラック一覧">
-      <header className="track-list__header">
+      <header className="track-list__header" data-lesson-target="track-list">
         <h2>トラック</h2>
         <PcKeyboardPlayer />
         <MidiKeyboardControl />
@@ -65,10 +93,6 @@ export function TrackList() {
             ? audioTrackAssetSummary(track, audioAssets, audioAssetIssues)
             : null;
           const isRenaming = renamingTrackId === track.id;
-          const selectTrackAndClip = (target: Track) => {
-            selectTrack(target.id);
-            selectClip(target.clips[0]?.id ?? null);
-          };
           const selectThisTrack = () => selectTrackAndClip(track);
           const onSelectKeyDown = (event: KeyboardEvent<HTMLButtonElement>) => {
             if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
@@ -161,6 +185,9 @@ export function TrackList() {
           );
         })}
       </ol>
+      <span className="visually-hidden" role="status" aria-live="polite" aria-atomic="true">
+        <span key={followNotice.seq}>{followNotice.text}</span>
+      </span>
       {addOpen ? (
         <AddTrackDialog
           onClose={() => setAddOpen(false)}

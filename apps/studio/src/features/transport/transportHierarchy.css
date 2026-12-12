@@ -1,12 +1,13 @@
+@layer components {
 /* TransportBar visual hierarchy & PianoRoll toolbar compactness (UI-2B) */
 @media (min-height: 701px) {
-  .transport-bar .transport-bar__row {
+  .transport-bar__row {
     gap: var(--sp-2);
     padding: var(--sp-2) var(--sp-3);
   }
 }
 
-.transport-bar .transport-bar__title {
+.transport-bar__title {
   max-width: 140px;
 }
 
@@ -51,6 +52,10 @@
     padding-block: 0;
   }
 
+  .transport-bar__play {
+    padding-inline: var(--sp-2);
+  }
+
   .transport-bar__group #scale-select {
     max-width: 112px;
   }
@@ -63,8 +68,7 @@
 /* Keep PianoRoll toolbar on a single crisp row at desktop widths */
 @media (min-width: 1200px) {
   .pr__toolbar {
-    gap: 5px;
-    padding: 6px var(--sp-2);
+    padding: 6px var(--sp-2) var(--sp-2);
   }
 
   .pr__toolbar button,
@@ -76,20 +80,19 @@
 
 /* Compact mobile header: single horizontal-scroll strip instead of 6 wrapped rows */
 @media (max-width: 640px) {
-  /* styles.css が後から読まれるため、詳細度を上げて 1 行を保つ */
-  .transport-bar .transport-bar__row {
+  .transport-bar__row {
     flex-wrap: nowrap;
     overflow-x: auto;
     overscroll-behavior-inline: contain;
     scrollbar-width: thin;
   }
 
-  .transport-bar .transport-bar__group {
+  .transport-bar__group {
     flex-wrap: nowrap;
   }
 
-  .transport-bar .transport-bar__row > *,
-  .transport-bar .transport-bar__group > * {
+  .transport-bar__row > *,
+  .transport-bar__group > * {
     flex: 0 0 auto;
   }
 }
@@ -114,6 +117,11 @@ button.position-display:hover {
   border: 1px solid var(--border);
   background: var(--bg-input);
   cursor: pointer;
+}
+
+/* base の button:hover は components に負けるため、ここで指定する(.is-clipped より前) */
+.transport-meter:hover {
+  border-color: var(--accent-strong);
 }
 
 .transport-meter__track {
@@ -150,4 +158,316 @@ button.position-display:hover {
 
 .transport-meter.is-clipped .transport-meter__clip {
   color: var(--danger, #ef4444);
+}
+
+/* ---- ループ/パンチ設定ポップオーバー ---- */
+.transport-popover__root {
+  display: inline-flex;
+}
+
+.transport-bar__loop-more {
+  min-width: 32px;
+  min-height: 44px;
+  margin-inline-start: -1px;
+  padding-inline: var(--sp-1);
+  border-start-start-radius: 0;
+  border-end-start-radius: 0;
+}
+
+@media (any-pointer: coarse) {
+  .transport-bar__loop-more {
+    min-width: 44px;
+  }
+}
+
+.transport-popover {
+  position: fixed;
+  z-index: 90; /* 中で開く機能ヒント(100)より下 */
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
+  width: max-content;
+  min-width: 232px;
+  max-width: calc(100vw - 16px);
+  max-height: calc(100dvh - 72px);
+  overflow-y: auto;
+  padding: var(--sp-3);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--bg-panel);
+  box-shadow: 0 8px 24px rgb(0 0 0 / 35%);
+  line-break: strict;
+}
+
+.transport-popover__section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+}
+
+.transport-popover__section + .transport-popover__section {
+  padding-top: var(--sp-3);
+  border-top: 1px solid var(--border);
+}
+
+.transport-popover__heading {
+  color: var(--text-dim);
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1.5;
+}
+
+.transport-popover button {
+  min-height: 44px;
+}
+
+/* 低い画面・狭い画面向けのツールバー用の切り詰めは、ポップオーバー内では使わない */
+.transport-popover .transport-bar__loop-range {
+  min-width: 132px;
+  max-width: none;
+  grid-template-columns: auto minmax(0, 1fr);
+  padding-inline: var(--sp-3);
+}
+
+.transport-popover .transport-bar__loop-range > span {
+  display: inline;
+}
+
+.transport-popover__section > .transport-bar__loop-range {
+  margin-inline-start: 0;
+  border-radius: var(--radius-sm);
+}
+
+/* ---- 状態バッジ(色だけに頼らず文字でも示す) ---- */
+.transport-bar__state-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 32px;
+  padding-inline: var(--sp-2);
+  border: 1px solid var(--accent);
+  border-radius: var(--radius-sm);
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.transport-bar__state-badge--recording {
+  border-color: var(--danger);
+}
+
+/* ---- 省スペース(1279px 以下): 1 行に収める。名前は aria-label / title に残す ---- */
+.transport-bar__readout {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.transport-bar__compact-only,
+.transport-bar__metronome svg,
+.transport-bar__rewind svg,
+.transport-bar__undo svg,
+.transport-bar__redo svg,
+.transport-bar__vocal svg {
+  display: none;
+}
+
+.transport-bar__metronome,
+.transport-bar__rewind,
+.transport-bar__undo,
+.transport-bar__redo,
+.transport-bar__vocal,
+.transport-bar__transpose {
+  white-space: nowrap;
+}
+
+@media (min-width: 901px) and (max-width: 1279px) {
+  .transport-bar__row {
+    gap: var(--sp-1);
+    padding-inline: var(--sp-1);
+  }
+
+  .transport-bar__group {
+    gap: 2px;
+    padding-inline: 1px;
+  }
+
+  .transport-bar__row > button,
+  .transport-bar__group > button,
+  .transport-bar__loop-control > button,
+  .transport-bar__save > button {
+    padding-inline: 6px;
+    white-space: nowrap;
+  }
+
+  .transport-bar__wide-only {
+    display: none;
+  }
+
+  .transport-bar__compact-only {
+    display: inline;
+  }
+
+  .transport-bar__compact-sr {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+
+  .transport-bar__metronome svg,
+  .transport-bar__rewind svg,
+  .transport-bar__undo svg,
+  .transport-bar__redo svg,
+  .transport-bar__vocal svg {
+    display: block;
+    margin: auto;
+  }
+
+  .transport-bar__menu,
+  .transport-bar__guide,
+  .transport-bar__metronome,
+  .transport-bar__rewind,
+  .transport-bar__undo,
+  .transport-bar__redo,
+  .transport-bar__vocal,
+  .transport-bar__transpose {
+    min-width: 30px;
+    min-height: 40px;
+  }
+
+  .transport-bar__record small {
+    display: none;
+  }
+
+  .transport-bar__loop-more {
+    min-width: 30px;
+  }
+
+  .transport-bar__loop-toggle {
+    min-width: 44px;
+  }
+
+  /* 再生位置とメーターは縦に重ねて横幅を節約する */
+  .transport-bar__readout {
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  .transport-bar__readout .position-display,
+  .transport-bar__readout .transport-meter {
+    justify-content: center;
+    min-width: 58px;
+    min-height: 24px;
+    padding: 1px 4px;
+    font-size: 12px;
+    line-height: 1.4;
+  }
+
+  .transport-bar__readout .transport-meter__track {
+    width: 22px;
+  }
+
+  /* 入力欄はラベルを上に置く(ラベルは読めるまま、横幅だけ縮める) */
+  .transport-bar__group .field {
+    display: inline-grid;
+    grid-template-columns: auto auto;
+    column-gap: 2px;
+    row-gap: 0;
+  }
+
+  .transport-bar__group .field > label {
+    grid-column: 1 / -1;
+    font-size: 11px;
+    line-height: 1.4;
+    white-space: nowrap;
+  }
+
+  .transport-bar__group .field > select,
+  .transport-bar__group .field > input {
+    padding-inline: 2px;
+    font-size: 12px;
+  }
+
+  .transport-bar__group .transport-bar__tap {
+    min-width: 26px;
+    min-height: 26px;
+  }
+
+  /* パンチ・録音中の状態バッジは 2 段にして、出ても 1 行を保つ */
+  .transport-bar__state-badge {
+    flex-direction: column;
+    justify-content: center;
+    gap: 0;
+    min-height: 40px;
+    padding-inline: 4px;
+    font-size: 10px;
+    line-height: 1.4;
+  }
+
+  /* 余った幅はプロジェクト名が受け持つ(足りなければ縮む) */
+  .transport-bar__group--files {
+    flex: 1 1 220px;
+    min-width: 0;
+  }
+
+  .transport-bar__group--files > .transport-bar__title {
+    flex: 1 1 0;
+    width: 0;
+    min-width: 24px;
+  }
+
+  .transport-bar__group #bpm-input {
+    width: 48px;
+  }
+
+  .transport-bar__group #scale-select {
+    width: 96px;
+  }
+
+  .transport-bar__save {
+    flex-direction: column;
+    align-items: center;
+    gap: 0;
+  }
+
+  .transport-bar__group .save-indicator {
+    min-width: 0;
+    max-width: 72px;
+    overflow: hidden;
+    font-size: 10px;
+    line-height: 1.4;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .transport-bar__group .save-indicator--error {
+    max-width: 220px;
+    white-space: normal;
+  }
+
+  .transport-bar__search-label {
+    display: none;
+  }
+
+  .transport-bar__group > .transport-bar__search-btn {
+    min-width: 32px;
+    min-height: 40px;
+  }
+}
+
+/* components は legacy のタッチ用 44px 指定に勝つので、ここで 44px を守り直す(末尾に置く) */
+@media (any-pointer: coarse) {
+  .transport-bar .transport-bar__row button {
+    min-width: 44px;
+    min-height: 44px;
+  }
+
+  .transport-bar__readout {
+    flex-direction: row;
+  }
+}
 }

@@ -8,6 +8,43 @@ import {
   buildPreviewChords,
   progressionStepMs,
 } from '../src/audio/progressionPreview';
+import { CHORD_PREVIEW_SECONDS, LivePreview, type PreviewTarget } from '../src/audio/livePreview';
+import {
+  buildStarterProject,
+  getStarterTemplate,
+} from '../src/features/onboarding/starterTemplates';
+import { realizeChordPitches } from '@cts/project-model';
+
+function fakeAudio() {
+  const param = () => ({
+    value: 0,
+    setValueAtTime: vi.fn(),
+    linearRampToValueAtTime: vi.fn(),
+    cancelScheduledValues: vi.fn(),
+  });
+  const node = () => ({ connect: vi.fn(), disconnect: vi.fn() });
+  const oscillators: Array<{ stop: ReturnType<typeof vi.fn> }> = [];
+  const context = {
+    currentTime: 0,
+    createOscillator: () => {
+      const osc = {
+        ...node(),
+        type: 'sine',
+        frequency: param(),
+        detune: param(),
+        start: vi.fn(),
+        stop: vi.fn(),
+        onended: null,
+      };
+      oscillators.push(osc);
+      return osc;
+    },
+    createGain: () => ({ ...node(), gain: param() }),
+    createBiquadFilter: () => ({ ...node(), type: 'lowpass', frequency: param(), Q: param() }),
+  };
+  const target = { context, master: node() } as unknown as PreviewTarget;
+  return { context, oscillators, target };
+}
 
 describe('progressionPreview helpers', () => {
   it('computes clamped chord audition step duration from bpm', () => {
@@ -62,11 +99,15 @@ describe('ProgressionPreviewController', () => {
       expect(played).toEqual(['C', 'G', 'Am', 'F']);
       expect(controller.isPlaying('I-V-vi-IV')).toBe(true);
 
-      vi.advanceTimersByTime(1000);
+      // 最後のコードの残響が消えるまで(2.1 秒)は止められる状態のまま。
+      vi.advanceTimersByTime(2099);
+      expect(controller.isPlaying('I-V-vi-IV')).toBe(true);
+      vi.advanceTimersByTime(1);
       expect(controller.isPlaying()).toBe(false);
       expect(controller.getActiveId()).toBeNull();
       expect(states).toEqual(['I-V-vi-IV', null]);
-      expect(stopAudio).not.toHaveBeenCalled();
+      // 満了時に、初期化待ちの発音を止めるため 1 回だけ cancel する。
+      expect(stopAudio).toHaveBeenCalledTimes(1);
     } finally {
       vi.useRealTimers();
     }
@@ -124,6 +165,131 @@ describe('ProgressionPreviewController', () => {
 
       vi.advanceTimersByTime(1000);
       expect(played).toEqual(['C', 'Dm', 'G7']);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('still stops the sounding tail of Game Jingle 3646ms after start', async () => {
+    vi.useFakeTimers();
+    try {
+      const spec = getStarterTemplate('game-jingle');
+      const { context, oscillators, target } = fakeAudio();
+      const live = new LivePreview(async () => target);
+      const stopAudio = vi.fn(() => live.cancel());
+      const controller = new ProgressionPreviewController({
+        playChord: (_p, chord) => {
+          void live.play(undefined, realizeChordPitches(chord), CHORD_PREVIEW_SECONDS, true);
+          return true;
+        },
+        stopAudio,
+        setTimer: (fn, ms) => setTimeout(fn, ms),
+        clearTimer: (h) => clearTimeout(h),
+      });
+      const advance = async (ms: number) => {
+        for (let i = 0; i < ms; i += 1) {
+          context.currentTime += 0.001;
+          await vi.advanceTimersByTimeAsync(1);
+        }
+      };
+
+      controller.start('starter:game-jingle', buildStarterProject(spec), spec.symbols);
+      const step = progressionStepMs(spec.bpm);
+      await advance(step * (spec.symbols.length - 1) - 1);
+      const beforeLast = oscillators.length;
+      await advance(3646 - (step * (spec.symbols.length - 1) - 1));
+      const lastChord = oscillators.slice(beforeLast);
+      expect(lastChord.length).toBeGreaterThan(0);
+      for (const osc of lastChord) expect(osc.stop).toHaveBeenCalledTimes(1);
+
+      controller.stop();
+
+      expect(stopAudio).toHaveBeenCalledTimes(1);
+      // 予約済みの停止が、今すぐの短いリリースに置き換わる。
+      for (const osc of lastChord) {
+        expect(osc.stop).toHaveBeenCalledTimes(2);
+        expect(osc.stop.mock.lastCall?.[0]).toBeLessThan(context.currentTime + 0.2);
+      }
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  describe('audio init still pending when the audition ends', () => {
+    function pendingAudio() {
+      const audio = fakeAudio();
+      let release: (() => void) | null = null;
+      const gate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const live = new LivePreview(async () => {
+        await gate;
+        return audio.target;
+      });
+      const stopAudio = vi.fn(() => live.cancel());
+      const spec = getStarterTemplate('game-jingle');
+      const controller = new ProgressionPreviewController({
+        playChord: (_p, chord) => {
+          void live.play(undefined, realizeChordPitches(chord), CHORD_PREVIEW_SECONDS, true);
+          return true;
+        },
+        stopAudio,
+        setTimer: (fn, ms) => setTimeout(fn, ms),
+        clearTimer: (h) => clearTimeout(h),
+      });
+      controller.start('starter:game-jingle', buildStarterProject(spec), spec.symbols);
+      return { audio, controller, stopAudio, resolveAudio: () => release?.() };
+    }
+
+    it('stop() after the end timer fired still cancels the pending start', async () => {
+      vi.useFakeTimers();
+      try {
+        const { audio, controller, stopAudio, resolveAudio } = pendingAudio();
+        await vi.advanceTimersByTimeAsync(4900);
+        expect(controller.isPlaying()).toBe(false);
+        controller.stop();
+        expect(stopAudio).toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(100);
+        resolveAudio();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(audio.oscillators.length).toBe(0);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('natural expiry without stop() still suppresses a late audio init', async () => {
+      vi.useFakeTimers();
+      try {
+        const { audio, controller, resolveAudio } = pendingAudio();
+        await vi.advanceTimersByTimeAsync(4900);
+        expect(controller.isPlaying()).toBe(false);
+        resolveAudio();
+        await vi.advanceTimersByTimeAsync(100);
+        expect(audio.oscillators.length).toBe(0);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+  });
+
+  it('silences the previous chord when the next one is refused', () => {
+    vi.useFakeTimers();
+    try {
+      const stopAudio = vi.fn();
+      let allowed = true;
+      const controller = new ProgressionPreviewController({
+        playChord: () => allowed,
+        stopAudio,
+        setTimer: (fn, ms) => setTimeout(fn, ms),
+        clearTimer: (h) => clearTimeout(h),
+      });
+      controller.start('t', { ...createEmptyProject(), bpm: 120 }, ['C', 'G']);
+      allowed = false;
+      vi.advanceTimersByTime(1000);
+      expect(stopAudio).toHaveBeenCalledTimes(1);
+      expect(controller.isPlaying()).toBe(false);
     } finally {
       vi.useRealTimers();
     }

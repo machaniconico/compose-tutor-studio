@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useStore } from '../../state/store';
 import {
   LLM_PROVIDERS,
@@ -9,6 +9,8 @@ import {
   type LlmProxyStatus,
 } from './llmCoach';
 import { fetchLlmProxyStatus, sendLlmCoachRequest } from './llmCoachClient';
+import { revealQuickTarget } from '../common/quickTarget';
+import { consumeAssistantHandoff, useAssistantHandoff } from '../../state/assistantHandoff';
 
 const PRESET_QUESTIONS = [
   '次の4小節につながるコード進行を3案、理由つきで教えて',
@@ -44,6 +46,33 @@ export function LlmCoachPanel() {
       void fetchLlmProxyStatus().then(setStatus);
     }
   };
+
+  // インスペクターからの質問は下書きまで。送信も同意チェックも利用者の操作に任せる。
+  const detailsRef = useRef<HTMLDetailsElement | null>(null);
+  const questionRef = useRef<HTMLTextAreaElement | null>(null);
+  const handoff = useAssistantHandoff('llm-coach');
+  const [revealCount, setRevealCount] = useState(0);
+
+  useEffect(() => {
+    if (!handoff) return;
+    const intent = consumeAssistantHandoff('llm-coach');
+    if (!intent) return;
+    // details の toggle イベントが onToggleOpen を呼び、接続状態もそこで取得する。
+    setOpen(true);
+    setQuestion(intent.question);
+    // 質問が変わると送信内容も変わるので、同意は取り直す。
+    setConsent(false);
+    setError(null);
+    setReply(null);
+    setReplyMeta(null);
+    setRevealCount((count) => count + 1);
+  }, [handoff]);
+
+  // 開いた状態が描画されてからでないと、質問欄へフォーカスできない。
+  useEffect(() => {
+    if (revealCount === 0 || !detailsRef.current) return;
+    revealQuickTarget(detailsRef.current, { focus: questionRef.current });
+  }, [revealCount]);
 
   const onProviderChange = (nextId: LlmProviderId) => {
     setProvider(nextId);
@@ -101,7 +130,9 @@ export function LlmCoachPanel() {
 
   return (
     <details
+      ref={detailsRef}
       className="llm-coach"
+      data-quick-target="llm-coach"
       open={open}
       onToggle={(e) => onToggleOpen(e.currentTarget.open)}
     >
@@ -202,6 +233,7 @@ export function LlmCoachPanel() {
         <label className="llm-coach__field">
           <span>コーチへの質問</span>
           <textarea
+            ref={questionRef}
             rows={2}
             value={question}
             onChange={(e) => setQuestion(e.target.value)}

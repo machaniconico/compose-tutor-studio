@@ -6,6 +6,9 @@
  * Colors and spacing are exposed as custom properties so wave 2 can theme.
  */
 
+@layer reset, tokens, legacy, base, layout, components, utilities, overrides;
+
+@layer legacy {
 :root {
   --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
   /* Surfaces (deep neutral, slightly blue-leaning slate) */
@@ -7457,50 +7460,12 @@ fieldset.vocal-cut__step:disabled .vocal-cut__presets label:hover {
   --marquee: rgba(12, 124, 119, 0.2);
 }
 
-:root[data-theme='high-contrast'] {
-  --bg-app: #000000;
-  --bg-panel: #0a0c10;
-  --bg-panel-2: #141820;
-  --bg-elevated: #1c222d;
-  --bg-input: #000000;
-
-  --border: #7a8599;
-  --border-strong: #c8d1e0;
-  --text: #ffffff;
-  --text-dim: #e2e7f0;
-  --text-faint: #c6cfdf;
-
-  --accent: #5ef2eb;
-  --accent-strong: #92faf5;
-  --accent-contrast: #000000;
-  --learn: #ffd166;
-  --danger: #ff7a99;
-  --scale-in: #2d7a74;
-  --chord-tone: #ffb84d;
-}
-
-:root[data-theme='high-contrast'] :focus-visible {
-  outline: 3px solid var(--accent);
-  outline-offset: 2px;
-}
-
 :root[data-font-scale='large'] body {
   font-size: 15.5px;
 }
 
 :root[data-font-scale='xlarge'] body {
   font-size: 17px;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  *,
-  *::before,
-  *::after {
-    animation-duration: 0.01ms !important;
-    animation-iteration-count: 1 !important;
-    transition-duration: 0.01ms !important;
-    scroll-behavior: auto !important;
-  }
 }
 
 .project-menu__prefs {
@@ -7910,4 +7875,49 @@ fieldset.vocal-cut__step:disabled .vocal-cut__presets label:hover {
   font-family: inherit;
   font-size: 12px;
   line-height: 1.5;
+}
+}
+
+/* 動きを減らす設定は最上位で守る。!important は前のレイヤーほど強いので reset に置く。 */
+@layer reset {
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+}
+
+/* 高コントラストはどのコンポーネント装飾よりも優先する。 */
+@layer overrides {
+:root[data-theme='high-contrast'] {
+  --bg-app: #000000;
+  --bg-panel: #0a0c10;
+  --bg-panel-2: #141820;
+  --bg-elevated: #1c222d;
+  --bg-input: #000000;
+
+  --border: #7a8599;
+  --border-strong: #c8d1e0;
+  --text: #ffffff;
+  --text-dim: #e2e7f0;
+  --text-faint: #c6cfdf;
+
+  --accent: #5ef2eb;
+  --accent-strong: #92faf5;
+  --accent-contrast: #000000;
+  --learn: #ffd166;
+  --danger: #ff7a99;
+  --scale-in: #2d7a74;
+  --chord-tone: #ffb84d;
+}
+
+:root[data-theme='high-contrast'] :focus-visible {
+  outline: 3px solid var(--accent);
+  outline-offset: 2px;
+}
 }

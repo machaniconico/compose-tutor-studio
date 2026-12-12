@@ -10,6 +10,8 @@ export type UiPreferences = Readonly<{
   theme: UiTheme;
   fontScale: UiFontScale;
   densityMode: UiDensityMode;
+  /** チュートリアルの「集中ハイライト」(非対象の減光)。未設定はオン。 */
+  lessonFocusDimming?: boolean;
 }>;
 
 export const UI_PREFERENCES_STORAGE_KEY = 'cts.uiPrefs';
@@ -60,6 +62,9 @@ export function parseUiPreferences(raw: string | null): UiPreferences {
       densityMode: isValidDensityMode(record.densityMode)
         ? record.densityMode
         : DEFAULT_UI_PREFERENCES.densityMode,
+      ...(typeof record.lessonFocusDimming === 'boolean'
+        ? { lessonFocusDimming: record.lessonFocusDimming }
+        : {}),
     };
   } catch {
     return DEFAULT_UI_PREFERENCES;
@@ -141,6 +146,12 @@ export function setUiPreferences(patch: Partial<UiPreferences>): UiPreferences {
     densityMode: isValidDensityMode(patch.densityMode)
       ? patch.densityMode
       : currentPreferences.densityMode,
+    ...(typeof (patch.lessonFocusDimming ?? currentPreferences.lessonFocusDimming) === 'boolean'
+      ? {
+          lessonFocusDimming:
+            patch.lessonFocusDimming ?? currentPreferences.lessonFocusDimming,
+        }
+      : {}),
   };
   currentPreferences = next;
   applyUiPreferencesToDocument(next);

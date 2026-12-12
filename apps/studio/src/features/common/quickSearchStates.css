@@ -1,0 +1,23 @@
+/* 機能検索の「いまは使えない」項目。薄くしすぎず、理由は読める濃さにする。 */
+@layer components {
+  .quick-search__item.is-disabled {
+    border-style: dashed;
+    cursor: not-allowed;
+  }
+
+  .quick-search__item.is-disabled strong {
+    color: var(--text-dim);
+  }
+
+  .quick-search__disabled-reason {
+    font-size: 12px;
+    line-height: 1.6;
+    color: var(--text);
+  }
+
+  @media (pointer: coarse) {
+    .quick-search__item {
+      min-height: 44px;
+    }
+  }
+}

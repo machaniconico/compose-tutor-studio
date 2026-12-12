@@ -851,7 +851,11 @@ export function HummingMelodyAssistant() {
   };
 
   return (
-    <section className="panel-section assistant__humming" aria-labelledby="humming-title">
+    <section
+      className="panel-section assistant__humming"
+      aria-labelledby="humming-title"
+      data-quick-target="hum-to-melody"
+    >
       <p className="panel-section__title" id="humming-title">鼻歌からメロディ</p>
       <p className="assistant__hint">
         伴奏のない単音の鼻歌を端末内で解析し、MIDI音符にします。録音データや解析結果を外部へ送信しません。

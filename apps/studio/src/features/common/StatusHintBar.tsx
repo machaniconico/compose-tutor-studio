@@ -1,7 +1,7 @@
 import { useStore, type EditorView } from '../../state/store';
 import { setUiPreferences, useUiPreferences } from '../../state/uiPreferences';
 
-const SCALE_LABELS: Record<string, string> = {
+export const SCALE_LABELS: Record<string, string> = {
   major: 'メジャー',
   minor: 'マイナー',
   naturalMinor: 'マイナー',

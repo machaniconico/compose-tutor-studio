@@ -557,6 +557,7 @@ export function DrumGrid() {
 
       <div
         className="drum-grid"
+        data-lesson-target="drum-grid"
         role="grid"
         aria-label={`ドラムステップ、小節 ${activeBar + 1} / ${totalBars}`}
         aria-describedby="drum-grid-keyboard-help"

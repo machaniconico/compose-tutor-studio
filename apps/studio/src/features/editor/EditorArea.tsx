@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { Fragment, useCallback, useEffect, useRef, useState } from 'react';
 import { useStore } from '../../state/store';
 import type { EditorView } from '../../state/store';
 import { PianoRoll } from '../pianoRoll/PianoRoll';
@@ -7,6 +7,10 @@ import { DeferredFeature, type DeferredFeatureLoader } from '../common/DeferredF
 import { handleTabKeyDown } from '../common/tabs';
 import { isPcKeyboardPlaying } from '../input/pcKeyboardMode';
 import { useUiPreferences } from '../../state/uiPreferences';
+import { requiredEditorTabTarget } from '../tutorial/lessonFocusTarget';
+import { useTutorialBridge } from '../tutorial/useTutorialBridge';
+import { ScorePane } from './ScorePane';
+import './editorTabGroups.css';
 
 type EmptyProps = Record<string, never>;
 
@@ -56,13 +60,19 @@ function isUnmodifiedCharacterKey(event: React.KeyboardEvent, key: string): bool
   );
 }
 
-const TABS: { view: EditorView; label: string }[] = [
-  { view: 'pianoRoll', label: 'ピアノロール' },
-  { view: 'drums', label: 'ドラム' },
-  { view: 'arranger', label: 'アレンジ' },
-  { view: 'automation', label: 'オートメーション' },
-  { view: 'tempoMap', label: 'テンポ / 拍子' },
-  { view: 'comping', label: 'テイク編集' },
+type TabGroup = 'create' | 'arrange';
+const GROUP_LABEL: Readonly<Record<TabGroup, string>> = {
+  create: '音を作る',
+  arrange: '曲を整える',
+};
+
+const TABS: { view: EditorView; label: string; group: TabGroup }[] = [
+  { view: 'pianoRoll', label: 'ピアノロール', group: 'create' },
+  { view: 'drums', label: 'ドラム', group: 'create' },
+  { view: 'comping', label: 'テイク編集', group: 'create' },
+  { view: 'arranger', label: 'アレンジ', group: 'arrange' },
+  { view: 'automation', label: 'オートメーション', group: 'arrange' },
+  { view: 'tempoMap', label: 'テンポ / 拍子', group: 'arrange' },
 ];
 
 // かんたん表示で見せるタブ(densityMode.css の非表示と一致させる)。
@@ -79,10 +89,19 @@ export function EditorArea() {
   const chordToneHighlight = useStore((s) => s.editor.chordToneHighlight);
   const toggleScaleSnap = useStore((s) => s.toggleScaleSnap);
   const toggleChordToneHighlight = useStore((s) => s.toggleChordToneHighlight);
+  const pianoRollMode = useStore((s) => s.editor.pianoRollMode);
+  const setPianoRollMode = useStore((s) => s.setPianoRollMode);
   const isSimple = useUiPreferences().densityMode === 'simple';
   // かんたん表示中も、ユーザーが明示的に開いた高度タブ自身は表示する(他の非表示タブへは行けない)。
+  // レッスン中は、今のステップが案内するタブも出す(出ないと目印も移動もできない)。
+  const { engineState } = useTutorialBridge();
+  const lessonStep = engineState?.status === 'inProgress' ? engineState.currentStep : null;
+  const lessonTab = lessonStep ? requiredEditorTabTarget(lessonStep) : null;
   const visibleTabs = isSimple
-    ? TABS.filter(({ view }) => SIMPLE_VIEWS.includes(view) || view === activeView)
+    ? TABS.filter(
+        ({ view }) =>
+          SIMPLE_VIEWS.includes(view) || view === activeView || editorTabId(view) === lessonTab,
+      )
     : TABS;
   const tabOrder = visibleTabs.map(({ view }) => view);
   const activeTabRef = useRef<HTMLButtonElement>(null);
@@ -151,85 +170,121 @@ export function EditorArea() {
           aria-label="エディタ切替"
           onScroll={updateTabOverflow}
         >
-          {visibleTabs.map(({ view, label }) => (
-            <button
-              type="button"
-              key={view}
-              role="tab"
-              id={editorTabId(view)}
-              ref={activeView === view ? activeTabRef : undefined}
-              aria-controls={editorTabPanelId(view)}
-              aria-selected={activeView === view}
-              tabIndex={activeView === view ? 0 : -1}
-              className={activeView === view ? 'is-active' : ''}
-              onClick={() => setActiveView(view)}
-              onKeyDown={(event) =>
-                handleTabKeyDown(
-                  event,
-                  tabOrder,
-                  view,
-                  setActiveView,
-                  editorTabId,
-                )
-              }
-            >
-              {label}
-            </button>
+          {visibleTabs.map(({ view, label, group }, index) => (
+            <Fragment key={view}>
+              {visibleTabs[index - 1]?.group !== group ? (
+                // 見た目だけの区切り。タブ名と矢印キー巡回には影響させない。
+                <>
+                  {index > 0 ? (
+                    <span className="editor-tabs__divider" aria-hidden="true" />
+                  ) : null}
+                  <span className="editor-tabs__group-label" aria-hidden="true">
+                    {GROUP_LABEL[group]}
+                  </span>
+                </>
+              ) : null}
+              <button
+                type="button"
+                role="tab"
+                id={editorTabId(view)}
+                data-lesson-target={`editor-tab-${view}`}
+                ref={activeView === view ? activeTabRef : undefined}
+                aria-controls={editorTabPanelId(view)}
+                aria-selected={activeView === view}
+                tabIndex={activeView === view ? 0 : -1}
+                className={activeView === view ? 'is-active' : ''}
+                onClick={() => setActiveView(view)}
+                onKeyDown={(event) =>
+                  handleTabKeyDown(
+                    event,
+                    tabOrder,
+                    view,
+                    setActiveView,
+                    editorTabId,
+                  )
+                }
+              >
+                {label}
+              </button>
+            </Fragment>
           ))}
         </div>
 
         {activeView === 'pianoRoll' ? (
           <div className="editor-options" role="group" aria-label="ピアノロール表示設定">
-            <button
-              type="button"
-              className={scaleSnap ? 'is-active' : ''}
-              aria-label="スケールスナップ"
-              aria-pressed={scaleSnap}
-              aria-keyshortcuts="S"
-              aria-describedby="scale-snap-status"
-              onClick={() => toggleScaleSnap()}
-              onKeyDown={(event) => {
-                if (isUnmodifiedCharacterKey(event, 's')) {
-                  event.preventDefault();
-                  toggleScaleSnap();
-                }
-              }}
-            >
-              スケールスナップ{' '}
-              <span className="badge" aria-hidden="true">
-                {scaleSnap ? 'オン' : 'オフ'}
+            <div className="segmented-control" role="group" aria-label="ピアノロール表示モード">
+              {(
+                [
+                  { mode: 'roll', label: 'ロール' },
+                  { mode: 'score', label: '楽譜' },
+                ] as const
+              ).map(({ mode, label }) => (
+                <button
+                  key={mode}
+                  type="button"
+                  data-lesson-target={mode === 'roll' ? 'piano-roll-mode-roll' : undefined}
+                  className={pianoRollMode === mode ? 'is-active' : ''}
+                  aria-pressed={pianoRollMode === mode}
+                  onClick={() => setPianoRollMode(mode)}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+            {pianoRollMode === 'roll' ? (
+              <>
+              <button
+                type="button"
+                className={scaleSnap ? 'is-active' : ''}
+                aria-label="スケールスナップ"
+                aria-pressed={scaleSnap}
+                aria-keyshortcuts="S"
+                aria-describedby="scale-snap-status"
+                onClick={() => toggleScaleSnap()}
+                onKeyDown={(event) => {
+                  if (isUnmodifiedCharacterKey(event, 's')) {
+                    event.preventDefault();
+                    toggleScaleSnap();
+                  }
+                }}
+              >
+                スケールスナップ{' '}
+                <span className="badge" aria-hidden="true">
+                  {scaleSnap ? 'オン' : 'オフ'}
+                </span>
+              </button>
+              <span
+                id="scale-snap-status"
+                className="visually-hidden"
+                role="status"
+                aria-live="polite"
+                aria-atomic="true"
+              >
+                {scaleSnap
+                  ? 'スケールスナップはオンです。追加（複製を含む）または移動した音を現在のスケール内へ補正します。'
+                  : 'スケールスナップはオフです。音の高さを補正せずに入力します。'}
               </span>
-            </button>
-            <span
-              id="scale-snap-status"
-              className="visually-hidden"
-              role="status"
-              aria-live="polite"
-              aria-atomic="true"
-            >
-              {scaleSnap
-                ? 'スケールスナップはオンです。追加（複製を含む）または移動した音を現在のスケール内へ補正します。'
-                : 'スケールスナップはオフです。音の高さを補正せずに入力します。'}
-            </span>
-            <button
-              type="button"
-              className={chordToneHighlight ? 'is-active' : ''}
-              aria-label="コードトーン"
-              aria-pressed={chordToneHighlight}
-              aria-keyshortcuts="C"
-              onClick={() => toggleChordToneHighlight()}
-              onKeyDown={(event) => {
-                if (isUnmodifiedCharacterKey(event, 'c')) {
-                  event.preventDefault();
-                  toggleChordToneHighlight();
-                }
-              }}
-            >
-              コードトーン{' '}
-              <span className="badge" aria-hidden="true">
-                {chordToneHighlight ? 'オン' : 'オフ'}
-              </span>
-            </button>
+              <button
+                type="button"
+                className={chordToneHighlight ? 'is-active' : ''}
+                aria-label="コードトーン"
+                aria-pressed={chordToneHighlight}
+                aria-keyshortcuts="C"
+                onClick={() => toggleChordToneHighlight()}
+                onKeyDown={(event) => {
+                  if (isUnmodifiedCharacterKey(event, 'c')) {
+                    event.preventDefault();
+                    toggleChordToneHighlight();
+                  }
+                }}
+              >
+                コードトーン{' '}
+                <span className="badge" aria-hidden="true">
+                  {chordToneHighlight ? 'オン' : 'オフ'}
+                </span>
+              </button>
+              </>
+            ) : null}
           </div>
         ) : null}
       </div>
@@ -248,7 +303,9 @@ export function EditorArea() {
             hidden={!active}
             tabIndex={active ? 0 : -1}
           >
-            {active && view === 'pianoRoll' ? <PianoRoll /> : null}
+            {active && view === 'pianoRoll' ? (
+              pianoRollMode === 'score' ? <ScorePane /> : <PianoRoll />
+            ) : null}
             {active && view === 'drums' ? deferredEditor(loadDrumGrid, 'ドラム') : null}
             {active && view === 'arranger' ? deferredEditor(loadArranger, 'アレンジ') : null}
             {active && view === 'automation'

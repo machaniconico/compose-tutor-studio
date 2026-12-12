@@ -67,6 +67,7 @@ export function ExportMenu() {
     <>
       <button
         type="button"
+        data-lesson-target="export-menu"
         onClick={() => setOpen(true)}
         onFocus={preload}
         onPointerEnter={preload}

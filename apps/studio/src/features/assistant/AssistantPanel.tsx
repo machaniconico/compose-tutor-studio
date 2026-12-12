@@ -1,4 +1,4 @@
-import { useMemo, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { findLearningTrack } from '@cts/project-model';
 import type { BassMode, GeneratedNote, MelodyAnalysis, MelodyFinding } from '@cts/theory-engine';
 import { analyzeMelody } from '@cts/theory-engine';
@@ -24,6 +24,8 @@ import { CompingAssistant } from './CompingAssistant';
 import { HummingMelodyAssistant } from '../hummingToMelody/HummingMelodyAssistant';
 import { LlmCoachPanel } from './LlmCoachPanel';
 import { IconTip, IconWarn } from '../common/Icons';
+import { revealQuickTarget } from '../common/quickTarget';
+import { consumeAssistantHandoff, useAssistantHandoff } from '../../state/assistantHandoff';
 
 const BASS_MODES: { value: BassMode; label: string; hint: string }[] = [
   { value: 'rootOnly', label: 'ルートのみ', hint: '各コードのルート音を拍頭に置きます。最もシンプルです。' },
@@ -31,6 +33,9 @@ const BASS_MODES: { value: BassMode; label: string; hint: string }[] = [
   { value: 'walkingSimple', label: 'シンプルウォーキング', hint: '次のコードへ滑らかにつなぐ経過音を加えます。' },
   { value: 'octavePulse', label: 'オクターブ', hint: 'ルートとオクターブ上を交互に刻み、躍動感を出します。' },
 ];
+
+const REJECTED_MESSAGE =
+  'いまは曲を変更できませんでした。録音や書き出しが終わってから、もう一度お試しください。';
 
 export type AssistantPanelProps = Readonly<{
   onOpenLesson?: (lessonId: string) => void;
@@ -43,10 +48,28 @@ export function AssistantPanel({ onOpenLesson }: AssistantPanelProps = {}) {
       <HummingMelodyAssistant />
       <LlmCoachPanel />
       <CoachPanel onOpenLesson={onOpenLesson} />
-      <AutoAccompanimentAssistant />
+      <AccompanimentHandoffTarget />
       <BassAssistant />
       <CompingAssistant />
       <MelodyAssistant />
+    </div>
+  );
+}
+
+/** インスペクターの「おまかせ伴奏を作る」から来たら、ここを強調する。生成は実行しない。 */
+function AccompanimentHandoffTarget() {
+  const targetRef = useRef<HTMLDivElement | null>(null);
+  const handoff = useAssistantHandoff('auto-accompaniment');
+
+  useEffect(() => {
+    const target = targetRef.current;
+    if (!handoff || !target || !consumeAssistantHandoff('auto-accompaniment')) return;
+    revealQuickTarget(target, { block: 'start' });
+  }, [handoff]);
+
+  return (
+    <div ref={targetRef} data-quick-target="auto-accompaniment">
+      <AutoAccompanimentAssistant />
     </div>
   );
 }
@@ -83,13 +106,16 @@ function CoachPanel({ onOpenLesson }: AssistantPanelProps) {
       return;
     }
     if (action.kind === 'apply-progression') {
-      applyProgressionTemplate(action.templateId);
+      if (!applyProgressionTemplate(action.templateId)) {
+        pushToast(REJECTED_MESSAGE, 'error');
+        return;
+      }
       pushToast('定番のコード進行を置きました（元に戻すで取り消せます）。', 'success');
       return;
     }
     if (action.kind === 'generate-bass') {
       const bassTrack = findLearningTrack(project, 'Bass');
-      const bassClip = bassTrack ? firstMidiClipOfTrack(project, bassTrack.id) : null;
+      const bassClip = firstMidiClipOfTrack(project, 'Bass');
       if (!bassTrack || !bassClip) {
         pushToast('ベース用のクリップが見つかりませんでした。', 'error');
         return;
@@ -98,7 +124,10 @@ function CoachPanel({ onOpenLesson }: AssistantPanelProps) {
         pushToast('先にコードトラックへコードを置いてください。', 'error');
         return;
       }
-      generateBassIntoClip(bassClip.id, 'rootOnly');
+      if (generateBassIntoClip(bassClip.id, 'rootOnly') === null) {
+        pushToast(REJECTED_MESSAGE, 'error');
+        return;
+      }
       selectTrack(bassTrack.id);
       selectClip(bassClip.id);
       pushToast('コードに合わせたベースを自動生成しました（元に戻すで取り消せます）。', 'success');

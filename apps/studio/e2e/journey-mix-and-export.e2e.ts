@@ -98,6 +98,7 @@ test('journey: groove, preset and macro, then loop WAV and stem ZIP downloads', 
   await expect(brightness).toHaveAttribute('aria-valuetext', after!);
 
   // Loop range in beats: [4, 12) = 8 beats = 4 s at 120 BPM.
+  await page.getByRole('button', { name: /ループとパンチの設定を開く/ }).click();
   await page.getByRole('button', { name: /^ループ範囲を編集/ }).click();
   const loopDialog = page.getByRole('dialog', { name: 'ループ範囲' });
   await loopDialog.getByLabel('開始拍').fill(String(LOOP_START_BEAT));

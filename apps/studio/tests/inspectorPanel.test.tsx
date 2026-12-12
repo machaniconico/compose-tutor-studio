@@ -184,11 +184,11 @@ describe('InspectorPanel next chord candidates', () => {
     fireEvent.focus(screen.getByRole('button', { name: `${second.symbol} を試聴` }));
     expect(reason()).toBe(second.reason);
 
-    fireEvent.focus(screen.getByRole('button', { name: `${first.symbol} を曲の最後に追加` }));
+    fireEvent.focus(screen.getByRole('button', { name: `${first.symbol} を第2小節に追加` }));
     expect(reason()).toBe(first.reason);
 
     fireEvent.mouseEnter(
-      screen.getByRole('button', { name: `${second.symbol} を曲の最後に追加` }),
+      screen.getByRole('button', { name: `${second.symbol} を第2小節に追加` }),
     );
     expect(reason()).toBe(second.reason);
   });
@@ -207,10 +207,10 @@ describe('InspectorPanel next chord candidates', () => {
     expect(useStore.getState().project).toBe(before);
   });
 
-  it('still appends the candidate from the chord button', () => {
+  it('adds the candidate to the next empty bar from the chord button', () => {
     renderInspector();
 
-    fireEvent.click(screen.getByRole('button', { name: `${second.symbol} を曲の最後に追加` }));
+    fireEvent.click(screen.getByRole('button', { name: `${second.symbol} を第2小節に追加` }));
 
     expect(useStore.getState().project.chordTrack.map((c) => c.symbol)).toEqual(['C', second.symbol]);
     expect(previewMock.previewChord).not.toHaveBeenCalled();

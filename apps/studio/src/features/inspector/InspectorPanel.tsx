@@ -1,4 +1,12 @@
-import { useId, useMemo, useState, type Ref } from 'react';
+import {
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  type MutableRefObject,
+  type Ref,
+} from 'react';
 import { resolveClipContent, type NoteEvent } from '@cts/project-model';
 import {
   analyzeChord,
@@ -8,7 +16,18 @@ import {
   type HarmonicFunction,
 } from '@cts/theory-engine';
 import { useStore } from '../../state/store';
-import { appendChordAfterLast, buildChordEvent } from '../../state/editorActions';
+import {
+  buildChordEvent,
+  findNextEmptyChordBar,
+  insertSuggestedNextChord,
+} from '../../state/editorActions';
+import {
+  clearAssistantHandoff,
+  dispatchAssistantHandoff,
+} from '../../state/assistantHandoff';
+import { pushToast } from '../../state/tutorialBridge';
+import { buildCoachQuestion } from './coachQuestion';
+import './contextHandoff.css';
 import { previewChord } from '../../audio/livePreview';
 import { useScaleInfo } from '../pianoRoll/useScaleInfo';
 import {
@@ -73,7 +92,7 @@ export function InspectorPanel({
   tutorialTabRef,
 }: InspectorPanelProps) {
   return (
-    <aside className="inspector-panel" aria-label="インスペクタ">
+    <aside className="inspector-panel" aria-label="インスペクタ" data-lesson-target="inspector-panel">
       <div
         className="right-tabs"
         role="tablist"
@@ -89,6 +108,7 @@ export function InspectorPanel({
             type="button"
             role="tab"
             id={rightTabId(t.id)}
+            data-lesson-target={`right-tab-${t.id}`}
             aria-controls={rightTabPanelId(t.id)}
             aria-selected={activeTab === t.id}
             tabIndex={activeTab === t.id ? 0 : -1}
@@ -112,6 +132,8 @@ export function InspectorPanel({
         ))}
       </div>
 
+      <HandoffExpiry activeTab={activeTab} />
+
       {TABS.map(({ id }) => {
         const active = activeTab === id;
         return (
@@ -124,7 +146,9 @@ export function InspectorPanel({
             hidden={!active}
             tabIndex={active ? 0 : -1}
           >
-            {active && id === 'inspector' ? <InspectorContent /> : null}
+            {active && id === 'inspector' ? (
+              <InspectorContent onSwitchTab={onTabChange} />
+            ) : null}
             {active && id === 'assistant' ? (
               <DeferredFeature
                 load={loadAssistantPanel}
@@ -148,8 +172,18 @@ export function InspectorPanel({
   );
 }
 
+/** アシスタント以外へ移ったら、受け取られなかった依頼は捨てる。 */
+function HandoffExpiry({ activeTab }: { activeTab: RightTab }) {
+  useEffect(() => {
+    if (activeTab !== 'assistant') clearAssistantHandoff();
+  }, [activeTab]);
+  return null;
+}
+
 /** The inspector content itself: selected chord, selected note(s), or a hint. */
-function InspectorContent() {
+function InspectorContent({ onSwitchTab }: { onSwitchTab: (tab: RightTab) => void }) {
+  // コードを追加すると解析欄が作り直されるので、押した候補の位置を覚えてフォーカスを戻す。
+  const focusNextRef = useRef<number | null>(null);
   const project = useStore((s) => s.project);
   const selectedChordId = useStore((s) => s.editor.selectedChordId);
   const selectedNoteIds = useStore((s) => s.editor.selectedNoteIds);
@@ -162,7 +196,14 @@ function InspectorContent() {
     <>
       <TrackInspector />
       <GroovePanel />
-      {chord ? <ChordInspector key={chord.id} /> : null}
+      {chord ? (
+        <ChordInspector
+          key={chord.id}
+          selectedNotes={notes}
+          focusNextRef={focusNextRef}
+          onSwitchTab={onSwitchTab}
+        />
+      ) : null}
       {!chord && firstNote && notes.length === 1 ? (
         <NoteInspector note={firstNote} startBeat={firstNote.startBeat} />
       ) : null}
@@ -200,7 +241,15 @@ function useSelectedNotes(selectedNoteIds: readonly string[]): NoteEvent[] {
 }
 
 /** Full chord analysis display with "next chord" buttons. */
-function ChordInspector() {
+function ChordInspector({
+  selectedNotes,
+  focusNextRef,
+  onSwitchTab,
+}: {
+  selectedNotes: readonly NoteEvent[];
+  focusNextRef: MutableRefObject<number | null>;
+  onSwitchTab: (tab: RightTab) => void;
+}) {
   const project = useStore((s) => s.project);
   const selectedChordId = useStore((s) => s.editor.selectedChordId);
   const chord = project.chordTrack.find((c) => c.id === selectedChordId);
@@ -231,13 +280,59 @@ function ChordInspector() {
   const [activeNext, setActiveNext] = useState(0);
   const reasonId = useId();
 
+  const slot = useMemo(
+    () => (chord ? findNextEmptyChordBar(project, chord.id) : null),
+    [project, chord],
+  );
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    const index = focusNextRef.current;
+    if (index === null) return;
+    focusNextRef.current = null;
+    const buttons = rootRef.current?.querySelectorAll<HTMLButtonElement>('.inspector-next__btn');
+    (buttons?.[index] ?? buttons?.[0])?.focus();
+  }, [focusNextRef]);
+
   if (!chord) return null;
+
+  const addNextChord = (symbol: string, index: number) => {
+    focusNextRef.current = index;
+    const id = insertSuggestedNextChord(symbol, chord.id);
+    if (id === null) {
+      focusNextRef.current = null;
+      pushToast('コードを追加できませんでした。録音中か、曲の長さが上限です。', 'error');
+      return;
+    }
+    const state = useStore.getState();
+    state.selectChord(id);
+    state.setInspectorContent(`chord:${id}`);
+  };
+
+  const askAssistant = (kind: 'auto-accompaniment' | 'llm-coach') => {
+    const timestamp = Date.now();
+    dispatchAssistantHandoff(
+      kind === 'llm-coach'
+        ? {
+            kind,
+            timestamp,
+            question: buildCoachQuestion(
+              project,
+              chord,
+              analysis?.degree ?? chord.degree,
+              selectedNotes.map((note) => note.pitch),
+            ),
+          }
+        : { kind, timestamp },
+    );
+    onSwitchTab('assistant');
+  };
+
   const fnLabel = analysis?.function ? FUNCTION_LABEL[analysis.function] : 'なし';
   const notes = analysis?.notes?.length ? analysis.notes.join(' ') : 'なし';
   const activeReason = (nextChords[activeNext] ?? nextChords[0])?.reason;
 
   return (
-    <div className="panel-section">
+    <div className="panel-section" ref={rootRef}>
       <p className="panel-section__title">コード解析</p>
       <div className="chord-headline">{chord.symbol}</div>
       <div className="kv">
@@ -259,6 +354,11 @@ function ChordInspector() {
       {nextChords.length > 0 ? (
         <div className="inspector-next">
           <p className="panel-section__title">次に進みやすいコード</p>
+          {slot ? (
+            <p className="inspector-next__target">
+              追加先: 第{slot.bar + 1}小節{slot.needsExtendProject ? '（曲がのびます）' : ''}
+            </p>
+          ) : null}
           <div className="inspector-next__buttons">
             {nextChords.map((n, i) => (
               <div
@@ -270,10 +370,14 @@ function ChordInspector() {
                 <button
                   type="button"
                   className="inspector-next__btn"
-                  aria-label={`${n.symbol} を曲の最後に追加`}
+                  aria-label={
+                    slot
+                      ? `${n.symbol} を第${slot.bar + 1}小節に追加`
+                      : `${n.symbol} を追加（曲の長さが上限です）`
+                  }
                   aria-describedby={reasonId}
                   title={n.reason}
-                  onClick={() => appendChordAfterLast(n.symbol)}
+                  onClick={() => addNextChord(n.symbol, i)}
                 >
                   {n.symbol}
                 </button>
@@ -298,6 +402,27 @@ function ChordInspector() {
           </p>
         </div>
       ) : null}
+
+      <div className="context-cta" onPointerEnter={() => preloadRightTab('assistant')}>
+        <button
+          type="button"
+          className="context-cta__btn"
+          disabled={project.chordTrack.length === 0}
+          onClick={() => askAssistant('auto-accompaniment')}
+        >
+          この進行でおまかせ伴奏を作る →
+        </button>
+        <button
+          type="button"
+          className="context-cta__btn"
+          onClick={() => askAssistant('llm-coach')}
+        >
+          なぜこの響きになるかコーチに聞く →
+        </button>
+        <p className="context-cta__note">
+          アシスタントへ移ります。伴奏の生成や質問の送信は、移った先のボタンを押すまで始まりません。
+        </p>
+      </div>
     </div>
   );
 }

@@ -1,3 +1,5 @@
+// レイヤー順の宣言は、ほかのどの CSS よりも先に読み込む。
+import './cascadeLayers.css';
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { App } from './App';

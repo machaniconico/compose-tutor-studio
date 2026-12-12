@@ -284,6 +284,7 @@ describe('TransportBar Auto Punch range', () => {
     expect(isPunchEditingLocked('playing', false, null)).toBe(true);
     expect(isPunchEditingLocked('stopped', true, null)).toBe(true);
     expect(isPunchEditingLocked('stopped', false, 8)).toBe(true);
+    expect(isPunchEditingLocked('stopped', false, null, true)).toBe(true);
 
     const html = renderToStaticMarkup(
       <PunchRangeControl

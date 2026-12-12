@@ -497,7 +497,7 @@ export function Arranger() {
   };
 
   return (
-    <div className="arranger">
+    <div className="arranger" data-lesson-target="arranger">
       <div className="arranger__toolbar">
         <strong>セクション（曲の構成）</strong>
         <button ref={addSectionButtonRef} type="button" onClick={onAdd}>

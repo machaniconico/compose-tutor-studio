@@ -1,3 +1,5 @@
+/* styles.css と同じ legacy レイヤー: 従来の「詳細度→読み込み順」の関係を保つ。 */
+@layer legacy {
 /* DrumGrid live playback step highlight & copy-bar button (PR-2) */
 .drum-cell.is-playing-step {
   box-shadow: inset 0 0 0 2px var(--accent);
@@ -14,4 +16,5 @@
 .drums__copy-bar {
   margin-left: var(--sp-2);
   font-size: 12px;
+}
 }

@@ -8,13 +8,18 @@
       content="default-src 'self'; base-uri 'self'; object-src 'none'; form-action 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' data: blob:; font-src 'self' data:; worker-src 'self' blob:; connect-src 'self'"
     />
     <title>Compose Tutor Studio</title>
-    <!-- Dark background inline to avoid a white flash before CSS loads. -->
+    <!-- Dark background inline to avoid a white flash before CSS loads.
+         レイヤー外の CSS は全レイヤーに勝ち、テーマの色を上書きするので、必ず reset に入れる。 -->
     <style>
-      html,
-      body {
-        margin: 0;
-        background: #14161c;
-        color: #e7e9ef;
+      @layer reset, tokens, legacy, base, layout, components, utilities, overrides;
+
+      @layer reset {
+        html,
+        body {
+          margin: 0;
+          background: #14161c;
+          color: #e7e9ef;
+        }
       }
     </style>
   </head>

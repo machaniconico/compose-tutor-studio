@@ -70,3 +70,49 @@ export function IconWarn(): ReactElement {
     </Svg>
   );
 }
+
+/** メトロノーム。 */
+export function IconMetronome(): ReactElement {
+  return (
+    <Svg>
+      <path d="M5.5 2.5h5l2 11h-9l2-11ZM8 10.5 11.5 4M4.3 10.5h7.4" />
+    </Svg>
+  );
+}
+
+/** 左向きの戻る矢印(元に戻す)。 */
+export function IconUndo(): ReactElement {
+  return (
+    <Svg>
+      <path d="M6 3.5 3 6.5l3 3M3 6.5h6.5a3.5 3.5 0 0 1 0 7H7" />
+    </Svg>
+  );
+}
+
+/** 右向きの矢印(やり直す)。 */
+export function IconRedo(): ReactElement {
+  return (
+    <Svg>
+      <path d="m10 3.5 3 3-3 3M13 6.5H6.5a3.5 3.5 0 0 0 0 7H9" />
+    </Svg>
+  );
+}
+
+/** マイク(カラオケ作成)。 */
+export function IconMic(): ReactElement {
+  return (
+    <Svg>
+      <rect x="6" y="2" width="4" height="7.5" rx="2" />
+      <path d="M3.5 7.5a4.5 4.5 0 0 0 9 0M8 12v2.5M5.5 14.5h5" />
+    </Svg>
+  );
+}
+
+/** 先頭へ戻る。 */
+export function IconSkipBack(): ReactElement {
+  return (
+    <Svg>
+      <path d="M3.5 3v10M13 3.5 6 8l7 4.5v-9Z" />
+    </Svg>
+  );
+}

@@ -46,7 +46,11 @@ export function SongLengthPanel() {
   };
 
   return (
-    <section className="song-length-panel" aria-labelledby="song-length-title">
+    <section
+      className="song-length-panel"
+      aria-labelledby="song-length-title"
+      data-lesson-target="song-length"
+    >
       <h3 id="song-length-title">曲の長さ</h3>
       <p>
         いまの長さ: <strong>{lengthBars}小節</strong>（{lengthBeats}拍）。小節の数は、曲の最後に足したり減らしたりして変えられます。

@@ -32,8 +32,9 @@ export function ProjectMenu() {
         onFocus={preload}
         onPointerEnter={preload}
         title="プロジェクトメニュー"
+        className="transport-bar__menu"
       >
-        ☰ プロジェクト
+        ☰ <span className="transport-bar__compact-sr">プロジェクト</span>
       </button>
 
       {open ? (

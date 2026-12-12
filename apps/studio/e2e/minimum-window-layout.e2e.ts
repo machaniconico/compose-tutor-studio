@@ -63,12 +63,17 @@ test('keeps the primary editor usable at the Tauri minimum window size', async (
   await mixer.getByRole('slider', { name: 'Chords 音量', exact: true }).focus();
   await page.setViewportSize({ width: 1_024, height: 640 });
   await expect(page.getByRole('button', { name: 'カラオケ用音源を作る' })).toBeVisible();
-  const loopRangeEditor = page.getByRole('button', { name: /ループ範囲を編集/ });
-  await expect(loopRangeEditor).toBeVisible();
-  await expect(loopRangeEditor).toBeInViewport();
-  const punchRangeEditor = page.getByRole('button', { name: /パンチ範囲を編集/ });
-  await expect(punchRangeEditor).toBeVisible();
-  await expect(punchRangeEditor).toBeInViewport();
+  const loopSettings = page.getByRole('button', { name: /ループとパンチの設定を開く/ });
+  await expect(loopSettings).toBeInViewport();
+  await loopSettings.click();
+  await expect(page.getByRole('button', { name: /ループ範囲を編集/ })).toBeInViewport();
+  await expect(page.getByRole('button', { name: /パンチ範囲を編集/ })).toBeInViewport();
+  await page.keyboard.press('Escape');
+  await expect(loopSettings).toBeFocused();
+  // Put focus back where the resize left it before checking the mixer.
+  await mixer.getByRole('button', { name: 'ミキサーを開く', exact: true }).focus();
+  const transportRow = await page.locator('.transport-bar').boundingBox();
+  expect(transportRow?.height).toBeLessThanOrEqual(72);
   const expand = mixer.getByRole('button', { name: 'ミキサーを開く', exact: true });
   await expect(expand).toBeFocused();
   await expect(expand).toHaveAttribute('aria-expanded', 'false');

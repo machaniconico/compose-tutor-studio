@@ -1,13 +1,10 @@
+@layer components {
 /* Collapsible & resizable side panels for desktop shell (UI-2A) */
 .panel-edge-controls {
   display: none;
 }
 
 @media (min-width: 901px) {
-  .app-shell {
-    grid-template-columns: var(--left-panel-col, 236px) minmax(0, 1fr) var(--right-panel-col, 296px);
-  }
-
   .app-shell.is-left-collapsed .track-list,
   .app-shell.is-right-collapsed .inspector-panel {
     display: none;
@@ -140,4 +137,5 @@
   .panel-rail {
     display: none;
   }
+}
 }

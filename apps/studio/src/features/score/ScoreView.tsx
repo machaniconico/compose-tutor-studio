@@ -23,9 +23,10 @@ export type ScoreViewProps = Readonly<{
  * Visualizes a MIDI track on a 5-line musical staff with barlines and MusicXML export.
  */
 export function ScoreView({ project, trackId, onExportMusicXml }: ScoreViewProps) {
-  const track = trackId
-    ? project.tracks.find((t) => t.id === trackId && t.type === 'instrument')
-    : project.tracks.find((t) => t.type === 'instrument');
+  // ドラムやマスターを指定された場合も、最初の楽器トラックを表示する。
+  const track =
+    project.tracks.find((t) => t.id === trackId && t.type === 'instrument') ??
+    project.tracks.find((t) => t.type === 'instrument');
 
   const notes = useMemo(() => {
     if (!track) return [];
@@ -60,12 +61,15 @@ export function ScoreView({ project, trackId, onExportMusicXml }: ScoreViewProps
     <section className="score-view" aria-label="五線譜ビュー">
       <div className="score-view__header">
         <span>{track ? `${track.name} の五線譜` : '五線譜'}</span>
-        {onExportMusicXml ? (
+        {track && onExportMusicXml ? (
           <button type="button" onClick={onExportMusicXml}>
             MusicXML 書き出し
           </button>
         ) : null}
       </div>
+      {track ? null : (
+        <p className="empty-hint">楽器トラックを追加すると、ここに五線譜が表示されます。</p>
+      )}
       <div className="score-view__scroll">
         <svg width={width} height={height} role="img" aria-label="五線譜ノート表示">
           {[0, 2, 4, 6, 8].map((offset) => {

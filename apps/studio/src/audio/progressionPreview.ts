@@ -5,6 +5,8 @@ import * as livePreview from './livePreview';
 export const MIN_STEP_MS = 450;
 export const MAX_STEP_MS = 1200;
 export const MAX_AUDITION_CHORDS = 8;
+/** 発音は AudioContext の起動を待ってから始まるので、その分の余裕。 */
+const PREVIEW_START_MARGIN_MS = 100;
 
 export function progressionStepMs(bpm: number): number {
   const safeBpm = Number.isFinite(bpm) && bpm > 0 ? bpm : 120;
@@ -68,6 +70,8 @@ export type ProgressionPreviewListener = (activeId: string | null) => void;
 export class ProgressionPreviewController {
   private activeId: string | null = null;
   private timer: ReturnType<typeof setTimeout> | null = null;
+  /** 発音を要求したあと、まだ stopAudio() を呼んでいない(初期化待ちの発音が残りうる)。 */
+  private audioPending = false;
   private readonly listeners = new Set<ProgressionPreviewListener>();
 
   constructor(private readonly deps: ProgressionPreviewDeps = defaultDeps) {}
@@ -101,6 +105,11 @@ export class ProgressionPreviewController {
     }
   }
 
+  private cancelAudio(): void {
+    this.audioPending = false;
+    this.deps.stopAudio();
+  }
+
   start(id: string, project: Project, symbols: readonly string[]): boolean {
     this.stop();
     const chords = buildPreviewChords(symbols, project.key);
@@ -110,28 +119,35 @@ export class ProgressionPreviewController {
     const played = this.deps.playChord(project, first);
     if (!played) return false;
 
+    this.audioPending = true;
     this.activeId = id;
     this.emit();
 
     const stepMs = progressionStepMs(project.bpm);
     const scheduleNext = (nextIndex: number) => {
+      const chord = chords[nextIndex];
+      // 最後のコードは残響が消えるまで待つ。それまでは stop() で止められる状態を保つ。
+      const delayMs = chord
+        ? stepMs
+        : livePreview.MAX_PREVIEW_SECONDS * 1000 + PREVIEW_START_MARGIN_MS;
       this.timer = this.deps.setTimer(() => {
         this.timer = null;
         if (this.activeId !== id) return;
-        const chord = chords[nextIndex];
         if (!chord) {
+          // 音声初期化が未解決のまま満了しても、resolve 後に鳴らないようにする。
           this.activeId = null;
+          this.cancelAudio();
           this.emit();
           return;
         }
         const ok = this.deps.playChord(project, chord);
         if (!ok) {
-          this.activeId = null;
-          this.emit();
+          // 直前のコードがまだ鳴っているので、音も止める。
+          this.stop();
           return;
         }
         scheduleNext(nextIndex + 1);
-      }, stepMs);
+      }, delayMs);
     };
 
     scheduleNext(1);
@@ -142,10 +158,10 @@ export class ProgressionPreviewController {
     const wasActive = this.activeId !== null || this.timer !== null;
     this.clearPendingTimer();
     this.activeId = null;
-    if (wasActive) {
-      this.deps.stopAudio();
-      this.emit();
+    if (wasActive || this.audioPending) {
+      this.cancelAudio();
     }
+    if (wasActive) this.emit();
   }
 }
 

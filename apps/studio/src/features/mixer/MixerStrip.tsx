@@ -44,7 +44,16 @@ import {
   normalizeEffectConfig,
   type InsertEffectType,
 } from '../../audio/effects';
-import { readMeterLevel, type MeterLevel } from '../../audio/graph';
+import {
+  readMasterSpectrumSnapshot,
+  readMeterLevel,
+  SILENT_SPECTRUM,
+  type MasterSpectrumSnapshot,
+  type MeterLevel,
+} from '../../audio/graph';
+import { DeferredFeature, type DeferredFeatureLoader } from '../common/DeferredFeature';
+import type { SpectrumMeterPanelProps } from './SpectrumMeterPanel';
+import './mixerSpectrum.css';
 import { accessibleTrackName } from '../tracklist/trackPresentation';
 import {
   trackSilenceLabel,
@@ -224,6 +233,48 @@ function useMeterLevel(trackId: string): MeterLevel {
   return level;
 }
 
+const loadSpectrumMeterPanel: DeferredFeatureLoader<SpectrumMeterPanelProps> = () =>
+  import('./SpectrumMeterPanel').then((module) => ({ default: module.SpectrumMeterPanel }));
+
+// 約16fps。60fpsで毎回 React を再描画しないための間引き。
+const SPECTRUM_FRAME_MS = 60;
+
+/** Poll the master analyser only while `active`; otherwise keep the last frame. */
+function useMasterSpectrum(active: boolean): MasterSpectrumSnapshot {
+  const [snapshot, setSnapshot] = useState(SILENT_SPECTRUM);
+
+  useEffect(() => {
+    if (!active || typeof window.requestAnimationFrame !== 'function') return;
+    let raf = 0;
+    let last = -Infinity;
+    const tick = (now: number) => {
+      if (now - last >= SPECTRUM_FRAME_MS) {
+        last = now;
+        setSnapshot(readMasterSpectrumSnapshot());
+      }
+      raf = window.requestAnimationFrame(tick);
+    };
+    raf = window.requestAnimationFrame(tick);
+    return () => window.cancelAnimationFrame(raf);
+  }, [active]);
+
+  return snapshot;
+}
+
+// 計測値の更新でミキサー全体が再描画されないように、フックはこの子に閉じ込める。
+function MasterSpectrum({ expanded }: { expanded: boolean }) {
+  const playing = useStore((s) => s.transport.phase !== 'stopped');
+  const snapshot = useMasterSpectrum(expanded && playing);
+  return (
+    <DeferredFeature
+      load={loadSpectrumMeterPanel}
+      componentProps={snapshot}
+      loadingLabel="周波数メーターを読み込み中…"
+      errorLabel="周波数メーターを読み込めませんでした。アプリを再読み込みしてください。"
+    />
+  );
+}
+
 export type MixerStripProps = Readonly<{
   mixerHeight?: number | null;
   onResizeMixerHeight?: (height: number) => void;
@@ -255,6 +306,10 @@ export function MixerStrip(props: MixerStripProps = {}) {
   const toggleRef = useRef<HTMLButtonElement | null>(null);
   const contentRef = useRef<HTMLDivElement | null>(null);
   const [expanded, setExpanded] = useState(shouldStartWithExpandedMixer);
+  const spectrumId = useId();
+  const spectrumOpen = useStore((s) => s.editor.spectrumOpen);
+  const setSpectrumOpen = useStore((s) => s.setSpectrumOpen);
+  const expandRequest = useStore((s) => s.editor.mixerExpandedRequest);
 
   const beginMixerResize = useCallback(
     (event: ReactPointerEvent<HTMLDivElement>) => {
@@ -324,6 +379,13 @@ export function MixerStrip(props: MixerStripProps = {}) {
     return () => media.removeEventListener('change', followViewportUntilManuallyToggled);
   }, []);
 
+  // 上の表示サイズ追従より後に置く(マウント直後の依頼が自動折りたたみに負けないように)。
+  useEffect(() => {
+    if (expandRequest === 0) return;
+    manuallyToggled.current = true;
+    setExpanded(true);
+  }, [expandRequest]);
+
   const hasCustomHeight = expanded && mixerHeight !== null;
   const mixerStyle = hasCustomHeight
     ? ({ '--mixer-panel-height': `${mixerHeight}px` } as CSSProperties)
@@ -335,6 +397,7 @@ export function MixerStrip(props: MixerStripProps = {}) {
       className={`mixer-strip${expanded ? ' is-expanded' : ' is-collapsed'}${hasCustomHeight ? ' has-custom-height' : ''}`}
       style={mixerStyle}
       aria-label="ミキサー"
+      data-lesson-target="mixer"
     >
       {expanded && onResizeMixerHeight ? (
         <div
@@ -367,6 +430,24 @@ export function MixerStrip(props: MixerStripProps = {}) {
         >
           <span aria-hidden="true">{expanded ? 'たたむ ▾' : 'ミキサーを開く ▴'}</span>
         </button>
+        <button
+          type="button"
+          className={`mini-btn mixer-strip__spectrum-toggle${spectrumOpen ? ' is-active' : ''}`}
+          aria-pressed={spectrumOpen}
+          aria-controls={spectrumId}
+          onClick={() => {
+            // 折りたたみ中に押した場合は、閉じずに「開いて見せる」。
+            if (!expanded) {
+              manuallyToggled.current = true;
+              setExpanded(true);
+              setSpectrumOpen(true);
+              return;
+            }
+            setSpectrumOpen(!spectrumOpen);
+          }}
+        >
+          周波数メーター
+        </button>
       </div>
 
       <div
@@ -397,6 +478,14 @@ export function MixerStrip(props: MixerStripProps = {}) {
             />
           </div>
         ) : null}
+        <div
+          id={spectrumId}
+          className="mixer-strip__spectrum"
+          data-quick-target="spectrum-meter"
+          hidden={!spectrumOpen}
+        >
+          {spectrumOpen ? <MasterSpectrum expanded={expanded} /> : null}
+        </div>
       </div>
     </section>
   );
@@ -843,7 +932,6 @@ function EffectRack({ track, accessibleName }: { track: Track; accessibleName: s
     <div
       className="mix-ch__effects"
       aria-label={`${accessibleName} エフェクト`}
-      style={{ display: 'grid', gap: 8, minWidth: 0 }}
     >
       <div style={{ display: 'grid', gap: 4, fontSize: 12 }}>
         <span>音づくり</span>

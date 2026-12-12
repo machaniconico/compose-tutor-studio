@@ -1,3 +1,5 @@
+/* styles.css と同じ legacy レイヤー: 従来の「詳細度→読み込み順」の関係を保つ。 */
+@layer legacy {
 /* Keyboard shortcut help dialog & unified modal spacing (UI-4B) */
 .dialog--shortcuts {
   width: min(620px, calc(100vw - 24px));
@@ -69,4 +71,5 @@
     grid-template-columns: 1fr;
     gap: 2px;
   }
+}
 }

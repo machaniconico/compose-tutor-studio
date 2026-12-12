@@ -23,6 +23,8 @@ import {
   subscribeProgressionPreview,
 } from '../../audio/progressionPreview';
 import { pxPerBeat, timelineWidth } from '../timeline';
+import { notifyTimelineScroll, registerTimelineScrollPeer } from '../timelineScrollSync';
+import { beatAtBarNumber, chordGridBarPlacement } from './chordGridPlacement';
 import {
   addChordWithAnalysis,
   applyProgressionTemplate,
@@ -32,8 +34,15 @@ import {
   ChordPopover,
   type ChordPopoverCloseReason,
 } from './ChordPopover';
+import {
+  AUDITION_BLOCKED_REASON,
+  isTemplateAuditionBlocked,
+} from '../common/templateAuditionGuard';
 import '../editor/editorPolish.css';
 import { FeatureHint } from '../common/FeatureHint';
+
+export { chordGridBarPlacement };
+export type { ChordBarPlacement } from './chordGridPlacement';
 
 const CHORD_POPOVER_WIDTH = 320;
 const CHORD_POPOVER_GUTTER = 8;
@@ -78,15 +87,6 @@ function beatAsBarNumber(musicalTime: MusicalTimeIndex, beat: number): number {
   return position.bar + (barLength > 0 ? position.beatInBar / barLength : 0);
 }
 
-function beatAtBarNumber(musicalTime: MusicalTimeIndex, barNumber: number): number {
-  const bar = Math.floor(barNumber);
-  const fraction = barNumber - bar;
-  const barStart = barToBeatAt(musicalTime, bar);
-  if (fraction === 0) return barStart;
-  const barEnd = barToBeatAt(musicalTime, bar + 1);
-  return barStart + (barEnd - barStart) * fraction;
-}
-
 function chordDurationBars(musicalTime: MusicalTimeIndex, chord: ChordEvent): number {
   const startBar = beatAsBarNumber(musicalTime, chord.startBeat);
   const endBar = beatAsBarNumber(
@@ -100,21 +100,6 @@ function displayBarCount(value: number): string {
   return Number.isInteger(value)
     ? String(value)
     : value.toFixed(3).replace(/0+$/, '').replace(/\.$/, '');
-}
-
-export type ChordBarPlacement = Readonly<{
-  startBeat: number;
-  durationBeats: number;
-}>;
-
-export function chordGridBarPlacement(
-  musicalTime: MusicalTimeIndex,
-  bar: number,
-  durationBars = 1,
-): ChordBarPlacement {
-  const startBeat = beatAtBarNumber(musicalTime, bar);
-  const endBeat = beatAtBarNumber(musicalTime, bar + durationBars);
-  return { startBeat, durationBeats: endBeat - startBeat };
 }
 
 export function chordGridBarAtBeat(
@@ -407,6 +392,34 @@ export function ChordLane() {
     }
   }, [keyboardBar, musicalTime, ppb]);
 
+  // ピアノロールと横スクロール位置(拍)をそろえる。ズーム変更時は登録し直して位置を合わせ直す。
+  useEffect(() => {
+    const scroll = scrollRef.current;
+    if (!scroll) return;
+    return registerTimelineScrollPeer('chord-lane', {
+      element: scroll,
+      pxPerBeat: ppb,
+    });
+  }, [ppb]);
+
+  // 選んだコードが表示の外にあるときだけ、見える位置まで最小限スライドする。
+  useEffect(() => {
+    const scroll = scrollRef.current;
+    if (!scroll || !selectedChordId || scroll.clientWidth <= 0) return;
+    const state = useStore.getState();
+    const chord = state.project.chordTrack.find((c) => c.id === selectedChordId);
+    if (!chord) return;
+    const scale = pxPerBeat(state.editor.zoomX);
+    const start = chord.startBeat * scale;
+    const end = (chord.startBeat + chord.durationBeats) * scale;
+    const left = scroll.scrollLeft;
+    const right = left + scroll.clientWidth;
+    // コードが画面より長く、画面全体を覆っているときは動かさない。
+    if ((start >= left && end <= right) || (start < left && end > right)) return;
+    scroll.scrollLeft = start < left ? start : Math.min(start, end - scroll.clientWidth);
+    notifyTimelineScroll('chord-lane');
+  }, [selectedChordId]);
+
   useEffect(() => {
     const trigger = popoverTriggerRef.current;
     if (!popoverChordId || !trigger) return;
@@ -612,6 +625,7 @@ export function ChordLane() {
     <section
       ref={laneRef}
       className="chord-lane"
+      data-lesson-target="chord-lane"
       aria-label="コードトラック"
       data-shortcuts-suspended="true"
     >
@@ -633,6 +647,7 @@ export function ChordLane() {
         ref={scrollRef}
         className="chord-lane__scroll"
         onScroll={() => {
+          notifyTimelineScroll('chord-lane');
           const trigger = popoverTriggerRef.current;
           if (popoverChordId && trigger) positionPopover(trigger);
         }}
@@ -646,6 +661,7 @@ export function ChordLane() {
           aria-keyshortcuts="ArrowLeft ArrowRight Home End Enter Space"
           className="chord-lane__grid"
           style={{ width }}
+          data-lesson-focus
           onClick={onGridClick}
           onKeyDown={onGridKeyDown}
           onFocus={(event) => {
@@ -761,9 +777,16 @@ function TemplatePicker() {
     getActiveProgressionPreviewId(),
   );
 
+  const auditionBlocked = useStore(isTemplateAuditionBlocked);
+
   useEffect(() => {
     return subscribeProgressionPreview(setPreviewingId);
   }, []);
+
+  // 試聴中に録音が始まると停止ボタンも押せなくなるので、ここで止める。
+  useEffect(() => {
+    if (auditionBlocked) stopProgressionPreview();
+  }, [auditionBlocked]);
 
   useEffect(() => {
     if (!open || transportPhase === 'playing') {
@@ -795,7 +818,7 @@ function TemplatePicker() {
   );
 
   return (
-    <div className="chord-lane__templates">
+    <div className="chord-lane__templates" data-lesson-target="chord-templates">
       <button type="button" onClick={() => setOpen((v) => !v)} aria-expanded={open}>
         進行テンプレート
       </button>
@@ -834,10 +857,18 @@ function TemplatePicker() {
                   type="button"
                   className={`template-menu__preview${isAuditioning ? ' is-playing' : ''}`}
                   aria-pressed={isAuditioning}
-                  aria-label={isAuditioning ? `${t.name}の試聴を停止` : `${t.name}を試聴`}
-                  disabled={symbols.length === 0}
+                  aria-label={
+                    auditionBlocked
+                      ? `${t.name}を試聴（${AUDITION_BLOCKED_REASON}）`
+                      : isAuditioning
+                        ? `${t.name}の試聴を停止`
+                        : `${t.name}を試聴`
+                  }
+                  title={auditionBlocked ? AUDITION_BLOCKED_REASON : undefined}
+                  disabled={symbols.length === 0 || auditionBlocked}
                   onClick={(e) => {
                     e.stopPropagation();
+                    if (isTemplateAuditionBlocked(useStore.getState())) return;
                     if (isAuditioning) {
                       stopProgressionPreview();
                     } else {

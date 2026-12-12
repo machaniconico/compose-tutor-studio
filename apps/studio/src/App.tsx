@@ -21,7 +21,15 @@ import { StatusHintBar } from './features/common/StatusHintBar';
 import {
   OnboardingOverlay,
   shouldShowOnboarding,
+  type OnboardingBusyAction,
 } from './features/onboarding/OnboardingOverlay';
+import {
+  buildStarterProject,
+  getStarterTemplate,
+  type StarterTemplateId,
+} from './features/onboarding/starterTemplates';
+import { LessonFocusSync } from './features/tutorial/LessonFocusSync';
+import { areRendererStorageWritesFenced } from './platform/rendererStorageFence';
 import {
   LEFT_PANEL_BOUNDS,
   PANEL_RESIZE_STEP,
@@ -40,6 +48,8 @@ import {
 } from './state/editorActions';
 import { getUiPreferences, setUiPreferences } from './state/uiPreferences';
 import type { QuickCommandId } from './features/common/commandSearch';
+import { getCommandDisabledReason } from './features/common/commandAvailability';
+import { focusQuickTarget } from './features/common/quickTarget';
 import type { QuickSearchDialogProps } from './features/common/QuickSearchDialog';
 import { isAnyDialogOpen } from './features/common/dialogState';
 import { isImeComposing, matchShortcut } from './features/common/keymap';
@@ -144,6 +154,50 @@ export async function startFirstSongLesson(
   return { ok: true, retryProjectId: null };
 }
 
+const STARTER_ACTION_ERROR =
+  'いまの曲を安全に保存できなかったか、選んだ曲を準備できませんでした。保存のお知らせを確認して、もう一度お試しください。';
+
+/** 保存済みの曲を開く。未保存分の退避に失敗したら切り替えない。 */
+export async function resumeSavedProject(projectId: string): Promise<boolean> {
+  if (areRendererStorageWritesFenced()) return false;
+  const current = useStore.getState();
+  if (current.project.id === projectId) return true;
+  if (!(await current.loadProjectById(projectId))) return false;
+  const next = useStore.getState();
+  return next.project.id === projectId && isCurrentProjectDurable(next);
+}
+
+/**
+ * テンプレートから新しい曲を作り、保存まで確認する。
+ * 保存だけ失敗した場合は、次の試行で同じ曲を保存し直す(曲を増やさない)。
+ */
+export async function startTemplateProject(
+  templateId: StarterTemplateId,
+  retryProjectId: string | null = null,
+): Promise<FirstSongStartResult> {
+  if (areRendererStorageWritesFenced()) return { ok: false, retryProjectId };
+  const current = useStore.getState();
+
+  if (retryProjectId !== null && current.project.id === retryProjectId) {
+    if (!isCurrentProjectDurable(current) && !(await current.saveToLocalStorage())) {
+      return { ok: false, retryProjectId };
+    }
+  } else {
+    const project = buildStarterProject(getStarterTemplate(templateId));
+    const created = await current.replaceProject(project);
+    const activated = useStore.getState().project.id === project.id;
+    if (!created || !activated) {
+      return { ok: false, retryProjectId: activated ? project.id : null };
+    }
+  }
+
+  const latest = useStore.getState();
+  if (!isCurrentProjectDurable(latest)) {
+    return { ok: false, retryProjectId: latest.project.id };
+  }
+  return { ok: true, retryProjectId: null };
+}
+
 /** Focus the tutorial destination only for a completed primary onboarding handoff. */
 export function focusTutorialTabAfterOnboarding(
   guideOpen: boolean,
@@ -165,6 +219,63 @@ const loadQuickSearchDialog: DeferredFeatureLoader<QuickSearchDialogProps> = () 
   import('./features/common/QuickSearchDialog').then((module) => ({
     default: module.QuickSearchDialog,
   }));
+
+/** 機能検索で、いま実行できないコマンドの理由を返す。 */
+function quickCommandDisabledReason(id: QuickCommandId): string | null {
+  const s = useStore.getState();
+  const bassTrack = findLearningTrack(s.project, 'Bass');
+  return getCommandDisabledReason(id, {
+    canUndo: s.canUndo(),
+    canRedo: s.canRedo(),
+    hasChords: s.project.chordTrack.length > 0,
+    hasBassTarget: Boolean(bassTrack && firstMidiClipOfTrack(s.project, 'Bass')),
+    hasInstrumentTrack: s.project.tracks.some((track) => track.type === 'instrument'),
+    hasMidiClip: controllerLaneTarget() !== null,
+    projectOperationBusy: s.projectOperationBusy,
+    isRecording: s.audioRecordingOperationId !== null || s.midiRecordingActive,
+    isAudioRecording: s.audioRecordingOperationId !== null,
+  });
+}
+
+/** 表現レーンを出すクリップ: 選択中の MIDI クリップ、なければ楽器トラックの最初の MIDI クリップ。 */
+function controllerLaneTarget(): { trackId: string; clipId: string } | null {
+  const { project, editor } = useStore.getState();
+  for (const track of project.tracks) {
+    const selected = track.clips.find((clip) => clip.id === editor.selectedClipId);
+    if (selected?.type === 'midi') return { trackId: track.id, clipId: selected.id };
+  }
+  for (const track of project.tracks) {
+    if (track.type !== 'instrument') continue;
+    const clip = track.clips.find((candidate) => candidate.type === 'midi');
+    if (clip) return { trackId: track.id, clipId: clip.id };
+  }
+  return null;
+}
+
+/** 五線譜を開く。楽器以外を選んでいるときは最初の楽器トラックへ移る。 */
+function openScoreView(): void {
+  const s = useStore.getState();
+  const current = s.project.tracks.find((track) => track.id === s.editor.selectedTrackId);
+  const instrument = s.project.tracks.find((track) => track.type === 'instrument');
+  if (current?.type !== 'instrument' && instrument) {
+    s.selectTrack(instrument.id);
+    s.selectClip(instrument.clips[0]?.id ?? null);
+  }
+  s.setActiveView('pianoRoll');
+  s.setPianoRollMode('score');
+}
+
+function openControllerLane(): void {
+  const s = useStore.getState();
+  const target = controllerLaneTarget();
+  if (target) {
+    s.selectTrack(target.trackId);
+    s.selectClip(target.clipId);
+  }
+  s.setActiveView('pianoRoll');
+  s.setPianoRollMode('roll');
+  focusQuickTarget('controller-lane');
+}
 
 /** Root layout: CSS-grid studio shell wiring the feature panels together. */
 export function App() {
@@ -194,24 +305,32 @@ export function App() {
   const shouldFocusGuideRef = useRef(false);
   const lessonStartInFlightRef = useRef(false);
   const firstSongRetryProjectIdRef = useRef<string | null>(null);
+  const templateRetryRef = useRef<{ templateId: StarterTemplateId; projectId: string } | null>(null);
+  const [starterAction, setStarterAction] = useState<OnboardingBusyAction>(null);
+  const [starterFailed, setStarterFailed] = useState(false);
   const persistenceNotice = useStore((state) => state.persistenceNotice);
   const clearPersistenceNotice = useStore((state) => state.clearPersistenceNotice);
 
   const openGuide = useCallback(() => {
     shouldFocusGuideRef.current = false;
     firstSongRetryProjectIdRef.current = null;
+    templateRetryRef.current = null;
+    setStarterFailed(false);
     setLessonStartState('idle');
     setGuideOpen(true);
   }, []);
   const closeGuide = useCallback(() => {
     shouldFocusGuideRef.current = true;
     firstSongRetryProjectIdRef.current = null;
+    templateRetryRef.current = null;
+    setStarterFailed(false);
     setLessonStartState('idle');
     setGuideOpen(false);
   }, []);
   const handleLessonStarted = useCallback(async (): Promise<boolean> => {
     if (lessonStartInFlightRef.current) return false;
     lessonStartInFlightRef.current = true;
+    setStarterFailed(false);
     setLessonStartState('pending');
     try {
       const result = await startFirstSongLesson(firstSongRetryProjectIdRef.current);
@@ -235,6 +354,49 @@ export function App() {
       lessonStartInFlightRef.current = false;
     }
   }, [expandRight]);
+
+  // 「前回の続き」とテンプレートは、レッスン開始と同じ排他フラグで二重実行を防ぐ。
+  const runStarterAction = useCallback(
+    async (action: OnboardingBusyAction, run: () => Promise<boolean>): Promise<boolean> => {
+      if (lessonStartInFlightRef.current) return false;
+      lessonStartInFlightRef.current = true;
+      setStarterAction(action);
+      setStarterFailed(false);
+      setLessonStartState('idle');
+      let ok = false;
+      try {
+        ok = await run();
+      } catch {
+        ok = false;
+      }
+      lessonStartInFlightRef.current = false;
+      setStarterAction(null);
+      if (ok) closeGuide();
+      else setStarterFailed(true);
+      return ok;
+    },
+    [closeGuide],
+  );
+  const handleResumeProject = useCallback(
+    (projectId: string) => runStarterAction('resume', () => resumeSavedProject(projectId)),
+    [runStarterAction],
+  );
+  const handleCreateFromTemplate = useCallback(
+    (templateId: StarterTemplateId) =>
+      runStarterAction(`template:${templateId}`, async () => {
+        const retry = templateRetryRef.current;
+        const result = await startTemplateProject(
+          templateId,
+          retry?.templateId === templateId ? retry.projectId : null,
+        );
+        templateRetryRef.current =
+          result.retryProjectId === null
+            ? null
+            : { templateId, projectId: result.retryProjectId };
+        return result.ok;
+      }),
+    [runStarterAction],
+  );
 
   // The onboarding dialog is removed in the same render that reveals the lesson.
   // Move focus only after that commit so keyboard and screen-reader users land on
@@ -550,7 +712,12 @@ export function App() {
         onLessonStarted={handleLessonStarted}
         lessonStartPending={lessonStartState === 'pending'}
         lessonStartError={lessonStartState === 'error' ? FIRST_SONG_START_ERROR : null}
+        onResumeLatestProject={handleResumeProject}
+        onCreateFromTemplate={handleCreateFromTemplate}
+        busyAction={starterAction}
+        actionError={starterFailed ? STARTER_ACTION_ERROR : null}
       />
+      <LessonFocusSync />
       {shortcutHelpOpen ? (
         <DeferredFeature
           load={loadShortcutHelpDialog}
@@ -564,9 +731,29 @@ export function App() {
           load={loadQuickSearchDialog}
           componentProps={{
             onClose: () => setQuickSearchOpen(false),
+            getDisabledReason: quickCommandDisabledReason,
             onExecuteCommand: (id: QuickCommandId) => {
+              // 検索画面を開いた後に録音が始まる場合があるので、実行直前にも確認する。
+              const disabledReason = quickCommandDisabledReason(id);
+              if (disabledReason !== null) {
+                pushToast(`${disabledReason}。`, 'error');
+                return;
+              }
               const s = useStore.getState();
-              if (id === 'view:pianoRoll') s.setActiveView('pianoRoll');
+              if (id === 'view:pianoRoll') {
+                s.setActiveView('pianoRoll');
+                s.setPianoRollMode('roll');
+              } else if (id === 'view:score') openScoreView();
+              else if (id === 'view:controllerLane') openControllerLane();
+              else if (id === 'panel:spectrum') {
+                s.setSpectrumOpen(true);
+                s.requestExpandMixer();
+                focusQuickTarget('spectrum-meter');
+              } else if (id === 'panel:llmCoach' || id === 'action:humToMelody') {
+                expandRight();
+                setRightTab('assistant');
+                focusQuickTarget(id === 'panel:llmCoach' ? 'llm-coach' : 'hum-to-melody');
+              }
               else if (id === 'view:drums') s.setActiveView('drums');
               else if (id === 'view:arranger') s.setActiveView('arranger');
               else if (id === 'view:automation') s.setActiveView('automation');
@@ -585,16 +772,20 @@ export function App() {
               else if (id === 'action:redo') s.redo();
               else if (id === 'action:save') void s.saveToLocalStorage();
               else if (id === 'action:applyProgression') {
-                applyProgressionTemplate('I-V-vi-IV');
-                pushToast('定番のコード進行を置きました（元に戻すで取り消せます）。', 'success');
+                if (applyProgressionTemplate('I-V-vi-IV')) {
+                  pushToast('定番のコード進行を置きました（元に戻すで取り消せます）。', 'success');
+                } else {
+                  pushToast('コード進行を置けませんでした。録音などの操作を終えてから、もう一度お試しください。', 'error');
+                }
               } else if (id === 'action:generateBass') {
                 const bassTrack = findLearningTrack(s.project, 'Bass');
-                const bassClip = bassTrack ? firstMidiClipOfTrack(s.project, bassTrack.id) : null;
+                const bassClip = bassTrack ? firstMidiClipOfTrack(s.project, 'Bass') : null;
                 if (!bassTrack || !bassClip || s.project.chordTrack.length === 0) {
                   pushToast('先にコードトラックへコードを置いてください。', 'error');
-                } else {
-                  generateBassIntoClip(bassClip.id, 'rootOnly');
+                } else if (generateBassIntoClip(bassClip.id, 'rootOnly')) {
                   pushToast('ベースを自動生成しました（元に戻すで取り消せます）。', 'success');
+                } else {
+                  pushToast('ベースを生成できませんでした。録音などの操作を終えてから、もう一度お試しください。', 'error');
                 }
               } else if (id === 'settings:toggleDensity') {
                 const next = getUiPreferences().densityMode === 'simple' ? 'standard' : 'simple';

@@ -4,9 +4,16 @@ import {
   useRef,
   useState,
   type FormEvent,
+  type ReactNode,
   type Ref,
 } from 'react';
-import { setUiPreferences, useUiPreferences } from '../../state/uiPreferences';
+import {
+  getUiPreferences,
+  setUiPreferences,
+  subscribeUiPreferences,
+  useUiPreferences,
+  type UiDensityMode,
+} from '../../state/uiPreferences';
 import { MIDI_RECORDING_PLAY_REFUSAL, useStore, type TransportState } from '../../state/store';
 import {
   beatToBarPosition,
@@ -35,6 +42,8 @@ import { LazyAudioTrackRecordingDialog } from '../audioTrack/LazyAudioTrackRecor
 import { Dialog } from '../common/Dialog';
 import { KEY_OPTIONS } from './keyOptions';
 import { TransposeSongDialog } from './TransposeSongDialog';
+import { TransportPopover } from './TransportPopover';
+import { IconMetronome, IconRedo, IconSkipBack, IconUndo } from '../common/Icons';
 import './transportHierarchy.css';
 
 const KEYS = KEY_OPTIONS;
@@ -260,11 +269,13 @@ export function isPunchEditingLocked(
   phase: TransportState['phase'],
   projectOperationBusy: boolean,
   audioRecordingOperationId: number | null,
+  midiRecordingActive = false,
 ): boolean {
   return (
     phase !== 'stopped'
     || projectOperationBusy
     || audioRecordingOperationId !== null
+    || midiRecordingActive
   );
 }
 
@@ -292,9 +303,13 @@ type LoopRangeControlProps = {
   summary: string;
   onToggle: () => void;
   onEdit: () => void;
+  /** Extra popover sections (punch recording); receives the popover's `close`. */
+  renderExtra?: (close: () => void) => ReactNode;
+  popoverLabel?: string;
+  resetKey?: string;
 };
 
-/** Compact toolbar affordance: state toggle plus a readable, non-editing summary. */
+/** Loop toggle; range editing and related settings live in the adjacent ▾ popover. */
 export function LoopRangeControl({
   enabled,
   expanded,
@@ -302,6 +317,9 @@ export function LoopRangeControl({
   summary,
   onToggle,
   onEdit,
+  renderExtra,
+  popoverLabel = 'ループの設定',
+  resetKey,
 }: LoopRangeControlProps) {
   return (
     <div className="transport-bar__loop-control" role="group" aria-label="ループ再生">
@@ -314,18 +332,35 @@ export function LoopRangeControl({
       >
         ループ
       </button>
-      <button
-        type="button"
-        className="transport-bar__loop-range"
-        aria-haspopup="dialog"
-        aria-expanded={expanded}
-        aria-label={`ループ範囲を編集。現在 ${summary}`}
-        disabled={disabled}
-        onClick={onEdit}
+      <TransportPopover
+        label={popoverLabel}
+        triggerLabel={`${popoverLabel}を開く。ループ範囲は現在 ${summary}`}
+        {...(resetKey === undefined ? {} : { resetKey })}
       >
-        <span>範囲</span>
-        <output>{summary}</output>
-      </button>
+        {(close) => (
+          <>
+            <div className="transport-popover__section" role="group" aria-label="ループ範囲">
+              <span className="transport-popover__heading">ループ範囲</span>
+              <button
+                type="button"
+                className="transport-bar__loop-range"
+                aria-haspopup="dialog"
+                aria-expanded={expanded}
+                aria-label={`ループ範囲を編集。現在 ${summary}`}
+                disabled={disabled}
+                onClick={() => {
+                  close();
+                  onEdit();
+                }}
+              >
+                <span>範囲</span>
+                <output>{summary}</output>
+              </button>
+            </div>
+            {renderExtra?.(close)}
+          </>
+        )}
+      </TransportPopover>
     </div>
   );
 }
@@ -705,6 +740,7 @@ export function PlaybackLifecycleControl({
       <button
         type="button"
         className={`transport-bar__play${isPlaying ? ' is-active' : ''}`}
+        data-lesson-target="transport-play"
         aria-busy={isStarting || undefined}
         aria-describedby="transport-playback-status"
         disabled={!isActive && playDisabled}
@@ -734,7 +770,70 @@ export function PlaybackLifecycleControl({
   );
 }
 
-/** Top transport + project metadata bar. */
+/** Controls (and popover contents) that disappear when switching to かんたん表示. */
+const HIDDEN_IN_SIMPLE_SELECTOR = [
+  '.transport-bar__record',
+  '.position-display',
+  '.transport-meter',
+  '.transport-bar__tap',
+  '.transport-bar__transpose',
+  '.transport-bar__redo',
+  '.transport-bar__title',
+  '.transport-bar__vocal',
+  '.mix-ch__routing',
+  '.mix-ch__effects',
+].join(',');
+
+function focusFirstAvailable(selectors: readonly string[]): void {
+  for (const selector of selectors) {
+    const element = document.querySelector<HTMLElement>(selector);
+    if (element) {
+      element.focus({ preventScroll: true });
+      return;
+    }
+  }
+}
+
+/**
+ * Move focus before a density switch hides it. Runs synchronously inside
+ * `setUiPreferences`, while the focused control is still in the DOM.
+ */
+function retreatFocusForDensity(next: UiDensityMode): void {
+  const active = document.activeElement;
+  if (!(active instanceof HTMLElement)) return;
+  const fallback = ['.transport-bar__play:not(:disabled)', '.transport-bar__guide'];
+  if (active.closest('.transport-popover, .feature-hint__panel')) {
+    focusFirstAvailable(['.transport-bar__loop-more', ...fallback]);
+  } else if (next === 'simple') {
+    if (active.closest(HIDDEN_IN_SIMPLE_SELECTOR)) focusFirstAvailable(fallback);
+  } else if (
+    // 901px 以上の標準表示ではバー側の切替ボタンが消えるので、下の切替ボタンへ移す。
+    active.matches('.transport-bar__density-btn')
+    && window.matchMedia?.('(min-width: 901px)').matches
+  ) {
+    focusFirstAvailable(['.status-hint-bar__density', ...fallback]);
+  }
+}
+
+/** Retreat focus and announce every density change, whichever control made it. */
+function useDensityChangeGuard(): void {
+  useEffect(() => {
+    let previous = getUiPreferences().densityMode;
+    return subscribeUiPreferences(() => {
+      const next = getUiPreferences().densityMode;
+      if (next === previous) return;
+      previous = next;
+      retreatFocusForDensity(next);
+      pushToast(
+        next === 'simple'
+          ? 'かんたん表示にしました。よく使うボタンだけを表示します。上の「かんたん」で元に戻せます。'
+          : '標準表示にしました。すべての機能を表示します。',
+        'info',
+      );
+    });
+  }, []);
+}
+
 /** 900px 以下でステータスバーが隠れる間も、表示密度(かんたん/標準)を切り替えられる小さなボタン。 */
 export function TransportDensityToggle() {
   const isSimple = useUiPreferences().densityMode === 'simple';
@@ -754,6 +853,7 @@ export function TransportDensityToggle() {
   );
 }
 
+/** Top transport + project metadata bar. */
 export function TransportBar({ onOpenGuide, guideButtonRef, onOpenQuickSearch }: TransportBarProps) {
   const project = useStore((s) => s.project);
   const transport = useStore((s) => s.transport);
@@ -779,6 +879,9 @@ export function TransportBar({ onOpenGuide, guideButtonRef, onOpenQuickSearch }:
   const projectOperationBusy = useStore((s) => s.projectOperationBusy);
   const audioRecordingOperationId = useStore((s) => s.audioRecordingOperationId);
   const armedAudioTrackId = useStore((s) => s.armedAudioTrackId);
+  const { densityMode } = useUiPreferences();
+  const isSimple = densityMode === 'simple';
+  useDensityChangeGuard();
   const emergencyExportLock = useRef(false);
   const [emergencyExportBusy, setEmergencyExportBusy] = useState(false);
   const [recordingOpen, setRecordingOpen] = useState(false);
@@ -803,6 +906,7 @@ export function TransportBar({ onOpenGuide, guideButtonRef, onOpenQuickSearch }:
     transport.phase,
     projectOperationBusy,
     audioRecordingOperationId,
+    midiRecordingActive,
   );
 
   // Connect the store to the audio engine once. The bridge confirms the
@@ -955,6 +1059,8 @@ export function TransportBar({ onOpenGuide, guideButtonRef, onOpenQuickSearch }:
     }
   };
 
+  const recordingActive = recordingControlsLocked || midiRecordingActive;
+
   return (
     <>
       <header className="transport-bar">
@@ -966,9 +1072,11 @@ export function TransportBar({ onOpenGuide, guideButtonRef, onOpenQuickSearch }:
           type="button"
           className="transport-bar__guide"
           aria-label="はじめてガイドを開く"
+          title="はじめてガイドを開く"
           onClick={onOpenGuide}
         >
-          はじめてガイド
+          <span className="transport-bar__wide-only">はじめてガイド</span>
+          <span className="transport-bar__compact-only" aria-hidden="true">？</span>
         </button>
 
         <div className="transport-bar__group" role="group" aria-label="再生・録音">
@@ -980,20 +1088,32 @@ export function TransportBar({ onOpenGuide, guideButtonRef, onOpenQuickSearch }:
             playDisabledReason={midiRecordingActive ? MIDI_RECORDING_PLAY_REFUSAL : undefined}
           />
 
-          <RecordingOpenControl
-            armedTrackName={armedAudioTrack?.name ?? null}
-            punchEnabled={transport.punchEnabled}
-            disabled={projectOperationBusy || audioRecordingOperationId !== null}
-            onOpen={() => setRecordingOpen(true)}
-          />
+          {!isSimple || recordingOpen ? (
+            <RecordingOpenControl
+              armedTrackName={armedAudioTrack?.name ?? null}
+              punchEnabled={transport.punchEnabled}
+              disabled={projectOperationBusy || audioRecordingOperationId !== null}
+              onOpen={() => setRecordingOpen(true)}
+            />
+          ) : null}
+
+          {recordingActive ? (
+            <span className="transport-bar__state-badge transport-bar__state-badge--recording" role="status">
+              <span aria-hidden="true">● </span>
+              <span>録音中</span>
+            </span>
+          ) : null}
 
           <button
             type="button"
+            className="transport-bar__rewind"
             aria-label="先頭へ戻す"
+            title="先頭へ戻す"
             disabled={isActive && transport.positionBeat === 0}
             onClick={() => stop(true)}
           >
-            先頭へ
+            <IconSkipBack />
+            <span className="transport-bar__wide-only">先頭へ</span>
           </button>
 
           <LoopRangeControl
@@ -1003,43 +1123,81 @@ export function TransportBar({ onOpenGuide, guideButtonRef, onOpenQuickSearch }:
             summary={loopRangeSummary}
             onToggle={toggleLoop}
             onEdit={openLoopRangeEditor}
+            popoverLabel={isSimple ? 'ループの設定' : 'ループとパンチの設定'}
+            resetKey={densityMode}
+            {...(isSimple
+              ? {}
+              : {
+                  renderExtra: (close: () => void) => (
+                    <div className="transport-popover__section">
+                      <span className="transport-popover__heading">パンチ録音（一部の録り直し）</span>
+                      <PunchRangeControl
+                        enabled={transport.punchEnabled}
+                        expanded={punchRangeDraft !== null}
+                        disabled={punchControlsLocked}
+                        summary={punchRangeSummary}
+                        preRollBeats={transport.punchPreRollBeats}
+                        postRollBeats={transport.punchPostRollBeats}
+                        onToggle={togglePunch}
+                        onEdit={() => {
+                          close();
+                          openPunchRangeEditor();
+                        }}
+                      />
+                    </div>
+                  ),
+                })}
           />
 
-          <PunchRangeControl
-            enabled={transport.punchEnabled}
-            expanded={punchRangeDraft !== null}
-            disabled={punchControlsLocked}
-            summary={punchRangeSummary}
-            preRollBeats={transport.punchPreRollBeats}
-            postRollBeats={transport.punchPostRollBeats}
-            onToggle={togglePunch}
-            onEdit={openPunchRangeEditor}
-          />
+          {transport.punchEnabled ? (
+            <button
+              type="button"
+              className="transport-bar__state-badge"
+              aria-label="パンチ録音はオンです。押すと解除します"
+              title="パンチ録音を解除"
+              disabled={punchControlsLocked}
+              onClick={() => {
+                // このボタンは解除と同時に消えるので、先にフォーカスを移す。
+                focusFirstAvailable(['.transport-bar__loop-more']);
+                togglePunch();
+              }}
+            >
+              <span>パンチ</span>
+              <span>ON <span aria-hidden="true">×</span></span>
+            </button>
+          ) : null}
 
           <button
             type="button"
-            className={transport.metronome ? 'is-active' : ''}
+            className={`transport-bar__metronome${transport.metronome ? ' is-active' : ''}`}
+            aria-label="メトロノーム"
+            title="メトロノーム（拍の合図）"
             aria-pressed={transport.metronome}
             disabled={recordingControlsLocked}
             onClick={() => toggleMetronome()}
           >
-            メトロノーム
+            <IconMetronome />
+            <span className="transport-bar__wide-only">メトロノーム</span>
           </button>
 
-          <button
-            type="button"
-            className="position-display"
-            aria-label="再生位置"
-            title="クリックで「小節.拍」と「分:秒」表示を切替"
-            onClick={() => setPositionMode((prev) => (prev === 'bars' ? 'clock' : 'bars'))}
-          >
-            {positionMode === 'bars'
-              ? formatMusicalPosition(musicalTime, transport.positionBeat)
-              : formatClockPosition(transport.positionBeat, project.bpm)}
-          </button>
+          {!isSimple ? (
+            <span className="transport-bar__readout">
+              <button
+                type="button"
+                className="position-display"
+                aria-label="再生位置"
+                title="クリックで「小節.拍」と「分:秒」表示を切替"
+                onClick={() => setPositionMode((prev) => (prev === 'bars' ? 'clock' : 'bars'))}
+              >
+                {positionMode === 'bars'
+                  ? formatMusicalPosition(musicalTime, transport.positionBeat)
+                  : formatClockPosition(transport.positionBeat, project.bpm)}
+              </button>
 
-          {masterTrackId ? (
-            <TransportMasterMeter masterTrackId={masterTrackId} active={isActive} />
+              {masterTrackId ? (
+                <TransportMasterMeter masterTrackId={masterTrackId} active={isActive} />
+              ) : null}
+            </span>
           ) : null}
         </div>
 
@@ -1048,6 +1206,7 @@ export function TransportBar({ onOpenGuide, guideButtonRef, onOpenQuickSearch }:
             <label htmlFor="bpm-input"><Term id="bpm" focusable={false}>BPM</Term></label>
             <input
               id="bpm-input"
+              data-lesson-target="tempo"
               type="number"
               min={20}
               max={300}
@@ -1055,7 +1214,7 @@ export function TransportBar({ onOpenGuide, guideButtonRef, onOpenQuickSearch }:
               disabled={recordingControlsLocked}
               onChange={(e) => setBpm(Number(e.target.value) || project.bpm)}
             />
-            <TapTempoButton disabled={recordingControlsLocked} />
+            {!isSimple ? <TapTempoButton disabled={recordingControlsLocked} /> : null}
           </div>
 
           <div className="field">
@@ -1090,32 +1249,55 @@ export function TransportBar({ onOpenGuide, guideButtonRef, onOpenQuickSearch }:
             </select>
           </div>
 
+          {!isSimple ? (
+            <button
+              type="button"
+              className="transport-bar__transpose"
+              disabled={recordingControlsLocked}
+              aria-label="曲全体を移調"
+              title="曲全体を移調: ノートとコードをまとめて高く・低くします(ドラムと録音した音声は動きません)"
+              onClick={() => setTransposeOpen(true)}
+            >
+              ±
+            </button>
+          ) : null}
+
           <button
             type="button"
-            disabled={recordingControlsLocked}
-            aria-label="曲全体を移調"
-            title="曲全体を移調: ノートとコードをまとめて高く・低くします(ドラムと録音した音声は動きません)"
-            onClick={() => setTransposeOpen(true)}
+            className="transport-bar__undo"
+            aria-label="元に戻す"
+            title="元に戻す"
+            disabled={!canUndo}
+            onClick={() => undo()}
           >
-            ±
+            <IconUndo />
+            <span className="transport-bar__wide-only">元に戻す</span>
           </button>
-
-          <button type="button" disabled={!canUndo} onClick={() => undo()}>
-            元に戻す
-          </button>
-          <button type="button" disabled={!canRedo} onClick={() => redo()}>
-            やり直す
-          </button>
+          {!isSimple ? (
+            <button
+              type="button"
+              className="transport-bar__redo"
+              aria-label="やり直す"
+              title="やり直す"
+              disabled={!canRedo}
+              onClick={() => redo()}
+            >
+              <IconRedo />
+              <span className="transport-bar__wide-only">やり直す</span>
+            </button>
+          ) : null}
         </div>
 
-        <div className="transport-bar__group" role="group" aria-label="ファイルと検索">
-          <input
-            className="transport-bar__title"
-            aria-label="プロジェクト名"
-            value={project.title}
-            disabled={recordingControlsLocked}
-            onChange={(e) => setTitle(e.target.value)}
-          />
+        <div className="transport-bar__group transport-bar__group--files" role="group" aria-label="ファイルと検索">
+          {!isSimple ? (
+            <input
+              className="transport-bar__title"
+              aria-label="プロジェクト名"
+              value={project.title}
+              disabled={recordingControlsLocked}
+              onChange={(e) => setTitle(e.target.value)}
+            />
+          ) : null}
 
           <SaveControl
             state={saveState}
@@ -1125,7 +1307,7 @@ export function TransportBar({ onOpenGuide, guideButtonRef, onOpenQuickSearch }:
           />
 
           <ExportMenu />
-          <VocalCutTool />
+          <VocalCutTool triggerHidden={isSimple} />
           <TransportDensityToggle />
           {onOpenQuickSearch ? (
             <button

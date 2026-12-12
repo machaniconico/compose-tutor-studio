@@ -51,6 +51,7 @@ async function installSyntheticRecordingInput(page: Page): Promise<void> {
 }
 
 async function setOneBeatLoop(page: Page): Promise<void> {
+  await page.getByRole('button', { name: /ループとパンチの設定を開く/ }).click();
   await page.getByRole('button', { name: /ループ範囲を編集/ }).click();
   const loopDialog = page.getByRole('dialog', { name: 'ループ範囲' });
   await loopDialog.getByLabel('開始拍').fill('0');

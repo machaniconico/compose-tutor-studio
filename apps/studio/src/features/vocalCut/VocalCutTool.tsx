@@ -4,6 +4,7 @@ import {
   type DeferredFeatureLoader,
 } from '../common/DeferredFeature';
 import { Dialog } from '../common/Dialog';
+import { IconMic } from '../common/Icons';
 import { useStore } from '../../state/store';
 
 export type VocalCutToolContentProps = {
@@ -16,7 +17,7 @@ const loadVocalCutToolContent: DeferredFeatureLoader<VocalCutToolContentProps> =
   }));
 
 /** Always-mounted trigger owning the modal lock while its deferred tool runs. */
-export function VocalCutTool() {
+export function VocalCutTool({ triggerHidden = false }: { triggerHidden?: boolean }) {
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
 
@@ -34,12 +35,16 @@ export function VocalCutTool() {
     <>
       <button
         type="button"
+        className="transport-bar__vocal"
         aria-label="カラオケ用音源を作る"
+        title="カラオケ用音源を作る"
+        hidden={triggerHidden}
         onClick={openTool}
         onFocus={preload}
         onPointerEnter={preload}
       >
-        カラオケ
+        <IconMic />
+        <span className="transport-bar__wide-only">カラオケ</span>
       </button>
 
       {open ? (

@@ -28,6 +28,7 @@ import {
   PPQ,
   SWING_GRID_BEATS,
   barToBeatAt,
+  beatTick,
   beatToBarPosition,
   beatsPerBar as beatsPerBarOf,
   clipContentOwnerId,
@@ -63,6 +64,7 @@ import {
   quantizeStart,
   snapPitchToPitchClasses,
 } from '../features/pianoRoll/gridMath';
+import { chordGridBarPlacement } from '../features/chordTrack/chordGridPlacement';
 import {
   createDefaultEffectConfig,
   isInsertEffectType,
@@ -387,6 +389,88 @@ export function appendChordAfterLast(symbol: string): void {
   if (committed && first) emitChordAdded(first.project, first.event);
 }
 
+export type NextChordSlot = Readonly<{
+  /** 0 始まりの小節番号。 */
+  bar: number;
+  startBeat: number;
+  durationBeats: number;
+  /** 追加すると曲の小節数が増える。 */
+  needsExtendProject: boolean;
+}>;
+
+/**
+ * 「次のコード」を置く小節。選択コードの直後から空き小節を探し、無ければ先頭へ折り返す。
+ * 全小節が埋まっていれば曲の末尾。長さの上限で追加できないときは null。
+ */
+export function findNextEmptyChordBar(
+  project: Project,
+  afterChordId?: string | null,
+): NextChordSlot | null {
+  const musicalTime = compileMusicalTime(project);
+  const endTick = (c: ChordEvent) => beatTick(c.startBeat + c.durationBeats);
+
+  let searchStartBar = 0;
+  const selected = project.chordTrack.find((c) => c.id === afterChordId);
+  if (selected) {
+    const end = Math.min(selected.startBeat + selected.durationBeats, musicalTime.lengthBeats);
+    const position = beatToBarPosition(musicalTime, end);
+    searchStartBar = beatTick(position.beatInBar) > 0 ? position.bar + 1 : position.bar;
+  }
+  const from = Math.min(Math.max(0, searchStartBar), project.lengthBars);
+
+  for (let step = 0; step < project.lengthBars; step += 1) {
+    const bar = (from + step) % project.lengthBars;
+    const placement = chordGridBarPlacement(musicalTime, bar);
+    const start = beatTick(placement.startBeat);
+    const end = beatTick(placement.startBeat + placement.durationBeats);
+    const occupied = project.chordTrack.some(
+      (c) => beatTick(c.startBeat) < end && endTick(c) > start,
+    );
+    if (!occupied) return { bar, ...placement, needsExtendProject: false };
+  }
+
+  // 空きが無い: 最後のコードの直後から、その小節の終わりまで。
+  const startBeat = project.chordTrack.reduce(
+    (latest, c) => Math.max(latest, c.startBeat + c.durationBeats),
+    0,
+  );
+  const bar = beatToBarPosition(musicalTime, startBeat).bar;
+  if (bar + 1 > MAX_PROJECT_LENGTH_BARS) return null;
+  const endBeat = barToBeatAt(musicalTime, bar + 1);
+  if (endBeat > MAX_PROJECT_TIMELINE_BEATS) return null;
+  return {
+    bar,
+    startBeat,
+    durationBeats: endBeat - startBeat,
+    needsExtendProject: bar + 1 > project.lengthBars,
+  };
+}
+
+/** 次の空き小節へコードを追加する。追加できたコードの id、拒否されたら null。 */
+export function insertSuggestedNextChord(
+  symbol: string,
+  afterChordId?: string | null,
+): string | null {
+  const captured: { project: Project; event: ChordEvent }[] = [];
+  const committed = useStore.getState().applyProjectChange((project) => {
+    const slot = findNextEmptyChordBar(project, afterChordId);
+    if (!slot) return project;
+    const event = buildChordEvent(project, symbol, slot.startBeat, slot.durationBeats);
+    captured.push({ project, event });
+    const chordEndBeat = slot.startBeat + slot.durationBeats;
+    return {
+      ...project,
+      lengthBars: slot.needsExtendProject ? slot.bar + 1 : project.lengthBars,
+      lengthBeats: Math.max(project.lengthBeats, chordEndBeat),
+      chordTrack: [...project.chordTrack, event],
+    };
+  });
+  const first = captured[0];
+  if (!committed || !first) return null;
+  emitChordAdded(first.project, first.event);
+  return first.event.id;
+}
+
 /** Replace the entire chord track with a fresh set of chords. */
 export function replaceChordTrack(chords: ChordEvent[]): void {
   useStore.getState().applyProjectChange((project) => ({ ...project, chordTrack: chords }));
@@ -397,7 +481,8 @@ export function replaceChordTrack(chords: ChordEvent[]): void {
  * whole chord track. Each chord spans one bar; the degree pattern repeats to
  * fill `lengthBars`.
  */
-export function applyProgressionTemplate(templateId: string): void {
+/** Returns false when the store rejected the write (e.g. during recording). */
+export function applyProgressionTemplate(templateId: string): boolean {
   const captured: { project: Project; chords: ChordEvent[] }[] = [];
   const committed = useStore.getState().applyProjectChange((project) => {
     const template = getProgressionTemplate(templateId);
@@ -420,6 +505,7 @@ export function applyProgressionTemplate(templateId: string): void {
   if (committed && first) {
     for (const chord of first.chords) emitChordAdded(first.project, chord);
   }
+  return committed;
 }
 
 // ---------------------------------------------------------------------------

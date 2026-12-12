@@ -29,6 +29,8 @@ import { isAnyDialogOpen } from '../common/dialogState';
 import { canHandleShortcut, matchShortcut } from '../common/keymap';
 import { FeatureHint } from '../common/FeatureHint';
 import { useScaleInfo } from './useScaleInfo';
+import { ChordToneDots } from './ChordToneDots';
+import { notifyTimelineScroll, registerTimelineScrollPeer } from '../timelineScrollSync';
 import { collectGhostNotes } from './ghostNotes';
 import { classifyNote, noteColorLabel } from './noteColor';
 import {
@@ -93,7 +95,8 @@ const ARROW_SEMITONES: Readonly<Record<string, number>> = {
 const PIANO_ROLL_HINT =
   'ダブルクリックでノート追加 / ドラッグで移動（Shiftで自由位置）/ 右端で長さ変更 / '
   + 'Alt+ドラッグで複製 / Tabでノートへ移動 / 矢印キーで編集 / Delete=削除 / '
-  + 'Ctrl+C・X・V(MacはCmd)でコピー・切り取り・貼り付け';
+  + 'Ctrl+C・X・V(MacはCmd)でコピー・切り取り・貼り付け / '
+  + '鍵盤の点はいまのコードの音（●ルート ○そのほか）';
 const FINE_ROW_HEIGHT = 16;
 const COARSE_ROW_HEIGHT = 24;
 const DEFAULT_VELOCITY = 100;
@@ -1219,6 +1222,18 @@ export function PianoRoll() {
     return () => scroller.removeEventListener('wheel', onWheel);
   }, [setZoomX]);
 
+  // コードレーンと横スクロール位置をそろえる。クリップやズームが変わったら合わせ直す。
+  const hasMidiGrid = clip?.type === 'midi';
+  useEffect(() => {
+    const scroller = scrollRef.current;
+    if (!hasMidiGrid || !scroller) return;
+    return registerTimelineScrollPeer('piano-roll', {
+      element: scroller,
+      originBeat: clipStartBeat,
+      pxPerBeat: ppb,
+    });
+  }, [hasMidiGrid, clipStartBeat, ppb]);
+
   // Keep the playhead visible during playback when Follow Playhead is enabled.
   useEffect(() => {
     if (!followPlayhead || transportPhase !== 'playing') return;
@@ -1633,7 +1648,7 @@ export function PianoRoll() {
   }
 
   return (
-    <div className="pr" ref={rootRef}>
+    <div className="pr" ref={rootRef} data-lesson-target="piano-roll">
       <span id={keyboardInstructionsId} className="visually-hidden">
         ノートでは、矢印キーで移動、Shiftと左右矢印で長さ変更、PageUpとPageDownで強さ変更、ShiftとPageUpまたはPageDownで前後のノートへ移動します。Enterで単独選択、Spaceで選択切替、ControlまたはCommandとAで現在クリップの編集音域にある音をすべて選択、ControlまたはCommandとDで複製、Cでコピー、Xで切り取り、Vで貼り付け(再生ヘッドがクリップ内ならその位置、外ならコピーした位置。Shiftも押すと、いつもコピーした位置)、Deleteで削除します。Escapeで入力位置へ戻ります。
       </span>
@@ -1974,7 +1989,11 @@ export function PianoRoll() {
         ) : null}
       </div>
 
-      <div className="pr__scroll" ref={scrollRef}>
+      <div
+        className="pr__scroll"
+        ref={scrollRef}
+        onScroll={() => notifyTimelineScroll('piano-roll')}
+      >
         {hoverCell && clip ? (() => {
           const info = describePianoRollHoverCell({
             pitch: hoverCell.pitch,
@@ -2020,6 +2039,7 @@ export function PianoRoll() {
               </div>
             );
           })}
+          <ChordToneDots rows={rows} rowHeight={rowHeight} />
         </div>
 
         <div
@@ -2395,7 +2415,7 @@ function BottomLane(props: {
   );
 
   return (
-    <div className="pr__velocity-wrap">
+    <div className="pr__velocity-wrap" data-quick-target="controller-lane">
       <div
         className="pr__lane-resizer"
         role="separator"
@@ -2415,6 +2435,7 @@ function BottomLane(props: {
           <select
             className="pr__lane-select"
             aria-label="表現レーン"
+            data-quick-focus
             value={mode}
             onChange={(e) => setMode(e.target.value as BottomLaneMode)}
           >

@@ -1,0 +1,75 @@
+/* エディタタブの2グループ表示、ロール/楽譜の切替、楽譜ビュー。 */
+@layer components {
+  .editor-tabs__group-label {
+    flex: 0 0 auto;
+    color: var(--text-dim);
+    font-size: 11px;
+    font-feature-settings: 'palt';
+    letter-spacing: 0.04em;
+    white-space: nowrap;
+    user-select: none;
+  }
+
+  .editor-tabs__divider {
+    flex: 0 0 1px;
+    align-self: stretch;
+    margin-inline: var(--sp-1);
+    background: var(--border-strong);
+  }
+
+  .segmented-control {
+    display: inline-flex;
+    flex: 0 0 auto;
+  }
+
+  .segmented-control > button {
+    white-space: nowrap;
+    border-radius: 0;
+  }
+
+  .segmented-control > button:first-child {
+    border-radius: var(--radius-sm) 0 0 var(--radius-sm);
+  }
+
+  .segmented-control > button:last-child {
+    border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
+  }
+
+  .segmented-control > button:focus-visible {
+    position: relative;
+    z-index: 1;
+  }
+
+  .score-view {
+    display: grid;
+    gap: var(--sp-2);
+    min-width: 0;
+  }
+
+  .score-view__header {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--sp-2);
+  }
+
+  .score-view__scroll {
+    overflow-x: auto;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    background: var(--bg-input);
+  }
+
+  .score-view__scroll > svg {
+    display: block;
+  }
+
+  @media (pointer: coarse) {
+    .segmented-control > button,
+    .score-view__header button {
+      min-width: 44px;
+      min-height: 44px;
+    }
+  }
+}

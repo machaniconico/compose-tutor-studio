@@ -1,11 +1,10 @@
+@layer overrides {
 /* Beginner-friendly "Simple" density mode (UI-3A / docs/04 §6) */
-:root[data-density='simple'] .transport-bar__punch-control,
-:root[data-density='simple'] button[aria-label='カラオケ用音源を作る'],
-:root[data-density='simple'] #editor-tab-automation:not([aria-selected='true']),
-:root[data-density='simple'] #editor-tab-tempoMap:not([aria-selected='true']),
-:root[data-density='simple'] #editor-tab-comping:not([aria-selected='true']),
+:root[data-density='simple'] #editor-tab-automation:not([aria-selected='true']):not([data-lesson-active-target='true']),
+:root[data-density='simple'] #editor-tab-tempoMap:not([aria-selected='true']):not([data-lesson-active-target='true']),
+:root[data-density='simple'] #editor-tab-comping:not([aria-selected='true']):not([data-lesson-active-target='true']),
 :root[data-density='simple'] .mix-ch__routing,
-:root[data-density='simple'] .mix-ch__effects {
+:root[data-density='simple'] .mixer-strip:not([data-lesson-active-target='true']) .mix-ch__effects {
   display: none;
 }
 
@@ -64,4 +63,10 @@
   .transport-bar__density-btn {
     display: inline-flex;
   }
+}
+
+/* かんたん表示では、戻るための切替ボタンをトランスポートバーにも幅を問わず出す */
+:root[data-density='simple'] .transport-bar__density-btn {
+  display: inline-flex;
+}
 }

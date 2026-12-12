@@ -107,6 +107,8 @@ export type EditorView =
   | 'tempoMap'
   | 'comping';
 
+export type PianoRollDisplayMode = 'roll' | 'score';
+
 export type TransportPhase = 'stopped' | 'starting' | 'playing';
 
 export type AutomationReadScalarCommitMarker = Readonly<{
@@ -197,6 +199,12 @@ export type EditorState = {
   /** 表示専用: ノートを音の役割(コードの音・スケールの音・スケール外)で色分けする。 */
   noteRoleColors: boolean;
   zoomX: number;
+  /** 表示専用: ピアノロールタブ内の「ロール / 楽譜」切替。保存しない。 */
+  pianoRollMode: PianoRollDisplayMode;
+  /** 表示専用: ミキサーの周波数メーターを開いているか。保存しない。 */
+  spectrumOpen: boolean;
+  /** 増えるたびにミキサーを展開する(機能検索などからの依頼)。保存しない。 */
+  mixerExpandedRequest: number;
 };
 
 const HISTORY_CAP = 100;
@@ -434,6 +442,9 @@ export type StoreState = {
   toggleGhostNotes: () => void;
   toggleNoteRoleColors: () => void;
   setZoomX: (zoomX: number) => void;
+  setPianoRollMode: (mode: PianoRollDisplayMode) => void;
+  setSpectrumOpen: (open: boolean) => void;
+  requestExpandMixer: () => void;
   toggleTutorialPanel: () => void;
   setInspectorContent: (content: string | null) => void;
   /**
@@ -954,6 +965,9 @@ function makeEditor(project: Project): EditorState {
     ghostNotes: true,
     noteRoleColors: false,
     zoomX: 1,
+    pianoRollMode: 'roll',
+    spectrumOpen: false,
+    mixerExpandedRequest: 0,
   };
 }
 
@@ -3421,6 +3435,13 @@ export function createStudioStore(
     toggleNoteRoleColors: () =>
       set((s) => ({ editor: { ...s.editor, noteRoleColors: !s.editor.noteRoleColors } })),
     setZoomX: (zoomX) => set((s) => ({ editor: { ...s.editor, zoomX } })),
+    setPianoRollMode: (mode) =>
+      set((s) => ({ editor: { ...s.editor, pianoRollMode: mode } })),
+    setSpectrumOpen: (open) => set((s) => ({ editor: { ...s.editor, spectrumOpen: open } })),
+    requestExpandMixer: () =>
+      set((s) => ({
+        editor: { ...s.editor, mixerExpandedRequest: s.editor.mixerExpandedRequest + 1 },
+      })),
     toggleTutorialPanel: () => set((s) => ({ tutorialPanelOpen: !s.tutorialPanelOpen })),
     setInspectorContent: (content) => set({ inspector: { content } }),
     setAudioWarpAuditionClipId: (clipId) => {

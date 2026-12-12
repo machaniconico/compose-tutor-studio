@@ -1,0 +1,13 @@
+/* 機能検索から移動した先を一時的に強調する。 */
+@layer components {
+  .is-quick-highlighted {
+    outline: 2px solid var(--accent-strong);
+    outline-offset: -2px;
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    [data-quick-target] {
+      transition: outline-color 200ms ease;
+    }
+  }
+}

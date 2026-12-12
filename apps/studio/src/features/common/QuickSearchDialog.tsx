@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
+import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { Dialog } from './Dialog';
 import {
   QUICK_COMMAND_CATEGORY_LABEL,
@@ -14,6 +14,7 @@ import {
   type GlossaryCategory,
   type GlossaryEntry,
 } from '../tutorial/glossary';
+import './quickSearchStates.css';
 
 export type QuickSearchTab = 'all' | 'commands' | 'glossary';
 
@@ -21,6 +22,8 @@ export type QuickSearchDialogProps = Readonly<{
   onClose: () => void;
   onExecuteCommand: (id: QuickCommandId) => void;
   initialTab?: QuickSearchTab;
+  /** 実行できないコマンドの理由。省略時はすべて実行可能。 */
+  getDisabledReason?: (id: QuickCommandId) => string | null;
 }>;
 
 type PaletteItem =
@@ -35,7 +38,10 @@ export function QuickSearchDialog({
   onClose,
   onExecuteCommand,
   initialTab = 'all',
+  getDisabledReason,
 }: QuickSearchDialogProps) {
+  const listId = useId();
+  const optionId = (index: number): string => `${listId}-option-${index}`;
   const [query, setQuery] = useState('');
   const [tab, setTab] = useState<QuickSearchTab>(initialTab);
   const [glossaryCategory, setGlossaryCategory] = useState<GlossaryCategory | 'all'>('all');
@@ -72,8 +78,16 @@ export function QuickSearchDialog({
     inputRef.current?.focus();
   }, []);
 
+  useEffect(() => {
+    document.getElementById(`${listId}-option-${activeIndex}`)?.scrollIntoView?.({
+      block: 'nearest',
+    });
+  }, [activeIndex, listId]);
+
   const activateItem = (item: PaletteItem): void => {
     if (item.kind === 'command') {
+      // 使えない項目は閉じずに、理由を読めるままにする。
+      if (getDisabledReason?.(item.command.id)) return;
       onClose();
       onExecuteCommand(item.command.id);
       return;
@@ -82,6 +96,8 @@ export function QuickSearchDialog({
   };
 
   const onInputKeyDown = (event: KeyboardEvent<HTMLInputElement>): void => {
+    // 日本語入力の変換確定・候補移動はパレットの操作にしない。
+    if (event.nativeEvent.isComposing || event.keyCode === 229) return;
     if (event.key === 'ArrowDown') {
       event.preventDefault();
       setActiveIndex((prev) => (items.length === 0 ? 0 : (prev + 1) % items.length));
@@ -112,6 +128,8 @@ export function QuickSearchDialog({
           onKeyDown={onInputKeyDown}
           placeholder="機能や用語を入力（例: ドラム、保存、りばーぶ、クオンタイズ）"
           aria-label="機能や用語を検索"
+          aria-controls={items.length > 0 ? listId : undefined}
+          aria-activedescendant={items[activeIndex] ? optionId(activeIndex) : undefined}
         />
 
         <div className="quick-search__tabs" role="tablist" aria-label="検索対象">
@@ -156,16 +174,25 @@ export function QuickSearchDialog({
             一致する機能や用語が見つかりませんでした。ひらがな・英語など別の言葉で試してください。
           </p>
         ) : (
-          <ul className="quick-search__list" role="listbox" aria-label="検索結果">
+          <ul id={listId} className="quick-search__list" role="listbox" aria-label="検索結果">
             {items.map((item, idx) => {
               const selected = idx === activeIndex;
               if (item.kind === 'command') {
                 const { command } = item;
+                const disabledReason = getDisabledReason?.(command.id) ?? null;
+                const isDisabled = disabledReason !== null;
                 return (
-                  <li key={`cmd:${command.id}`} role="option" aria-selected={selected}>
+                  <li
+                    key={`cmd:${command.id}`}
+                    id={optionId(idx)}
+                    role="option"
+                    aria-selected={selected}
+                    aria-disabled={isDisabled || undefined}
+                  >
                     <button
                       type="button"
-                      className={`quick-search__item${selected ? ' is-active' : ''}`}
+                      className={`quick-search__item${selected ? ' is-active' : ''}${isDisabled ? ' is-disabled' : ''}`}
+                      aria-disabled={isDisabled || undefined}
                       onMouseEnter={() => setActiveIndex(idx)}
                       onClick={() => activateItem(item)}
                     >
@@ -176,6 +203,11 @@ export function QuickSearchDialog({
                         <strong>{command.title}</strong>
                       </span>
                       <span className="quick-search__desc">{command.description}</span>
+                      {isDisabled ? (
+                        <span className="quick-search__disabled-reason" role="note">
+                          現在使えません：{disabledReason}
+                        </span>
+                      ) : null}
                       {command.shortcut ? (
                         <kbd className="quick-search__kbd">{command.shortcut}</kbd>
                       ) : null}
@@ -188,7 +220,12 @@ export function QuickSearchDialog({
               const expanded =
                 tab === 'glossary' || query.trim() !== '' || expandedGlossaryId === entry.id;
               return (
-                <li key={`gloss:${entry.id}`} role="option" aria-selected={selected}>
+                <li
+                  key={`gloss:${entry.id}`}
+                  id={optionId(idx)}
+                  role="option"
+                  aria-selected={selected}
+                >
                   <button
                     type="button"
                     className={`quick-search__item is-glossary${selected ? ' is-active' : ''}`}

@@ -200,6 +200,37 @@ export function readMeterLevel(trackId: string): MeterLevel {
   }
 }
 
+export type MasterSpectrumSnapshot = Readonly<{
+  fftDb: Float32Array;
+  timeDomainSamples: Float32Array;
+  sampleRate: number;
+}>;
+
+/** 計測できないときに返す無音の定数(アロケーションなし)。 */
+export const SILENT_SPECTRUM: MasterSpectrumSnapshot = {
+  fftDb: new Float32Array(128).fill(-100),
+  timeDomainSamples: new Float32Array(256),
+  sampleRate: 48_000,
+};
+
+/**
+ * Read one frame for the spectrum meter from the live master analyser.
+ * Returns SILENT_SPECTRUM when the graph is missing or the context is not running.
+ */
+export function readMasterSpectrumSnapshot(): MasterSpectrumSnapshot {
+  const analyser = masterMeter?.analyser;
+  if (!analyser || analyser.context.state !== 'running') return SILENT_SPECTRUM;
+  try {
+    const fftDb = new Float32Array(analyser.frequencyBinCount);
+    const timeDomainSamples = new Float32Array(analyser.fftSize);
+    analyser.getFloatFrequencyData(fftDb);
+    analyser.getFloatTimeDomainData(timeDomainSamples);
+    return { fftDb, timeDomainSamples, sampleRate: analyser.context.sampleRate };
+  } catch {
+    return SILENT_SPECTRUM;
+  }
+}
+
 /**
  * Resolve which tracks are audible given mute/solo flags.
  *

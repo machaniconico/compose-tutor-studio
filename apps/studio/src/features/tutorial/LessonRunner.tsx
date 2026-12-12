@@ -10,6 +10,8 @@ import {
   type TutorialLessonStep,
 } from '@cts/tutorial-engine';
 import { useStore } from '../../state/store';
+import { setUiPreferences, useUiPreferences } from '../../state/uiPreferences';
+import { focusLessonTarget, resolveStepFocusTarget } from './lessonFocusTarget';
 import { requestHint, startLesson, stopLesson } from '../../state/tutorialBridge';
 import { useTutorialBridge } from './useTutorialBridge';
 import { ExerciseView } from './ExerciseView';
@@ -27,6 +29,7 @@ const GRADE_LABELS: Record<PredicateGrade, string> = {
 export function LessonRunner() {
   const { engineState, hint } = useTutorialBridge();
   const project = useStore((s) => s.project);
+  const dimming = useUiPreferences().lessonFocusDimming !== false;
   if (!engineState || engineState.status === 'idle') return null;
 
   const lesson = getLessonById(engineState.lessonId);
@@ -40,6 +43,7 @@ export function LessonRunner() {
     !completed && step && step.goal.kind === 'project'
       ? explainPredicate(step.goal.predicate, project)
       : null;
+  const focusTarget = step ? resolveStepFocusTarget(step, engineState.stepIndex) : null;
 
   return (
     <div className="lesson-runner">
@@ -55,6 +59,17 @@ export function LessonRunner() {
       <div className="lesson-runner__progress" aria-hidden="true">
         <div className="lesson-runner__progress-fill" style={{ width: `${progressPct}%` }} />
       </div>
+
+      {!completed ? (
+        <button
+          type="button"
+          className="lesson-runner__dim-toggle"
+          aria-pressed={dimming}
+          onClick={() => setUiPreferences({ lessonFocusDimming: !dimming })}
+        >
+          集中ハイライト：{dimming ? 'オン' : 'オフ'}
+        </button>
+      ) : null}
 
       {courseContext ? (
         <p className="lesson-runner__course-meta">
@@ -101,6 +116,16 @@ export function LessonRunner() {
               <TermText text={step.explanation} />
             </p>
           </div>
+
+          {focusTarget ? (
+            <button
+              type="button"
+              className="lesson-runner__focus-jump"
+              onClick={() => focusLessonTarget(focusTarget.targetIds)}
+            >
+              次の操作対象へフォーカスを移す →
+            </button>
+          ) : null}
 
           {predicateFeedback ? (
             <div

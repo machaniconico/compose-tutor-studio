@@ -1,0 +1,117 @@
+/* スタート画面(ランチャーハブ)。legacy の .onboarding を components レイヤーで上書きする。 */
+@layer components {
+  .onboarding {
+    max-width: 640px;
+    width: 100%;
+    max-height: calc(100vh - 2 * var(--sp-5));
+    max-height: calc(100dvh - 2 * var(--sp-5));
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    line-break: strict;
+    overflow-wrap: anywhere;
+  }
+
+  /* スクロールする縦並びでは、子を縮めない。 */
+  .onboarding > * {
+    flex-shrink: 0;
+  }
+
+  .onboarding__section-title {
+    margin: 0;
+    font-size: 14px;
+    line-height: 1.6;
+  }
+
+  .onboarding__resume-btn {
+    width: 100%;
+    text-align: left;
+    padding: var(--sp-2) var(--sp-3);
+    border-color: var(--accent);
+    line-height: 1.6;
+  }
+
+  .onboarding__templates-section {
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-2);
+  }
+
+  .onboarding__templates {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+    gap: var(--sp-2);
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  .onboarding__template-card {
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    gap: var(--sp-2);
+    padding: var(--sp-3);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    background: var(--bg-panel-2);
+  }
+
+  .onboarding__template-info {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  .onboarding__template-title {
+    font-size: 13px;
+    font-weight: 700;
+    line-height: 1.6;
+  }
+
+  .onboarding__template-meta {
+    font-size: 12px;
+    line-height: 1.6;
+    color: var(--text-dim);
+  }
+
+  .onboarding__template-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--sp-2);
+  }
+
+  .onboarding__template-create {
+    flex: 1;
+  }
+
+  .onboarding__preview-note {
+    margin: 0;
+    font-size: 12px;
+    line-height: 1.6;
+  }
+
+  .onboarding__footer {
+    display: flex;
+    justify-content: flex-end;
+  }
+
+  .onboarding__resume-btn,
+  .onboarding__start,
+  .onboarding__skip,
+  .onboarding__template-create,
+  .onboarding__template-audition {
+    min-height: 44px;
+    min-width: 44px;
+  }
+
+  .onboarding button:focus-visible {
+    outline: 2px solid var(--accent-strong);
+    outline-offset: 2px;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .onboarding button {
+      transition: none;
+    }
+  }
+}

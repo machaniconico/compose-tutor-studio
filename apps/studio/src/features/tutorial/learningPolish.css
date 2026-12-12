@@ -1,3 +1,5 @@
+/* styles.css と同じ legacy レイヤー: 従来の「詳細度→読み込み順」の関係を保つ。 */
+@layer legacy {
 /* Learning, onboarding, and assistant card visual polish (UI-4A) */
 
 .onboarding {
@@ -118,4 +120,128 @@
 .lesson-runner__next-btn:hover {
   background: var(--accent-strong);
   border-color: var(--accent-strong);
+}
+}
+
+/* チュートリアル Focus Mode: 操作対象のリングと番号、対象外パネルの減光。 */
+@layer components {
+  .lesson-runner__dim-toggle,
+  .lesson-runner__focus-jump {
+    min-height: 44px;
+    padding: var(--sp-2) var(--sp-3);
+    font-size: 12px;
+    line-height: 1.6;
+    line-break: strict;
+  }
+
+  .lesson-runner__dim-toggle {
+    align-self: flex-start;
+  }
+
+  .lesson-runner__dim-toggle[aria-pressed='true'],
+  .lesson-runner__focus-jump {
+    border-color: var(--learn);
+  }
+
+  .lesson-runner__dim-toggle:focus-visible,
+  .lesson-runner__focus-jump:focus-visible {
+    outline: 2px solid var(--accent-strong);
+    outline-offset: 2px;
+  }
+
+  [data-lesson-active-target='true'] {
+    position: relative;
+    outline: 2px solid var(--learn);
+    outline-offset: -2px;
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--learn) 28%, transparent);
+  }
+
+  [data-lesson-active-target='true']:focus-visible {
+    outline: 3px solid var(--accent-strong);
+  }
+
+  [data-lesson-active-target='true']::after {
+    content: '手順 ' attr(data-lesson-step-badge);
+    position: absolute;
+    top: 4px;
+    right: 6px;
+    z-index: 5;
+    padding: 1px 7px;
+    border-radius: 999px;
+    background: var(--learn);
+    color: var(--bg-app, #111);
+    font-size: 11px;
+    font-weight: 700;
+    line-height: 1.5;
+    white-space: nowrap;
+    pointer-events: none;
+  }
+
+  /* 小さなボタンは文字を隠さないよう、番号を外側の角へ出す。 */
+  button[data-lesson-active-target='true']::after {
+    top: -9px;
+    right: -6px;
+  }
+
+  /* タブ列は横スクロールで外側が切れるので、番号だけを内側に置く。 */
+  button[role='tab'][data-lesson-active-target='true']::after {
+    content: attr(data-lesson-step-badge);
+    top: 0;
+    right: 0;
+    padding: 0 5px;
+  }
+
+  [data-lesson-focus-dim='on']
+    :is(.transport-bar, .track-list, .chord-lane, .editor-area, .mixer-strip):not(
+      [data-lesson-active-target='true'],
+      :has(
+        [data-lesson-active-target='true'],
+        .chord-popover,
+        [role='dialog'],
+        [role='alertdialog']
+      )
+    ) {
+    opacity: 0.6;
+  }
+
+  /* ポインターやキーボードが入った場所は、すぐ通常の明るさに戻す。 */
+  [data-lesson-focus-dim='on']
+    :is(.transport-bar, .track-list, .chord-lane, .editor-area, .mixer-strip):is(
+      :hover,
+      :focus-within
+    ) {
+    opacity: 1;
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    [data-lesson-active-target='true'] {
+      animation: lesson-target-pulse 2.2s ease-in-out infinite;
+    }
+
+    [data-lesson-focus-dim] :is(.transport-bar, .track-list, .chord-lane, .editor-area, .mixer-strip) {
+      transition: opacity 160ms ease;
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    [data-lesson-active-target='true'] {
+      animation: none;
+      outline-width: 3px;
+      box-shadow: none;
+    }
+  }
+
+  @keyframes lesson-target-pulse {
+    50% {
+      box-shadow: 0 0 0 6px color-mix(in srgb, var(--learn) 12%, transparent);
+    }
+  }
+}
+
+/* 高コントラストでは文字を薄くしない。 */
+@layer overrides {
+  :root[data-theme='high-contrast'][data-lesson-focus-dim='on']
+    :is(.transport-bar, .track-list, .chord-lane, .editor-area, .mixer-strip) {
+    opacity: 1;
+  }
 }

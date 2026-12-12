@@ -1,0 +1,33 @@
+/* 鍵盤上のコード構成音。ルートは塗り、ほかは中抜きで、色に頼らず見分けられる。 */
+@layer components {
+  .piano-key__chord-dot {
+    position: absolute;
+    right: 6px;
+    box-sizing: border-box;
+    width: 5px;
+    height: 5px;
+    border: 1px solid var(--accent-strong);
+    border-radius: 50%;
+    transform: translateY(-50%);
+    pointer-events: none;
+  }
+
+  .piano-key__chord-dot.is-root {
+    width: 7px;
+    height: 7px;
+    background: var(--accent-strong);
+  }
+}
+
+@layer overrides {
+  @media (forced-colors: active) {
+    .piano-key__chord-dot {
+      border-color: CanvasText;
+    }
+
+    .piano-key__chord-dot.is-root {
+      background: CanvasText;
+      forced-color-adjust: none;
+    }
+  }
+}
