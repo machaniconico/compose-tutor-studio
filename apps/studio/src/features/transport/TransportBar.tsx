@@ -6,23 +6,28 @@ import {
   type FormEvent,
   type Ref,
 } from 'react';
+import { setUiPreferences, useUiPreferences } from '../../state/uiPreferences';
 import { MIDI_RECORDING_PLAY_REFUSAL, useStore, type TransportState } from '../../state/store';
 import {
   beatToBarPosition,
   compileMusicalTime,
+  effectiveMasterTrackId,
   MIN_EVENT_DURATION_BEATS,
   type MusicalTimeIndex,
   type MusicalKey,
   type ScaleName,
 } from '@cts/project-model';
 import { initAudioBridge } from '../../audio/playback';
+import { readMeterLevel } from '../../audio/graph';
 import { ProjectMenu } from '../projectMenu/ProjectMenu';
 import { ExportMenu } from '../export/ExportMenu';
 import { VocalCutTool } from '../vocalCut/VocalCutTool';
 import { downloadBlob } from '../export/download';
 import { exportEmergencyProjectBackup } from '../export/emergencyProjectBackup';
 import { SaveControl } from './SaveControl';
+import { FeatureHint } from '../common/FeatureHint';
 import { TapTempoButton } from './TapTempoButton';
+import { Term } from '../common/Term';
 import { studioRuntime } from '../../platform/runtime';
 import { nativeFileGateway } from '../../platform/nativeFileGateway';
 import { pushToast } from '../../state/tutorialBridge';
@@ -51,6 +56,8 @@ type TransportBarProps = {
   onOpenGuide: () => void;
   /** Focus destination after the onboarding is dismissed without starting. */
   guideButtonRef?: Ref<HTMLButtonElement>;
+  /** Open the unified feature search and glossary palette (Ctrl+K). */
+  onOpenQuickSearch?: () => void;
 };
 
 type PlaybackLifecycleControlProps = {
@@ -72,6 +79,62 @@ export function formatMusicalPosition(
   const quarterNotesPerNotatedBeat = 4 / denominator;
   const beatInMeasure = Math.floor(position.beatInBar / quarterNotesPerNotatedBeat) + 1;
   return `${position.bar + 1}.${beatInMeasure}`;
+}
+
+export function formatClockPosition(beat: number, bpm: number): string {
+  const safeBeat = Number.isFinite(beat) ? Math.max(0, beat) : 0;
+  const safeBpm = Number.isFinite(bpm) && bpm > 0 ? bpm : 120;
+  const totalSeconds = (safeBeat * 60) / safeBpm;
+  const mins = Math.floor(totalSeconds / 60);
+  const secs = Math.floor(totalSeconds % 60);
+  const tenths = Math.floor((totalSeconds % 1) * 10);
+  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}.${tenths}`;
+}
+
+function TransportMasterMeter(props: { masterTrackId: string; active: boolean }) {
+  const { masterTrackId, active } = props;
+  const [peak, setPeak] = useState(0);
+  const [clipped, setClipped] = useState(false);
+
+  useEffect(() => {
+    if (!active) {
+      setPeak(0);
+      return;
+    }
+    let raf = 0;
+    const tick = () => {
+      const level = readMeterLevel(masterTrackId);
+      const nextPeak = Math.min(1, Math.max(0, level.peak));
+      setPeak(nextPeak);
+      if (nextPeak >= 0.99) setClipped(true);
+      raf = requestAnimationFrame(tick);
+    };
+    raf = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(raf);
+  }, [active, masterTrackId]);
+
+  const pct = Math.round(peak * 100);
+  const isHot = peak >= 0.82;
+
+  return (
+    <button
+      type="button"
+      className={`transport-meter${clipped ? ' is-clipped' : ''}`}
+      title={clipped ? 'マスター出力がクリップしました（クリックで警告をリセット）' : 'マスター出力レベル'}
+      aria-label={clipped ? 'マスター出力クリップ警告をリセット' : `マスター出力レベル ${pct}%`}
+      onClick={() => setClipped(false)}
+    >
+      <span className="transport-meter__track" aria-hidden="true">
+        <span
+          className={`transport-meter__fill${isHot ? ' is-hot' : ''}`}
+          style={{ width: `${pct}%` }}
+        />
+      </span>
+      <span className="transport-meter__clip" aria-hidden="true">
+        {clipped ? 'CLIP' : 'OUT'}
+      </span>
+    </button>
+  );
 }
 
 export function formatLoopRangeSummary(
@@ -408,6 +471,7 @@ export function PunchRangeControl({
         <span>範囲</span>
         <output>{summary}</output>
       </button>
+      <FeatureHint id="punchRecording" />
     </div>
   );
 }
@@ -671,7 +735,26 @@ export function PlaybackLifecycleControl({
 }
 
 /** Top transport + project metadata bar. */
-export function TransportBar({ onOpenGuide, guideButtonRef }: TransportBarProps) {
+/** 900px 以下でステータスバーが隠れる間も、表示密度(かんたん/標準)を切り替えられる小さなボタン。 */
+export function TransportDensityToggle() {
+  const isSimple = useUiPreferences().densityMode === 'simple';
+  return (
+    <button
+      type="button"
+      className="transport-bar__density-btn"
+      aria-pressed={isSimple}
+      aria-label={isSimple ? '表示モード切り替え(いまはかんたん表示)' : '表示モード切り替え(いまは標準表示)'}
+      title={isSimple
+        ? 'クリックすると、すべての機能が見える標準表示に切り替わります'
+        : 'クリックすると、よく使う機能だけのかんたん表示に切り替わります'}
+      onClick={() => setUiPreferences({ densityMode: isSimple ? 'standard' : 'simple' })}
+    >
+      {isSimple ? 'かんたん' : '標準'}
+    </button>
+  );
+}
+
+export function TransportBar({ onOpenGuide, guideButtonRef, onOpenQuickSearch }: TransportBarProps) {
   const project = useStore((s) => s.project);
   const transport = useStore((s) => s.transport);
   const isActive = transport.phase !== 'stopped';
@@ -700,6 +783,8 @@ export function TransportBar({ onOpenGuide, guideButtonRef }: TransportBarProps)
   const [emergencyExportBusy, setEmergencyExportBusy] = useState(false);
   const [recordingOpen, setRecordingOpen] = useState(false);
   const [transposeOpen, setTransposeOpen] = useState(false);
+  const [positionMode, setPositionMode] = useState<'bars' | 'clock'>('bars');
+  const masterTrackId = effectiveMasterTrackId(project);
   const [loopRangeDraft, setLoopRangeDraft] = useState<{
     startValue: string;
     endValue: string;
@@ -886,150 +971,175 @@ export function TransportBar({ onOpenGuide, guideButtonRef }: TransportBarProps)
           はじめてガイド
         </button>
 
-        <span className="transport-bar__sep" aria-hidden="true" />
-
-        <PlaybackLifecycleControl
-          transport={transport}
-          onPlay={play}
-          onStop={stop}
-          playDisabled={recordingControlsLocked || midiRecordingActive}
-          playDisabledReason={midiRecordingActive ? MIDI_RECORDING_PLAY_REFUSAL : undefined}
-        />
-
-        <RecordingOpenControl
-          armedTrackName={armedAudioTrack?.name ?? null}
-          punchEnabled={transport.punchEnabled}
-          disabled={projectOperationBusy || audioRecordingOperationId !== null}
-          onOpen={() => setRecordingOpen(true)}
-        />
-
-        <button
-          type="button"
-          aria-label="先頭へ戻す"
-          disabled={isActive && transport.positionBeat === 0}
-          onClick={() => stop(true)}
-        >
-          先頭へ
-        </button>
-
-        <LoopRangeControl
-          enabled={transport.loopEnabled}
-          expanded={loopRangeDraft !== null}
-          disabled={recordingControlsLocked}
-          summary={loopRangeSummary}
-          onToggle={toggleLoop}
-          onEdit={openLoopRangeEditor}
-        />
-
-        <PunchRangeControl
-          enabled={transport.punchEnabled}
-          expanded={punchRangeDraft !== null}
-          disabled={punchControlsLocked}
-          summary={punchRangeSummary}
-          preRollBeats={transport.punchPreRollBeats}
-          postRollBeats={transport.punchPostRollBeats}
-          onToggle={togglePunch}
-          onEdit={openPunchRangeEditor}
-        />
-
-        <button
-          type="button"
-          className={transport.metronome ? 'is-active' : ''}
-          aria-pressed={transport.metronome}
-          disabled={recordingControlsLocked}
-          onClick={() => toggleMetronome()}
-        >
-          メトロノーム
-        </button>
-
-        <div className="position-display" aria-label="再生位置">
-          {formatMusicalPosition(musicalTime, transport.positionBeat)}
-        </div>
-
-        <span className="transport-bar__sep" aria-hidden="true" />
-
-        <div className="field">
-          <label htmlFor="bpm-input">BPM</label>
-          <input
-            id="bpm-input"
-            type="number"
-            min={20}
-            max={300}
-            value={project.bpm}
-            disabled={recordingControlsLocked}
-            onChange={(e) => setBpm(Number(e.target.value) || project.bpm)}
+        <div className="transport-bar__group" role="group" aria-label="再生・録音">
+          <PlaybackLifecycleControl
+            transport={transport}
+            onPlay={play}
+            onStop={stop}
+            playDisabled={recordingControlsLocked || midiRecordingActive}
+            playDisabledReason={midiRecordingActive ? MIDI_RECORDING_PLAY_REFUSAL : undefined}
           />
-          <TapTempoButton disabled={recordingControlsLocked} />
-        </div>
 
-        <div className="field">
-          <label htmlFor="key-select">キー</label>
-          <select
-            id="key-select"
-            value={project.key}
-            disabled={recordingControlsLocked}
-            onChange={(e) => setKey(e.target.value as MusicalKey)}
+          <RecordingOpenControl
+            armedTrackName={armedAudioTrack?.name ?? null}
+            punchEnabled={transport.punchEnabled}
+            disabled={projectOperationBusy || audioRecordingOperationId !== null}
+            onOpen={() => setRecordingOpen(true)}
+          />
+
+          <button
+            type="button"
+            aria-label="先頭へ戻す"
+            disabled={isActive && transport.positionBeat === 0}
+            onClick={() => stop(true)}
           >
-            {KEYS.map((k) => (
-              <option key={k} value={k}>
-                {k}
-              </option>
-            ))}
-          </select>
-        </div>
+            先頭へ
+          </button>
 
-        <div className="field">
-          <label htmlFor="scale-select">スケール</label>
-          <select
-            id="scale-select"
-            value={project.scale}
+          <LoopRangeControl
+            enabled={transport.loopEnabled}
+            expanded={loopRangeDraft !== null}
             disabled={recordingControlsLocked}
-            onChange={(e) => setScale(e.target.value as ScaleName)}
+            summary={loopRangeSummary}
+            onToggle={toggleLoop}
+            onEdit={openLoopRangeEditor}
+          />
+
+          <PunchRangeControl
+            enabled={transport.punchEnabled}
+            expanded={punchRangeDraft !== null}
+            disabled={punchControlsLocked}
+            summary={punchRangeSummary}
+            preRollBeats={transport.punchPreRollBeats}
+            postRollBeats={transport.punchPostRollBeats}
+            onToggle={togglePunch}
+            onEdit={openPunchRangeEditor}
+          />
+
+          <button
+            type="button"
+            className={transport.metronome ? 'is-active' : ''}
+            aria-pressed={transport.metronome}
+            disabled={recordingControlsLocked}
+            onClick={() => toggleMetronome()}
           >
-            {SCALES.map((s) => (
-              <option key={s.value} value={s.value}>
-                {s.label}
-              </option>
-            ))}
-          </select>
+            メトロノーム
+          </button>
+
+          <button
+            type="button"
+            className="position-display"
+            aria-label="再生位置"
+            title="クリックで「小節.拍」と「分:秒」表示を切替"
+            onClick={() => setPositionMode((prev) => (prev === 'bars' ? 'clock' : 'bars'))}
+          >
+            {positionMode === 'bars'
+              ? formatMusicalPosition(musicalTime, transport.positionBeat)
+              : formatClockPosition(transport.positionBeat, project.bpm)}
+          </button>
+
+          {masterTrackId ? (
+            <TransportMasterMeter masterTrackId={masterTrackId} active={isActive} />
+          ) : null}
         </div>
 
-        <button
-          type="button"
-          disabled={recordingControlsLocked}
-          aria-label="曲全体を移調"
-          title="曲全体を移調: ノートとコードをまとめて高く・低くします(ドラムと録音した音声は動きません)"
-          onClick={() => setTransposeOpen(true)}
-        >
-          ±
-        </button>
+        <div className="transport-bar__group" role="group" aria-label="曲の設定と履歴">
+          <div className="field">
+            <label htmlFor="bpm-input"><Term id="bpm" focusable={false}>BPM</Term></label>
+            <input
+              id="bpm-input"
+              type="number"
+              min={20}
+              max={300}
+              value={project.bpm}
+              disabled={recordingControlsLocked}
+              onChange={(e) => setBpm(Number(e.target.value) || project.bpm)}
+            />
+            <TapTempoButton disabled={recordingControlsLocked} />
+          </div>
 
-        <button type="button" disabled={!canUndo} onClick={() => undo()}>
-          元に戻す
-        </button>
-        <button type="button" disabled={!canRedo} onClick={() => redo()}>
-          やり直す
-        </button>
+          <div className="field">
+            <label htmlFor="key-select"><Term id="key" focusable={false}>キー</Term></label>
+            <select
+              id="key-select"
+              value={project.key}
+              disabled={recordingControlsLocked}
+              onChange={(e) => setKey(e.target.value as MusicalKey)}
+            >
+              {KEYS.map((k) => (
+                <option key={k} value={k}>
+                  {k}
+                </option>
+              ))}
+            </select>
+          </div>
 
-        <span className="transport-bar__sep" aria-hidden="true" />
+          <div className="field">
+            <label htmlFor="scale-select"><Term id="scale" focusable={false}>スケール</Term></label>
+            <select
+              id="scale-select"
+              value={project.scale}
+              disabled={recordingControlsLocked}
+              onChange={(e) => setScale(e.target.value as ScaleName)}
+            >
+              {SCALES.map((s) => (
+                <option key={s.value} value={s.value}>
+                  {s.label}
+                </option>
+              ))}
+            </select>
+          </div>
 
-        <input
-          className="transport-bar__title"
-          aria-label="プロジェクト名"
-          value={project.title}
-          disabled={recordingControlsLocked}
-          onChange={(e) => setTitle(e.target.value)}
-        />
+          <button
+            type="button"
+            disabled={recordingControlsLocked}
+            aria-label="曲全体を移調"
+            title="曲全体を移調: ノートとコードをまとめて高く・低くします(ドラムと録音した音声は動きません)"
+            onClick={() => setTransposeOpen(true)}
+          >
+            ±
+          </button>
 
-        <SaveControl
-          state={saveState}
-          onSave={saveToLocalStorage}
-          onEmergencyExport={exportEmergencyBackup}
-          emergencyExportBusy={emergencyExportBusy}
-        />
+          <button type="button" disabled={!canUndo} onClick={() => undo()}>
+            元に戻す
+          </button>
+          <button type="button" disabled={!canRedo} onClick={() => redo()}>
+            やり直す
+          </button>
+        </div>
 
-        <ExportMenu />
-        <VocalCutTool />
+        <div className="transport-bar__group" role="group" aria-label="ファイルと検索">
+          <input
+            className="transport-bar__title"
+            aria-label="プロジェクト名"
+            value={project.title}
+            disabled={recordingControlsLocked}
+            onChange={(e) => setTitle(e.target.value)}
+          />
+
+          <SaveControl
+            state={saveState}
+            onSave={saveToLocalStorage}
+            onEmergencyExport={exportEmergencyBackup}
+            emergencyExportBusy={emergencyExportBusy}
+          />
+
+          <ExportMenu />
+          <VocalCutTool />
+          <TransportDensityToggle />
+          {onOpenQuickSearch ? (
+            <button
+              type="button"
+              className="transport-bar__search-btn"
+              aria-label="機能や用語を検索"
+              title="機能や用語を検索 (Ctrl+K / ⌘K)"
+              onClick={onOpenQuickSearch}
+            >
+              <span aria-hidden="true">⌕</span>
+              <span className="transport-bar__search-label"> 検索</span>
+            </button>
+          ) : null}
+        </div>
         </div>
       </header>
       {transposeOpen ? <TransposeSongDialog project={project} onClose={() => setTransposeOpen(false)} /> : null}

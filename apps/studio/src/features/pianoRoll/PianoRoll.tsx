@@ -17,6 +17,8 @@ import {
   compileMusicalTime,
   resolveClipContent,
   type Clip,
+  type MidiControlPoint,
+  type MidiControlType,
   type MusicalTimeIndex,
   type NoteEvent,
   type Project,
@@ -25,6 +27,7 @@ import { midiToNoteName } from '@cts/theory-engine';
 import { pxPerBeat } from '../timeline';
 import { isAnyDialogOpen } from '../common/dialogState';
 import { canHandleShortcut, matchShortcut } from '../common/keymap';
+import { FeatureHint } from '../common/FeatureHint';
 import { useScaleInfo } from './useScaleInfo';
 import { collectGhostNotes } from './ghostNotes';
 import { classifyNote, noteColorLabel } from './noteColor';
@@ -56,6 +59,12 @@ import {
   removeNotes,
 } from '../../state/editorActions';
 import { NoteGroovePopover } from './NoteGroovePopover';
+import { ControllerLane, MIDI_CONTROL_LANE_META } from './ControllerLane';
+import {
+  CONTROLLER_LANE_BOUNDS,
+  PANEL_RESIZE_STEP,
+  usePanelLayout,
+} from '../common/usePanelLayout';
 import { noteExceedsRepeatLimitReason } from '../../state/repeatClipLimit';
 import { clearRecentPerformance } from '../../state/retrospectiveCapture';
 import { stepInputBack, stepInputPlay, stepInputRest, stopStepInput, useStepInput } from '../../state/stepInput';
@@ -71,6 +80,7 @@ import {
 } from '../../state/noteEditActions';
 import { getNoteClipboard, useNoteClipboard } from '../../state/noteClipboard';
 import { nudgeSelectedNotes } from '../../state/noteToolActions';
+import { IconCut, IconPaste, IconPasteInPlace } from '../common/Icons';
 
 /** 矢印キーで動かす半音の数(↑↓ = 1 半音、Shift+↑↓ = 1 オクターブ)。 */
 const ARROW_SEMITONES: Readonly<Record<string, number>> = {
@@ -179,7 +189,37 @@ type MarqueeDragState = {
   selectionBefore: string[];
 };
 
-type DragState = NoteDragState | MarqueeDragState;
+type DrawDragState = {
+  kind: 'draw';
+  pointerId: number;
+  clipId: string;
+  clipLengthBeats: number;
+  startBeat: number;
+  pitch: number;
+  durationBeats: number;
+  ppb: number;
+  gridSnap: number;
+};
+
+type DragState = NoteDragState | MarqueeDragState | DrawDragState;
+
+type PianoRollTool = 'smart' | 'pencil' | 'eraser' | 'select';
+const PIANO_ROLL_TOOL_STORAGE_KEY = 'cts.pianoRollTool';
+
+function loadPianoRollTool(): PianoRollTool {
+  try {
+    const saved =
+      typeof localStorage !== 'undefined'
+        ? localStorage.getItem(PIANO_ROLL_TOOL_STORAGE_KEY)
+        : null;
+    if (saved === 'smart' || saved === 'pencil' || saved === 'eraser' || saved === 'select') {
+      return saved;
+    }
+  } catch {
+    // Ignore storage errors in sandboxed contexts.
+  }
+  return 'smart';
+}
 
 type NoteGesturePreview = {
   mode: 'replace' | 'duplicate';
@@ -432,9 +472,23 @@ export function PianoRoll() {
   const clip = findClip(project, editor.selectedClipId);
   const scaleInfo = useScaleInfo(project);
   const coarsePointer = useCoarsePointer();
-  const rowHeight = coarsePointer ? COARSE_ROW_HEIGHT : FINE_ROW_HEIGHT;
+  const baseRowHeight = coarsePointer ? COARSE_ROW_HEIGHT : FINE_ROW_HEIGHT;
+  const [verticalZoomDelta, setVerticalZoomDelta] = useState(0);
+  const rowHeight = Math.max(12, Math.min(34, baseRowHeight + verticalZoomDelta));
   const noteInset = coarsePointer ? 0 : 1;
 
+  const [tool, setToolState] = useState<PianoRollTool>(() => loadPianoRollTool());
+  const setTool = useCallback((next: PianoRollTool) => {
+    setToolState(next);
+    try {
+      if (typeof localStorage !== 'undefined') {
+        localStorage.setItem(PIANO_ROLL_TOOL_STORAGE_KEY, next);
+      }
+    } catch {
+      // Ignore storage errors.
+    }
+  }, []);
+  const [followPlayhead, setFollowPlayhead] = useState(true);
   const [gridSnap, setGridSnap] = useState(1);
   const [marquee, setMarquee] = useState<{ x: number; y: number; w: number; h: number } | null>(
     null,
@@ -460,6 +514,7 @@ export function PianoRoll() {
     useState<PendingKeyboardFocus | null>(null);
   const gridRef = useRef<HTMLDivElement | null>(null);
   const rootRef = useRef<HTMLDivElement | null>(null);
+  const scrollRef = useRef<HTMLDivElement | null>(null);
   const dragRef = useRef<DragState | null>(null);
   const noteRefs = useRef(new Map<string, HTMLButtonElement>());
   const keyboardInstructionsId = useId();
@@ -742,11 +797,53 @@ export function PianoRoll() {
     [],
   );
 
+  const insertNoteAtGridCoords = useCallback(
+    (x: number, y: number) => {
+      if (!clip || clip.type !== 'midi') return;
+      const durationBeats = Math.min(gridSnap, clip.lengthBeats);
+      const maximumStart = Math.max(0, clip.lengthBeats - durationBeats);
+      const beat = Math.min(maximumStart, snapBeat(xToBeat(x, ppb), gridSnap));
+      let pitch = clampPitch(yToPitch(y, rowHeight));
+      if (editor.scaleSnap) pitch = clampPitch(snapPitchToPitchClasses(pitch, scaleInfo.scalePcs));
+      const repeatReason = noteExceedsRepeatLimitReason(
+        useStore.getState().project,
+        clip.id,
+        beat,
+        durationBeats,
+      );
+      if (repeatReason !== null) {
+        setEditMessage(repeatReason);
+        setKeyboardAnnouncement(repeatReason);
+        return;
+      }
+      const beforeIds = new Set((clip.notes ?? []).map((note) => note.id));
+      addNote(clip.id, {
+        pitch,
+        startBeat: beat,
+        durationBeats,
+        velocity: DEFAULT_VELOCITY,
+      });
+      const committedClip = findClip(useStore.getState().project, clip.id);
+      const created = committedClip?.notes?.find((note) => !beforeIds.has(note.id));
+      if (created) {
+        previewNote(instrumentForClip(useStore.getState().project, clip.id), created.pitch);
+        selectNotes([created.id]);
+        setKeyboardNoteId(created.id);
+        setPendingKeyboardFocus({ kind: 'note', noteId: created.id });
+      }
+    },
+    [addNote, clip, editor.scaleSnap, gridSnap, ppb, rowHeight, scaleInfo.scalePcs, selectNotes],
+  );
+
   const onNotePointerDown = useCallback(
     (e: React.PointerEvent<HTMLButtonElement>, note: NoteEvent) => {
       if (!clip || dragRef.current || !e.isPrimary || e.button !== 0) return;
       e.stopPropagation();
       e.preventDefault();
+      if (tool === 'eraser') {
+        removeNotes(clip.id, [note.id]);
+        return;
+      }
       setKeyboardNoteId(note.id);
       e.currentTarget.focus({ preventScroll: true });
       const isResize =
@@ -811,6 +908,7 @@ export function PianoRoll() {
       scaleInfo.scalePcs,
       selectNotes,
       selected,
+      tool,
       visibleNotes,
     ],
   );
@@ -819,6 +917,44 @@ export function PianoRoll() {
     (e: React.PointerEvent) => {
       if (dragRef.current || !e.isPrimary || e.button !== 0) return;
       const { x, y } = boundedGridPoint(e);
+      if (tool === 'pencil') {
+        if (!clip || clip.type !== 'midi') return;
+        const durationBeats = Math.min(gridSnap, clip.lengthBeats);
+        const maximumStart = Math.max(0, clip.lengthBeats - durationBeats);
+        const startBeat = Math.min(maximumStart, Math.max(0, snapBeat(xToBeat(x, ppb), gridSnap)));
+        let pitch = clampPitch(yToPitch(y, rowHeight));
+        if (editor.scaleSnap) pitch = clampPitch(snapPitchToPitchClasses(pitch, scaleInfo.scalePcs));
+        previewNote(instrumentForClip(useStore.getState().project, clip.id), pitch);
+        if (!capturePointer(e.currentTarget as HTMLElement, e.pointerId)) {
+          insertNoteAtGridCoords(x, y);
+          return;
+        }
+        dragRef.current = {
+          kind: 'draw',
+          pointerId: e.pointerId,
+          clipId: clip.id,
+          clipLengthBeats: clip.lengthBeats,
+          startBeat,
+          pitch,
+          durationBeats,
+          ppb,
+          gridSnap,
+        };
+        setNotePreview({
+          mode: 'duplicate',
+          notes: [
+            {
+              id: '__draw-preview__',
+              pitch,
+              startBeat,
+              durationBeats,
+              velocity: DEFAULT_VELOCITY,
+            },
+          ],
+        });
+        return;
+      }
+      if (tool === 'eraser') return;
       if (!capturePointer(e.currentTarget as HTMLElement, e.pointerId)) return;
       dragRef.current = {
         kind: 'marquee',
@@ -830,7 +966,18 @@ export function PianoRoll() {
       };
       setMarquee({ x, y, w: 0, h: 0 });
     },
-    [boundedGridPoint, liveSelectedNoteIds],
+    [
+      boundedGridPoint,
+      clip,
+      editor.scaleSnap,
+      gridSnap,
+      insertNoteAtGridCoords,
+      liveSelectedNoteIds,
+      ppb,
+      rowHeight,
+      scaleInfo.scalePcs,
+      tool,
+    ],
   );
 
   const onPointerMove = useCallback(
@@ -851,6 +998,32 @@ export function PianoRoll() {
       }
       if (e.pointerId !== drag.pointerId) return;
       setHoverCell(null);
+      if (drag.kind === 'draw') {
+        const { x } = boundedGridPoint(e);
+        const rawEnd = xToBeat(x, drag.ppb);
+        const snappedEnd = e.shiftKey
+          ? rawEnd
+          : Math.max(drag.startBeat + drag.gridSnap, snapBeat(rawEnd, drag.gridSnap));
+        const maxDur = Math.max(MIN_EVENT_DURATION_BEATS, drag.clipLengthBeats - drag.startBeat);
+        const nextDur = Math.max(
+          MIN_EVENT_DURATION_BEATS,
+          Math.min(maxDur, snappedEnd - drag.startBeat),
+        );
+        drag.durationBeats = nextDur;
+        setNotePreview({
+          mode: 'duplicate',
+          notes: [
+            {
+              id: '__draw-preview__',
+              pitch: drag.pitch,
+              startBeat: drag.startBeat,
+              durationBeats: nextDur,
+              velocity: DEFAULT_VELOCITY,
+            },
+          ],
+        });
+        return;
+      }
       if (drag.kind === 'marquee') {
         const { x, y } = boundedGridPoint(e);
         const rect = normalizeRect(drag.originX, drag.originY, x, y);
@@ -873,6 +1046,36 @@ export function PianoRoll() {
     dragRef.current = null;
     setMarquee(null);
     setNotePreview(null);
+
+    if (drag.kind === 'draw') {
+      const repeatReason = noteExceedsRepeatLimitReason(
+        useStore.getState().project,
+        drag.clipId,
+        drag.startBeat,
+        drag.durationBeats,
+      );
+      if (repeatReason !== null) {
+        setEditMessage(repeatReason);
+        setKeyboardAnnouncement(repeatReason);
+        return;
+      }
+      const beforeClip = findClip(useStore.getState().project, drag.clipId);
+      const beforeIds = new Set((beforeClip?.notes ?? []).map((note) => note.id));
+      addNote(drag.clipId, {
+        pitch: drag.pitch,
+        startBeat: drag.startBeat,
+        durationBeats: drag.durationBeats,
+        velocity: DEFAULT_VELOCITY,
+      });
+      const committedClip = findClip(useStore.getState().project, drag.clipId);
+      const created = committedClip?.notes?.find((note) => !beforeIds.has(note.id));
+      if (created) {
+        selectNotes([created.id]);
+        setKeyboardNoteId(created.id);
+        setPendingKeyboardFocus({ kind: 'note', noteId: created.id });
+      }
+      return;
+    }
 
     if (drag.kind === 'marquee') {
       const { x, y } = boundedGridPoint(e);
@@ -945,7 +1148,7 @@ export function PianoRoll() {
       dragRef.current = null;
       setMarquee(null);
       setNotePreview(null);
-      if (drag.kind !== 'marquee') selectNotes(drag.selectionBefore);
+      if (drag.kind === 'move' || drag.kind === 'resize') selectNotes(drag.selectionBefore);
     },
     [selectNotes],
   );
@@ -961,7 +1164,7 @@ export function PianoRoll() {
       dragRef.current = null;
       setMarquee(null);
       setNotePreview(null);
-      if (drag.kind !== 'marquee') selectNotes(drag.selectionBefore);
+      if (drag.kind === 'move' || drag.kind === 'resize') selectNotes(drag.selectionBefore);
     }
     window.addEventListener('keydown', onEscape, true);
     return () => window.removeEventListener('keydown', onEscape, true);
@@ -969,47 +1172,68 @@ export function PianoRoll() {
 
   const onGridDoubleClick = useCallback(
     (e: React.MouseEvent) => {
-      if (!clip || clip.type !== 'midi') return;
+      if (tool === 'eraser' || tool === 'pencil') return;
       const { x, y } = localPoint(e);
-      const durationBeats = Math.min(gridSnap, clip.lengthBeats);
-      const maximumStart = Math.max(0, clip.lengthBeats - durationBeats);
-      const beat = Math.min(maximumStart, snapBeat(xToBeat(x, ppb), gridSnap));
-      let pitch = clampPitch(yToPitch(y, rowHeight));
-      if (editor.scaleSnap) pitch = clampPitch(snapPitchToPitchClasses(pitch, scaleInfo.scalePcs));
-      const repeatReason = noteExceedsRepeatLimitReason(useStore.getState().project, clip.id, beat, durationBeats);
-      if (repeatReason !== null) {
-        setEditMessage(repeatReason);
-        setKeyboardAnnouncement(repeatReason);
+      insertNoteAtGridCoords(x, y);
+    },
+    [insertNoteAtGridCoords, localPoint, tool],
+  );
+
+  // DAW-standard wheel gestures: Ctrl/Cmd+Wheel = horizontal zoom, Alt+Wheel = vertical zoom,
+  // Shift+Wheel = horizontal scroll.
+  useEffect(() => {
+    const scroller = scrollRef.current;
+    if (!scroller) return;
+    const onWheel = (event: WheelEvent) => {
+      if (event.ctrlKey || event.metaKey) {
+        event.preventDefault();
+        const delta = event.deltaY < 0 ? 0.25 : -0.25;
+        const currentZoom = useStore.getState().editor.zoomX;
+        const nextZoom = Math.max(0.5, Math.min(4, Math.round((currentZoom + delta) * 4) / 4));
+        if (nextZoom === currentZoom) return;
+        const rect = scroller.getBoundingClientRect();
+        const pointerOffsetX = event.clientX - rect.left;
+        const beatUnderPointer =
+          (scroller.scrollLeft + pointerOffsetX) / pxPerBeat(currentZoom);
+        setZoomX(nextZoom);
+        requestAnimationFrame(() => {
+          scroller.scrollLeft = Math.max(
+            0,
+            beatUnderPointer * pxPerBeat(nextZoom) - pointerOffsetX,
+          );
+        });
         return;
       }
-      const beforeIds = new Set((clip.notes ?? []).map((note) => note.id));
-      addNote(clip.id, {
-        pitch,
-        startBeat: beat,
-        durationBeats,
-        velocity: DEFAULT_VELOCITY,
-      });
-      const committedClip = findClip(useStore.getState().project, clip.id);
-      const created = committedClip?.notes?.find((note) => !beforeIds.has(note.id));
-      if (created) {
-        previewNote(instrumentForClip(useStore.getState().project, clip.id), created.pitch);
-        selectNotes([created.id]);
-        setKeyboardNoteId(created.id);
-        setPendingKeyboardFocus({ kind: 'note', noteId: created.id });
+      if (event.altKey) {
+        event.preventDefault();
+        const step = event.deltaY < 0 ? 2 : -2;
+        setVerticalZoomDelta((prev) => Math.max(-6, Math.min(16, prev + step)));
+        return;
       }
-    },
-    [
-      addNote,
-      clip,
-      editor.scaleSnap,
-      gridSnap,
-      localPoint,
-      ppb,
-      rowHeight,
-      scaleInfo.scalePcs,
-      selectNotes,
-    ],
-  );
+      if (event.shiftKey && Math.abs(event.deltaY) > 0 && Math.abs(event.deltaX) === 0) {
+        event.preventDefault();
+        scroller.scrollLeft += event.deltaY;
+      }
+    };
+    scroller.addEventListener('wheel', onWheel, { passive: false });
+    return () => scroller.removeEventListener('wheel', onWheel);
+  }, [setZoomX]);
+
+  // Keep the playhead visible during playback when Follow Playhead is enabled.
+  useEffect(() => {
+    if (!followPlayhead || transportPhase !== 'playing') return;
+    const scroller = scrollRef.current;
+    if (!scroller) return;
+    const localBeat = positionBeat - clipStartBeat;
+    if (localBeat < 0 || localBeat > lengthBeats) return;
+    const playheadX = beatToX(localBeat, ppb);
+    const margin = Math.min(80, scroller.clientWidth * 0.2);
+    if (playheadX > scroller.scrollLeft + scroller.clientWidth - margin) {
+      scroller.scrollLeft = Math.max(0, playheadX - scroller.clientWidth * 0.25);
+    } else if (playheadX < scroller.scrollLeft) {
+      scroller.scrollLeft = Math.max(0, playheadX - margin);
+    }
+  }, [clipStartBeat, followPlayhead, lengthBeats, positionBeat, ppb, transportPhase]);
 
   const keyboardSnapshotFor = useCallback(
     (note: NoteEvent): NoteEvent[] => {
@@ -1436,21 +1660,84 @@ export function PianoRoll() {
             ))}
           </select>
         </label>
+        <div className="pr__tools" role="group" aria-label="編集ツール">
+          {(
+            [
+              { id: 'smart', label: 'スマート', title: '標準操作（ドラッグ移動・ダブルクリック追加・範囲選択）' },
+              { id: 'pencil', label: '鉛筆', title: 'クリックした位置にすぐ音を置く' },
+              { id: 'eraser', label: '消しゴム', title: 'クリックした音を消す' },
+              { id: 'select', label: '選択', title: 'ドラッグで範囲選択' },
+            ] as const
+          ).map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              className={`pr__tool-btn${tool === item.id ? ' is-active' : ''}`}
+              aria-pressed={tool === item.id}
+              title={item.title}
+              onClick={() => setTool(item.id)}
+            >
+              {item.label}
+            </button>
+          ))}
+        </div>
         <div className="pr__zoom" role="group" aria-label="横ズーム">
           <button
             type="button"
             onClick={() => setZoomX(Math.max(0.5, editor.zoomX - 0.25))}
             aria-label="ズームアウト"
+            title="ズームアウト（Ctrl+ホイール）"
           >
             −
           </button>
-          <span className="pr__zoom-val">{Math.round(editor.zoomX * 100)}%</span>
+          <span
+            className="pr__zoom-val"
+            title="ダブルクリックで100%へ戻す（Ctrl+ホイールで横ズーム / Alt+ホイールで縦ズーム）"
+            onDoubleClick={() => {
+              setZoomX(1);
+              setVerticalZoomDelta(0);
+            }}
+          >
+            {Math.round(editor.zoomX * 100)}%
+          </span>
           <button
             type="button"
             onClick={() => setZoomX(Math.min(4, editor.zoomX + 0.25))}
             aria-label="ズームイン"
+            title="ズームイン（Ctrl+ホイール）"
           >
             ＋
+          </button>
+          <button
+            type="button"
+            className={`pr__follow-btn${followPlayhead ? ' is-active' : ''}`}
+            aria-pressed={followPlayhead}
+            aria-label="再生位置を追従"
+            title="再生中に画面を自動スクロールして再生位置を追従"
+            onClick={() => setFollowPlayhead((prev) => !prev)}
+          >
+            追従
+          </button>
+          <button
+            type="button"
+            className="pr__fit-btn"
+            aria-label="音の高さへスクロール"
+            title="クリップ内の音の高さへ中央スクロール"
+            onClick={() => {
+              const scroller = scrollRef.current;
+              if (!scroller) return;
+              const targetMidi =
+                visibleNotes.length > 0
+                  ? Math.round(
+                      visibleNotes.reduce((sum, n) => sum + n.pitch, 0) / visibleNotes.length,
+                    )
+                  : 60;
+              const rowIndex = Math.max(0, Math.min(rows.length - 1, PIANO_HIGH_MIDI - targetMidi));
+              const targetY = Math.max(0, rowIndex * rowHeight - scroller.clientHeight / 2);
+              scroller.scrollTop = targetY;
+            }}
+          >
+            ↕
           </button>
         </div>
         <div className="pr__zoom" role="group" aria-label="クリップボード">
@@ -1474,7 +1761,7 @@ export function PianoRoll() {
             title="選んだ音を切り取り(Ctrl+X / Mac は Cmd+X)"
             onClick={cutSelection}
           >
-            ✂
+            <IconCut />
           </button>
           <button
             type="button"
@@ -1485,7 +1772,7 @@ export function PianoRoll() {
             title="貼り付け(Ctrl+V)。再生ヘッドがこのクリップの中なら、いちばん早い音を再生ヘッドの位置に置きます。外なら、コピーした時と同じ位置に置きます"
             onClick={() => pasteNotes('auto')}
           >
-            📋
+            <IconPaste />
           </button>
           <button
             type="button"
@@ -1496,7 +1783,7 @@ export function PianoRoll() {
             title="元の位置に貼り付け(Ctrl+Shift+V)。再生ヘッドの位置にかかわらず、コピーした時と同じ位置(クリップの先頭から数えた位置)に貼り付けます"
             onClick={() => pasteNotes('original')}
           >
-            📋↺
+            <IconPasteInPlace />
           </button>
         </div>
         <NoteGroovePopover
@@ -1638,6 +1925,7 @@ export function PianoRoll() {
             />
             <span title="コードの音・スケールの音・スケールの外の音を色と記号で分けます">役割色</span>
           </label>
+          <FeatureHint id="scaleSnapAndRole" />
         </div>
         <button
           type="button"
@@ -1686,7 +1974,7 @@ export function PianoRoll() {
         ) : null}
       </div>
 
-      <div className="pr__scroll">
+      <div className="pr__scroll" ref={scrollRef}>
         {hoverCell && clip ? (() => {
           const info = describePianoRollHoverCell({
             pitch: hoverCell.pitch,
@@ -1767,10 +2055,11 @@ export function PianoRoll() {
           {rows.map((midi, i) => {
             const pc = ((midi % 12) + 12) % 12;
             const inScale = scaleInfo.scalePcs.has(pc);
+            const isBlack = pc === 1 || pc === 3 || pc === 6 || pc === 8 || pc === 10;
             return (
               <div
                 key={midi}
-                className={`pr__row${inScale ? ' is-scale' : ''}`}
+                className={`pr__row${inScale ? ' is-scale' : ''}${isBlack ? ' is-black' : ''}`}
                 style={{ top: i * rowHeight, height: rowHeight }}
               />
             );
@@ -1920,6 +2209,7 @@ export function PianoRoll() {
                 )
               : null;
             const roleText = role && role.label !== '' ? noteColorLabel(role, 'beginner') : '';
+            const noteWidth = Math.max(4, displayedNote.durationBeats * ppb - 1);
             return (
               <button
                 type="button"
@@ -1936,11 +2226,16 @@ export function PianoRoll() {
                 style={{
                   top: i * rowHeight + noteInset,
                   left: displayedNote.startBeat * ppb,
-                  width: Math.max(4, displayedNote.durationBeats * ppb - 1),
+                  width: noteWidth,
                   height: rowHeight - noteInset * 2,
                   opacity: 0.45 + (displayedNote.velocity / 127) * 0.55,
                 }}
                 onPointerDown={(e) => onNotePointerDown(e, note)}
+                onContextMenu={(event) => {
+                  event.preventDefault();
+                  event.stopPropagation();
+                  removeNotes(clip.id, [note.id]);
+                }}
                 onKeyDown={(event) => onNoteKeyDown(event, note)}
                 onFocus={() => {
                   setKeyboardNoteId(note.id);
@@ -1956,10 +2251,24 @@ export function PianoRoll() {
                 {role && role.symbol !== '' ? (
                   <span className="pr__note-role" aria-hidden="true">{role.symbol}</span>
                 ) : null}
+                {noteWidth >= 32 ? (
+                  <span className="pr__note-name" aria-hidden="true">
+                    {midiToNoteName(displayedNote.pitch)}
+                  </span>
+                ) : null}
                 <span className="pr__note-resize" />
               </button>
             );
           })}
+
+          {/* live playhead line synced to transport position */}
+          {positionBeat >= clip.startBeat && positionBeat <= clip.startBeat + lengthBeats ? (
+            <div
+              className={`pr__playhead${transportPhase === 'playing' ? ' is-playing' : ''}`}
+              aria-hidden="true"
+              style={{ left: (positionBeat - clip.startBeat) * ppb }}
+            />
+          ) : null}
 
           {/* Alt-drag copies are visual-only until pointerup commits them. */}
           {notePreview?.mode === 'duplicate'
@@ -1999,10 +2308,13 @@ export function PianoRoll() {
         </div>
       </div>
 
-      <VelocityLane
+      <BottomLane
         clipId={clip.id}
+        clipLengthBeats={clip.lengthBeats}
         notes={visibleNotes}
+        controlPoints={clip.controlPoints ?? []}
         ppb={ppb}
+        snapBeats={gridSnap}
         width={gridWidth}
         selectedIds={selected}
       />
@@ -2016,14 +2328,138 @@ export function PianoRoll() {
 
 const LANE_HEIGHT = 64;
 
+type BottomLaneMode = 'velocity' | MidiControlType;
+
+function BottomLane(props: {
+  clipId: string;
+  clipLengthBeats: number;
+  notes: readonly NoteEvent[];
+  controlPoints: readonly MidiControlPoint[];
+  ppb: number;
+  snapBeats: number;
+  width: number;
+  selectedIds: ReadonlySet<string>;
+}) {
+  const { clipId, clipLengthBeats, notes, controlPoints, ppb, snapBeats, width, selectedIds } = props;
+  const [mode, setMode] = useState<BottomLaneMode>('velocity');
+  const {
+    layout: panelLayout,
+    setControllerLaneHeight,
+    stepControllerLaneHeight,
+    resetControllerLaneHeight,
+  } = usePanelLayout();
+  const laneHeight = panelLayout.controllerLaneHeight ?? LANE_HEIGHT;
+
+  const beginLaneResize = useCallback(
+    (event: React.PointerEvent<HTMLDivElement>) => {
+      if (event.button !== 0) return;
+      event.preventDefault();
+      const startY = event.clientY;
+      const startHeight = laneHeight;
+      const target = event.currentTarget;
+      const pointerId = event.pointerId;
+      target.setPointerCapture?.(pointerId);
+      const onMove = (moveEvent: PointerEvent) => {
+        if (moveEvent.pointerId !== pointerId) return;
+        setControllerLaneHeight(startHeight + (startY - moveEvent.clientY));
+      };
+      const onUp = () => {
+        if (target.hasPointerCapture?.(pointerId)) {
+          target.releasePointerCapture(pointerId);
+        }
+        window.removeEventListener('pointermove', onMove);
+        window.removeEventListener('pointerup', onUp);
+        window.removeEventListener('pointercancel', onUp);
+      };
+      window.addEventListener('pointermove', onMove);
+      window.addEventListener('pointerup', onUp);
+      window.addEventListener('pointercancel', onUp);
+    },
+    [laneHeight, setControllerLaneHeight],
+  );
+
+  const onLaneResizerKeyDown = useCallback(
+    (event: React.KeyboardEvent<HTMLDivElement>) => {
+      if (event.key === 'ArrowUp') {
+        event.preventDefault();
+        stepControllerLaneHeight(PANEL_RESIZE_STEP);
+      } else if (event.key === 'ArrowDown') {
+        event.preventDefault();
+        stepControllerLaneHeight(-PANEL_RESIZE_STEP);
+      } else if (event.key === 'Home') {
+        event.preventDefault();
+        resetControllerLaneHeight();
+      }
+    },
+    [resetControllerLaneHeight, stepControllerLaneHeight],
+  );
+
+  return (
+    <div className="pr__velocity-wrap">
+      <div
+        className="pr__lane-resizer"
+        role="separator"
+        aria-orientation="horizontal"
+        aria-label="表現レーンの高さを調整"
+        aria-valuemin={CONTROLLER_LANE_BOUNDS.min}
+        aria-valuemax={CONTROLLER_LANE_BOUNDS.max}
+        aria-valuenow={laneHeight}
+        tabIndex={0}
+        title="上下ドラッグで高さを調整（ダブルクリックでリセット）"
+        onPointerDown={beginLaneResize}
+        onDoubleClick={resetControllerLaneHeight}
+        onKeyDown={onLaneResizerKeyDown}
+      />
+      <div className="pr__velocity">
+        <div className="pr__lane-controls">
+          <select
+            className="pr__lane-select"
+            aria-label="表現レーン"
+            value={mode}
+            onChange={(e) => setMode(e.target.value as BottomLaneMode)}
+          >
+            <option value="velocity">強さ</option>
+            <option value="sustain">{MIDI_CONTROL_LANE_META.sustain.label}</option>
+            <option value="pitchBend">{MIDI_CONTROL_LANE_META.pitchBend.label}</option>
+            <option value="modulation">{MIDI_CONTROL_LANE_META.modulation.label}</option>
+            <option value="expression">{MIDI_CONTROL_LANE_META.expression.label}</option>
+          </select>
+        </div>
+        {mode === 'velocity' ? (
+          <VelocityLane
+            clipId={clipId}
+            notes={notes}
+            ppb={ppb}
+            width={width}
+            height={laneHeight}
+            selectedIds={selectedIds}
+          />
+        ) : (
+          <ControllerLane
+            clipId={clipId}
+            clipLengthBeats={clipLengthBeats}
+            control={mode}
+            points={controlPoints}
+            ppb={ppb}
+            snapBeats={snapBeats}
+            width={width}
+            height={laneHeight}
+          />
+        )}
+      </div>
+    </div>
+  );
+}
+
 function VelocityLane(props: {
   clipId: string;
   notes: readonly NoteEvent[];
   ppb: number;
   width: number;
+  height: number;
   selectedIds: ReadonlySet<string>;
 }) {
-  const { clipId, notes, ppb, width, selectedIds } = props;
+  const { clipId, notes, ppb, width, height, selectedIds } = props;
   const laneRef = useRef<HTMLDivElement | null>(null);
   const draggingRef = useRef<{
     pointerId: number;
@@ -2086,32 +2522,29 @@ function VelocityLane(props: {
   }, []);
 
   return (
-    <div className="pr__velocity">
-      <span className="pr__velocity-label">強さ</span>
-      <div
-        ref={laneRef}
-        className="pr__velocity-lane"
-        style={{ width, height: LANE_HEIGHT }}
-        onPointerMove={onMove}
-        onPointerUp={onUp}
-        onPointerCancel={onCancel}
-        onLostPointerCapture={onCancel}
-      >
-        {notes.map((note) => {
-          const displayedVelocity = preview?.noteId === note.id ? preview.velocity : note.velocity;
-          const h = (displayedVelocity / 127) * LANE_HEIGHT;
-          const isSel = selectedIds.has(note.id);
-          return (
-            <div
-              key={note.id}
-              className={`pr__velbar${isSel ? ' is-selected' : ''}`}
-              style={{ left: note.startBeat * ppb, height: h, bottom: 0 }}
-              onPointerDown={(e) => onBarDown(e, note.id)}
-              title={`強さ ${displayedVelocity}`}
-            />
-          );
-        })}
-      </div>
+    <div
+      ref={laneRef}
+      className="pr__velocity-lane"
+      style={{ width, height }}
+      onPointerMove={onMove}
+      onPointerUp={onUp}
+      onPointerCancel={onCancel}
+      onLostPointerCapture={onCancel}
+    >
+      {notes.map((note) => {
+        const displayedVelocity = preview?.noteId === note.id ? preview.velocity : note.velocity;
+        const h = (displayedVelocity / 127) * height;
+        const isSel = selectedIds.has(note.id);
+        return (
+          <div
+            key={note.id}
+            className={`pr__velbar${isSel ? ' is-selected' : ''}`}
+            style={{ left: note.startBeat * ppb, height: h, bottom: 0 }}
+            onPointerDown={(e) => onBarDown(e, note.id)}
+            title={`強さ ${displayedVelocity}`}
+          />
+        );
+      })}
     </div>
   );
 }

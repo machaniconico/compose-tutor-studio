@@ -6,6 +6,7 @@ import { TimelineRuler } from '../transport/TimelineRuler';
 import { DeferredFeature, type DeferredFeatureLoader } from '../common/DeferredFeature';
 import { handleTabKeyDown } from '../common/tabs';
 import { isPcKeyboardPlaying } from '../input/pcKeyboardMode';
+import { useUiPreferences } from '../../state/uiPreferences';
 
 type EmptyProps = Record<string, never>;
 
@@ -64,7 +65,8 @@ const TABS: { view: EditorView; label: string }[] = [
   { view: 'comping', label: 'テイク編集' },
 ];
 
-const TAB_ORDER = TABS.map(({ view }) => view);
+// かんたん表示で見せるタブ(densityMode.css の非表示と一致させる)。
+const SIMPLE_VIEWS: readonly EditorView[] = ['pianoRoll', 'drums', 'arranger'];
 const editorTabId = (view: EditorView): string => `editor-tab-${view}`;
 const editorTabPanelId = (view: EditorView): string =>
   `editor-tabpanel-${view}`;
@@ -77,9 +79,25 @@ export function EditorArea() {
   const chordToneHighlight = useStore((s) => s.editor.chordToneHighlight);
   const toggleScaleSnap = useStore((s) => s.toggleScaleSnap);
   const toggleChordToneHighlight = useStore((s) => s.toggleChordToneHighlight);
+  const isSimple = useUiPreferences().densityMode === 'simple';
+  // かんたん表示中も、ユーザーが明示的に開いた高度タブ自身は表示する(他の非表示タブへは行けない)。
+  const visibleTabs = isSimple
+    ? TABS.filter(({ view }) => SIMPLE_VIEWS.includes(view) || view === activeView)
+    : TABS;
+  const tabOrder = visibleTabs.map(({ view }) => view);
   const activeTabRef = useRef<HTMLButtonElement>(null);
   const tabListRef = useRef<HTMLDivElement>(null);
   const [tabOverflow, setTabOverflow] = useState({ left: false, right: false });
+
+  // 標準→かんたんへ切り替わった瞬間だけ、非表示タブを開いていたらピアノロールへ退避する。
+  // (切替後に明示的に開いた高度タブを強制で戻さないよう、activeView の変化では退避しない。
+  //  初回マウントは現在値で初期化するので退避しない。)
+  const wasSimpleRef = useRef(isSimple);
+  useEffect(() => {
+    const switchedToSimple = isSimple && !wasSimpleRef.current;
+    wasSimpleRef.current = isSimple;
+    if (switchedToSimple && !SIMPLE_VIEWS.includes(activeView)) setActiveView('pianoRoll');
+  }, [isSimple, activeView, setActiveView]);
 
   const updateTabOverflow = useCallback(() => {
     const el = tabListRef.current;
@@ -133,7 +151,7 @@ export function EditorArea() {
           aria-label="エディタ切替"
           onScroll={updateTabOverflow}
         >
-          {TABS.map(({ view, label }) => (
+          {visibleTabs.map(({ view, label }) => (
             <button
               type="button"
               key={view}
@@ -148,7 +166,7 @@ export function EditorArea() {
               onKeyDown={(event) =>
                 handleTabKeyDown(
                   event,
-                  TAB_ORDER,
+                  tabOrder,
                   view,
                   setActiveView,
                   editorTabId,

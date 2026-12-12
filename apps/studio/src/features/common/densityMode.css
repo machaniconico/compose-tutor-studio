@@ -1,12 +1,29 @@
 /* Beginner-friendly "Simple" density mode (UI-3A / docs/04 §6) */
 :root[data-density='simple'] .transport-bar__punch-control,
 :root[data-density='simple'] button[aria-label='カラオケ用音源を作る'],
-:root[data-density='simple'] #editor-tab-automation,
-:root[data-density='simple'] #editor-tab-tempoMap,
-:root[data-density='simple'] #editor-tab-comping,
+:root[data-density='simple'] #editor-tab-automation:not([aria-selected='true']),
+:root[data-density='simple'] #editor-tab-tempoMap:not([aria-selected='true']),
+:root[data-density='simple'] #editor-tab-comping:not([aria-selected='true']),
 :root[data-density='simple'] .mix-ch__routing,
 :root[data-density='simple'] .mix-ch__effects {
   display: none;
+}
+
+/* ステータスバー右端の表示モード切替 */
+.status-hint-bar__keys {
+  margin-left: auto;
+}
+
+.status-hint-bar__density {
+  flex: 0 0 auto;
+  align-self: stretch;
+  padding: 0 var(--sp-2);
+  font-size: 11px;
+}
+
+.status-hint-bar__density[aria-pressed='true'] {
+  border-color: var(--accent);
+  color: var(--accent);
 }
 
 .onboarding__density-opt {
@@ -23,4 +40,28 @@
   width: 16px;
   height: 16px;
   accent-color: var(--accent);
+}
+
+/* 900px 以下ではステータスバーが隠れるため、トランスポートバーの密度切替ボタンを出す */
+.transport-bar__density-btn {
+  font-size: 12px;
+  padding-inline: 6px;
+  white-space: nowrap;
+}
+
+.transport-bar__density-btn[aria-pressed='true'] {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+@media (min-width: 901px) {
+  .transport-bar__density-btn {
+    display: none;
+  }
+}
+
+@media (max-width: 900px) {
+  .transport-bar__density-btn {
+    display: inline-flex;
+  }
 }

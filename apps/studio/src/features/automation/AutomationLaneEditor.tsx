@@ -28,6 +28,7 @@ import {
 } from '../../state/automationActions';
 import { useStore } from '../../state/store';
 import { canHandleShortcut, matchShortcut } from '../common/keymap';
+import { FeatureHint } from '../common/FeatureHint';
 import {
   AUTOMATION_LANE_HEIGHT,
   AUTOMATION_LANE_MIN_WIDTH,
@@ -790,7 +791,10 @@ export function AutomationLaneEditor() {
       <header className="automation-lane__header">
         <div>
           <p className="automation-lane__eyebrow">選択トラック</p>
-          <h3 id="automation-lane-title">{selectedTrack.name}のオートメーション</h3>
+          <div className="feature-hint__row">
+            <h3 id="automation-lane-title">{selectedTrack.name}のオートメーション</h3>
+            <FeatureHint id="automationModes" />
+          </div>
         </div>
         <div
           className="automation-lane__target"

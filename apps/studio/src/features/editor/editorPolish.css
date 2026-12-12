@@ -11,8 +11,13 @@
 }
 
 .chord-chip:hover {
-  transform: translateY(-1px);
   border-color: var(--border-strong);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .chord-chip:hover {
+    transform: translateY(-1px);
+  }
 }
 
 .chord-chip.is-playing {
@@ -187,4 +192,74 @@
   border-color: var(--accent);
   background: color-mix(in srgb, var(--accent) 18%, var(--bg-panel));
   color: var(--accent-strong);
+}
+
+/* Inspector next chord: add button paired with its audition button */
+.inspector-next__item {
+  display: flex;
+  gap: 2px;
+}
+
+.inspector-next__preview {
+  min-width: 28px;
+  font-size: 10px;
+}
+
+/* PianoRoll: note name label, black-key row tint, live playhead */
+.pr__row.is-black {
+  background: color-mix(in srgb, var(--bg-app) 34%, transparent);
+}
+
+@media (max-width: 1199px) {
+  .pr__fit-btn {
+    display: none;
+  }
+}
+
+.pr__note-name {
+  margin-left: 3px;
+  font: 600 10px/1 var(--mono);
+  color: inherit;
+  pointer-events: none;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pr__playhead,
+.arranger__playhead {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  background: var(--accent);
+  pointer-events: none;
+  z-index: 6;
+}
+
+.pr__playhead.is-playing,
+.arranger__playhead.is-playing {
+  box-shadow: 0 0 8px color-mix(in srgb, var(--accent) 70%, transparent);
+}
+
+/* Arranger: loop band & live playing section highlight */
+.arranger__clip-canvas {
+  position: relative;
+}
+
+.arranger__loop-band {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  border-inline: 1px dashed color-mix(in srgb, var(--accent) 65%, transparent);
+  pointer-events: none;
+  z-index: 1;
+}
+
+.arranger__section.is-playing {
+  border-color: var(--accent);
+  box-shadow:
+    inset 0 0 0 1px var(--accent),
+    0 0 10px color-mix(in srgb, var(--accent) 32%, transparent);
 }

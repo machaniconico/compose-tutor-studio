@@ -29,6 +29,7 @@ import {
 import { downloadBlob } from '../export/download';
 import { Dialog } from '../common/Dialog';
 import { ShortcutHelpDialog } from '../common/ShortcutHelpDialog';
+import { resetFeatureHints } from '../common/featureHints';
 import {
   NativeFileGatewayError,
   nativeFileGateway,
@@ -262,6 +263,7 @@ const DENSITY_OPTIONS: ReadonlyArray<{ value: UiDensityMode; label: string }> = 
 export function DisplayPreferencesSection() {
   const prefs = useUiPreferences();
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [hintStatus, setHintStatus] = useState<string | null>(null);
 
   return (
     <section className="project-menu__prefs" aria-label="表示設定">
@@ -341,6 +343,23 @@ export function DisplayPreferencesSection() {
           キーボードショートカット一覧（?）
         </button>
       </div>
+      <div className="project-menu__prefs-row">
+        <span className="project-menu__prefs-label">機能ヒント</span>
+        <button
+          type="button"
+          onClick={() => {
+            resetFeatureHints();
+            setHintStatus('機能ヒントをもう一度表示できるようにしました。');
+          }}
+        >
+          機能ヒントをすべて再表示
+        </button>
+      </div>
+      {hintStatus ? (
+        <p className="project-menu__hint" role="status" aria-live="polite">
+          {hintStatus}
+        </p>
+      ) : null}
       {shortcutsOpen ? (
         <ShortcutHelpDialog onClose={() => setShortcutsOpen(false)} />
       ) : null}

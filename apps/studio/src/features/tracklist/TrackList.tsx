@@ -1,9 +1,11 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import {
   effectiveMasterTrackId,
   type Track,
 } from '@cts/project-model';
 import { useStore } from '../../state/store';
+import { renameStudioTrack, trackCommandErrorMessage } from '../../state/trackActions';
+import { pushToast } from '../../state/tutorialBridge';
 import { useAutomationGesture } from '../automation/useAutomationGesture';
 import { AddTrackDialog } from './AddTrackDialog';
 import { PcKeyboardPlayer } from '../input/PcKeyboardPlayer';
@@ -23,6 +25,7 @@ import './trackAudibility.css';
 /** Left column listing tracks with volume plus sound-track mute/solo controls. */
 export function TrackList() {
   const [addOpen, setAddOpen] = useState(false);
+  const [renamingTrackId, setRenamingTrackId] = useState<string | null>(null);
   const project = useStore((s) => s.project);
   const tracks = project.tracks;
   const audioAssets = project.audioAssets;
@@ -61,10 +64,36 @@ export function TrackList() {
           const assetStatus = track.type === 'audio'
             ? audioTrackAssetSummary(track, audioAssets, audioAssetIssues)
             : null;
-          const selectThisTrack = () => {
-            selectTrack(track.id);
-            const firstClip = track.clips[0];
-            selectClip(firstClip ? firstClip.id : null);
+          const isRenaming = renamingTrackId === track.id;
+          const selectTrackAndClip = (target: Track) => {
+            selectTrack(target.id);
+            selectClip(target.clips[0]?.id ?? null);
+          };
+          const selectThisTrack = () => selectTrackAndClip(track);
+          const onSelectKeyDown = (event: KeyboardEvent<HTMLButtonElement>) => {
+            if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+            if (event.key === 'F2') {
+              if (track.type === 'master') return;
+              event.preventDefault();
+              setRenamingTrackId(track.id);
+              return;
+            }
+            const index = tracks.indexOf(track);
+            const targetIndex =
+              event.key === 'ArrowUp' ? index - 1
+                : event.key === 'ArrowDown' ? index + 1
+                  : event.key === 'Home' ? 0
+                    : event.key === 'End' ? tracks.length - 1
+                      : null;
+            if (targetIndex === null) return;
+            event.preventDefault();
+            event.stopPropagation();
+            const target = tracks[targetIndex];
+            if (!target || target.id === track.id) return;
+            selectTrackAndClip(target);
+            // 移動先が改名中(拒否された入力が開いたまま)なら、ボタンが無いので改名欄へ移す。
+            if (renamingTrackId === target.id) focusTrackRenameInput(target.id);
+            else focusTrackSelectionControl(target.id);
           };
           return (
             <li
@@ -72,40 +101,53 @@ export function TrackList() {
               className={`track-row${isSelected ? ' is-selected' : ''}${silenceReason ? ' is-silenced' : ''}`}
               data-silence={silenceReason ?? undefined}
             >
-              <button
-                id={trackSelectionControlId(track.id)}
-                type="button"
-                className="track-row__select"
-                aria-label={`${controlName} トラックを選択`}
-                aria-pressed={isSelected}
-                onClick={selectThisTrack}
-              >
-                <span
-                  className="track-row__swatch"
-                  style={{ background: track.color ?? 'var(--accent)' }}
-                  aria-hidden="true"
+              {isRenaming && track.type !== 'master' ? (
+                <InlineTrackRename
+                  track={track}
+                  controlName={controlName}
+                  onDone={(restoreFocus) => {
+                    setRenamingTrackId(null);
+                    if (restoreFocus) focusTrackSelectionControl(track.id);
+                  }}
                 />
-                <span>
-                  <span className="track-row__name">{track.name}</span>
-                  <span className="track-row__type">
-                    <span className="badge">{TRACK_TYPE_BADGE[track.type]}</span>{' '}
-                    {TRACK_TYPE_LABEL[track.type]}
+              ) : (
+                <button
+                  id={trackSelectionControlId(track.id)}
+                  type="button"
+                  className="track-row__select"
+                  aria-label={`${controlName} トラックを選択`}
+                  aria-pressed={isSelected}
+                  onClick={selectThisTrack}
+                  onKeyDown={onSelectKeyDown}
+                  onDoubleClick={track.type === 'master' ? undefined : () => setRenamingTrackId(track.id)}
+                >
+                  <span
+                    className="track-row__swatch"
+                    style={{ background: track.color ?? 'var(--accent)' }}
+                    aria-hidden="true"
+                  />
+                  <span>
+                    <span className="track-row__name">{track.name}</span>
+                    <span className="track-row__type">
+                      <span className="badge">{TRACK_TYPE_BADGE[track.type]}</span>{' '}
+                      {TRACK_TYPE_LABEL[track.type]}
+                    </span>
+                    {silenceLabel ? (
+                      <span className={`track-silence-badge is-${silenceReason}`}>
+                        {silenceLabel}
+                      </span>
+                    ) : null}
+                    {track.type === 'audio' ? (
+                      <span
+                        className={`track-row__asset${assetStatus?.problem ? ' is-problem' : ''}`}
+                        title={assetStatus?.statusLabel}
+                      >
+                        {assetStatus?.label ?? '音声クリップなし'}
+                      </span>
+                    ) : null}
                   </span>
-                  {silenceLabel ? (
-                    <span className={`track-silence-badge is-${silenceReason}`}>
-                      {silenceLabel}
-                    </span>
-                  ) : null}
-                  {track.type === 'audio' ? (
-                    <span
-                      className={`track-row__asset${assetStatus?.problem ? ' is-problem' : ''}`}
-                      title={assetStatus?.statusLabel}
-                    >
-                      {assetStatus?.label ?? '音声クリップなし'}
-                    </span>
-                  ) : null}
-                </span>
-              </button>
+                </button>
+              )}
 
               <TrackMixControls
                 track={track}
@@ -126,6 +168,116 @@ export function TrackList() {
         />
       ) : null}
     </nav>
+  );
+}
+
+function trackRenameInputId(trackId: string): string {
+  return `track-rename-input:${trackId}`;
+}
+
+function focusTrackRenameInput(trackId: string): void {
+  if (typeof document === 'undefined' || typeof setTimeout === 'undefined') return;
+  setTimeout(() => {
+    document.getElementById(trackRenameInputId(trackId))?.focus({ preventScroll: true });
+  }, 0);
+}
+
+/** Inline name editor: the draft stays local, and only Enter or blur commits (once). */
+function InlineTrackRename(props: Readonly<{
+  track: Track;
+  controlName: string;
+  onDone: (restoreFocus: boolean) => void;
+}>) {
+  const { track, controlName, onDone } = props;
+  const [draft, setDraft] = useState(track.name);
+  const [error, setError] = useState<string | null>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
+  const settledRef = useRef(false);
+  const errorId = `track-rename-error-${encodeURIComponent(track.id)}`;
+
+  useEffect(() => {
+    inputRef.current?.focus();
+    inputRef.current?.select();
+  }, []);
+
+  const commit = (restoreFocus: boolean): void => {
+    if (settledRef.current) return;
+    const name = draft.trim();
+    if (name === '' || name === track.name) {
+      settledRef.current = true;
+      onDone(restoreFocus);
+      return;
+    }
+    const result = renameStudioTrack(track.id, name);
+    if (!result.ok) {
+      setError(trackCommandErrorMessage(result.code));
+      return;
+    }
+    settledRef.current = true;
+    if (result.changed) {
+      pushToast(`トラック名を「${result.trackName}」へ変更しました。`, 'success');
+    }
+    onDone(restoreFocus);
+  };
+
+  const cancel = (): void => {
+    if (settledRef.current) return;
+    settledRef.current = true;
+    onDone(true);
+  };
+
+  const onKeyDown = (event: KeyboardEvent<HTMLInputElement>): void => {
+    // Keep Space, arrows and other shortcuts of parent panels from firing while typing.
+    event.stopPropagation();
+    if (
+      event.nativeEvent.isComposing ||
+      event.key === 'Process' ||
+      event.keyCode === 229 ||
+      event.nativeEvent.keyCode === 229
+    ) {
+      return;
+    }
+    if (event.key === 'Enter') {
+      event.preventDefault();
+      commit(true);
+    } else if (event.key === 'Escape') {
+      event.preventDefault();
+      cancel();
+    }
+  };
+
+  return (
+    <div className="track-row__select track-row__rename">
+      <span
+        className="track-row__swatch"
+        style={{ background: track.color ?? 'var(--accent)' }}
+        aria-hidden="true"
+      />
+      <span>
+        <input
+          ref={inputRef}
+          id={trackRenameInputId(track.id)}
+          type="text"
+          value={draft}
+          autoComplete="off"
+          aria-label={`${controlName} のトラック名を変更`}
+          aria-invalid={error ? true : undefined}
+          aria-describedby={error ? errorId : undefined}
+          onChange={(event) => {
+            setDraft(event.target.value);
+            setError(null);
+          }}
+          onKeyDown={onKeyDown}
+          onKeyUp={(event) => event.stopPropagation()}
+          onBlur={() => commit(false)}
+        />
+        {error ? (
+          <span id={errorId} className="track-row__rename-error" role="alert">
+            {error}
+          </span>
+        ) : null}
+      </span>
+    </div>
   );
 }
 
@@ -184,6 +336,8 @@ function TrackMixControls(props: Readonly<{
         value={displayedVolume}
         aria-label={`${accessibleName} 音量`}
         aria-describedby={automationDescriptionId}
+        title="ダブルクリックで既定の音量へ戻す"
+        onDoubleClick={() => setTrackVolume(track.id, isMaster ? 1 : 0.8)}
         {...volumeGestureProps}
       />
       {!isMaster ? (
@@ -195,6 +349,8 @@ function TrackMixControls(props: Readonly<{
           value={displayedPan}
           aria-label={`${accessibleName} パン`}
           aria-describedby={automationDescriptionId}
+          title="ダブルクリックで中央へ戻す"
+          onDoubleClick={() => setTrackPan(track.id, 0)}
           {...panGestureProps}
         />
       ) : null}

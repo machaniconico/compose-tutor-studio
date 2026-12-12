@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useMemo, useState, type ReactNode } from 'react';
 import { findLearningTrack } from '@cts/project-model';
 import type { BassMode, GeneratedNote, MelodyAnalysis, MelodyFinding } from '@cts/theory-engine';
 import { analyzeMelody } from '@cts/theory-engine';
@@ -18,10 +18,12 @@ import {
   type CoachAction,
   type CoachSeverity,
 } from '../../state/coach';
-import { pushToast } from '../../state/tutorialBridge';
+import { pushToast, startLesson } from '../../state/tutorialBridge';
 import { AutoAccompanimentAssistant } from './AutoAccompanimentAssistant';
 import { CompingAssistant } from './CompingAssistant';
 import { HummingMelodyAssistant } from '../hummingToMelody/HummingMelodyAssistant';
+import { LlmCoachPanel } from './LlmCoachPanel';
+import { IconTip, IconWarn } from '../common/Icons';
 
 const BASS_MODES: { value: BassMode; label: string; hint: string }[] = [
   { value: 'rootOnly', label: 'ルートのみ', hint: '各コードのルート音を拍頭に置きます。最もシンプルです。' },
@@ -30,12 +32,17 @@ const BASS_MODES: { value: BassMode; label: string; hint: string }[] = [
   { value: 'octavePulse', label: 'オクターブ', hint: 'ルートとオクターブ上を交互に刻み、躍動感を出します。' },
 ];
 
+export type AssistantPanelProps = Readonly<{
+  onOpenLesson?: (lessonId: string) => void;
+}>;
+
 /** Bass + Melody assistant, plus the local (network-free) composition coach. */
-export function AssistantPanel() {
+export function AssistantPanel({ onOpenLesson }: AssistantPanelProps = {}) {
   return (
     <div className="assistant">
       <HummingMelodyAssistant />
-      <CoachPanel />
+      <LlmCoachPanel />
+      <CoachPanel onOpenLesson={onOpenLesson} />
       <AutoAccompanimentAssistant />
       <BassAssistant />
       <CompingAssistant />
@@ -44,17 +51,17 @@ export function AssistantPanel() {
   );
 }
 
-const COACH_ICON: Record<CoachSeverity, string> = {
+const COACH_ICON: Record<CoachSeverity, ReactNode> = {
   good: '◎',
-  tip: '💡',
-  warn: '⚠',
+  tip: <IconTip />,
+  warn: <IconWarn />,
 };
 
 /**
  * ローカル完結の作曲コーチ。現在のプロジェクトを解析して説明付きの日本語提案を出す。
  * 外部ネットワークは使わず、store の project が変わるたびに再計算する。
  */
-function CoachPanel() {
+function CoachPanel({ onOpenLesson }: AssistantPanelProps) {
   const project = useStore((s) => s.project);
   const setActiveView = useStore((s) => s.setActiveView);
   const selectTrack = useStore((s) => s.selectTrack);
@@ -117,14 +124,30 @@ function CoachPanel() {
                   {s.title}
                 </p>
                 <p className="assistant__coach-detail">{s.detail}</p>
-                {s.action ? (
-                  <button
-                    type="button"
-                    className="assistant__coach-action"
-                    onClick={() => runCoachAction(s.action!)}
-                  >
-                    {s.action.label}
-                  </button>
+                {s.action || s.lessonLink ? (
+                  <div className="assistant__coach-actions">
+                    {s.action ? (
+                      <button
+                        type="button"
+                        className="assistant__coach-action"
+                        onClick={() => runCoachAction(s.action!)}
+                      >
+                        {s.action.label}
+                      </button>
+                    ) : null}
+                    {s.lessonLink ? (
+                      <button
+                        type="button"
+                        className="assistant__coach-lesson"
+                        onClick={() => {
+                          startLesson(s.lessonLink!.lessonId);
+                          onOpenLesson?.(s.lessonLink!.lessonId);
+                        }}
+                      >
+                        {s.lessonLink.label}
+                      </button>
+                    ) : null}
+                  </div>
                 ) : null}
               </div>
             </li>
@@ -189,9 +212,9 @@ function BassAssistant() {
   );
 }
 
-const SEVERITY_ICON: Record<MelodyFinding['severity'], string> = {
+const SEVERITY_ICON: Record<MelodyFinding['severity'], ReactNode> = {
   info: '◎',
-  warn: '⚠',
+  warn: <IconWarn />,
 };
 
 function MelodyAssistant() {

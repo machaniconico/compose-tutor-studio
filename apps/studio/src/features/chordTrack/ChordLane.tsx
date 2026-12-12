@@ -33,6 +33,7 @@ import {
   type ChordPopoverCloseReason,
 } from './ChordPopover';
 import '../editor/editorPolish.css';
+import { FeatureHint } from '../common/FeatureHint';
 
 const CHORD_POPOVER_WIDTH = 320;
 const CHORD_POPOVER_GUTTER = 8;
@@ -622,6 +623,7 @@ export function ChordLane() {
         </span>
         <ChordDetectPopover />
         <TemplatePicker />
+        <FeatureHint id="chordTemplates" />
       </div>
       <span id={gridStatusId} className="visually-hidden" aria-live="polite" aria-atomic="true">
         {gridAnnouncement}

@@ -27,22 +27,36 @@
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 35%, transparent);
 }
 
-.transport-bar__sep {
-  display: none;
+/* 意味グループの器: 再生・録音 / 曲の設定と履歴 / ファイルと検索 */
+.transport-bar__group {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  padding: 2px;
+  background: var(--bg-panel-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
 }
 
 @media (min-width: 1360px) {
   .transport-bar__play {
     min-width: 64px;
   }
+}
 
-  .transport-bar__sep {
-    display: inline-block;
-    width: 1px;
-    height: 20px;
-    background: var(--border);
-    flex: 0 0 1px;
-    margin-inline: 2px;
+/* 低い画面(最小 1024x640): 曲の設定とファイルを 1 行に収めて高さを節約する */
+@media (min-width: 901px) and (max-height: 700px) {
+  .transport-bar__group {
+    padding-block: 0;
+  }
+
+  .transport-bar__group #scale-select {
+    max-width: 112px;
+  }
+
+  .transport-bar__group .save-indicator {
+    min-width: 4rem;
   }
 }
 
@@ -62,14 +76,78 @@
 
 /* Compact mobile header: single horizontal-scroll strip instead of 6 wrapped rows */
 @media (max-width: 640px) {
-  .transport-bar__row {
+  /* styles.css が後から読まれるため、詳細度を上げて 1 行を保つ */
+  .transport-bar .transport-bar__row {
     flex-wrap: nowrap;
     overflow-x: auto;
     overscroll-behavior-inline: contain;
     scrollbar-width: thin;
   }
 
-  .transport-bar__row > * {
+  .transport-bar .transport-bar__group {
+    flex-wrap: nowrap;
+  }
+
+  .transport-bar .transport-bar__row > *,
+  .transport-bar .transport-bar__group > * {
     flex: 0 0 auto;
   }
+}
+
+button.position-display {
+  cursor: pointer;
+  min-width: 62px;
+  font-variant-numeric: tabular-nums;
+  transition: border-color 120ms ease, background-color 120ms ease;
+}
+
+button.position-display:hover {
+  border-color: var(--accent);
+}
+
+.transport-meter {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 8px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--bg-input);
+  cursor: pointer;
+}
+
+.transport-meter__track {
+  position: relative;
+  width: 44px;
+  height: 6px;
+  border-radius: 3px;
+  background: var(--bg-panel-2);
+  overflow: hidden;
+}
+
+.transport-meter__fill {
+  display: block;
+  height: 100%;
+  background: linear-gradient(90deg, var(--ok, #34d399), var(--accent));
+  transition: width 60ms linear;
+}
+
+.transport-meter__fill.is-hot {
+  background: linear-gradient(90deg, #f59e0b, #ef4444);
+}
+
+.transport-meter__clip {
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  color: var(--text-dim);
+}
+
+.transport-meter.is-clipped {
+  border-color: var(--danger, #ef4444);
+  background: color-mix(in srgb, var(--danger, #ef4444) 18%, var(--bg-input));
+}
+
+.transport-meter.is-clipped .transport-meter__clip {
+  color: var(--danger, #ef4444);
 }

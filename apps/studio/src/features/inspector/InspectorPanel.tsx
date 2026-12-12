@@ -1,4 +1,4 @@
-import { useMemo, type Ref } from 'react';
+import { useId, useMemo, useState, type Ref } from 'react';
 import { resolveClipContent, type NoteEvent } from '@cts/project-model';
 import {
   analyzeChord,
@@ -8,7 +8,8 @@ import {
   type HarmonicFunction,
 } from '@cts/theory-engine';
 import { useStore } from '../../state/store';
-import { appendChordAfterLast } from '../../state/editorActions';
+import { appendChordAfterLast, buildChordEvent } from '../../state/editorActions';
+import { previewChord } from '../../audio/livePreview';
 import { useScaleInfo } from '../pianoRoll/useScaleInfo';
 import {
   DeferredFeature,
@@ -19,8 +20,11 @@ import { TrackInspector } from '../tracklist/TrackInspector';
 import { GroovePanel } from './GroovePanel';
 
 type EmptyProps = Record<string, never>;
+type AssistantDeferredProps = Readonly<{
+  onOpenLesson?: (lessonId: string) => void;
+}>;
 
-const loadAssistantPanel: DeferredFeatureLoader<EmptyProps> = () =>
+const loadAssistantPanel: DeferredFeatureLoader<AssistantDeferredProps> = () =>
   import('../assistant/AssistantPanel').then((module) => ({
     default: module.AssistantPanel,
   }));
@@ -124,7 +128,7 @@ export function InspectorPanel({
             {active && id === 'assistant' ? (
               <DeferredFeature
                 load={loadAssistantPanel}
-                componentProps={{}}
+                componentProps={{ onOpenLesson: () => onTabChange('tutorial') }}
                 loadingLabel="アシスタントを読み込んでいます…"
                 errorLabel="アシスタントを読み込めませんでした。アプリを再読み込んでください。"
               />
@@ -144,22 +148,26 @@ export function InspectorPanel({
   );
 }
 
-/** The inspector content itself: selected chord, selected note, or a hint. */
+/** The inspector content itself: selected chord, selected note(s), or a hint. */
 function InspectorContent() {
   const project = useStore((s) => s.project);
   const selectedChordId = useStore((s) => s.editor.selectedChordId);
   const selectedNoteIds = useStore((s) => s.editor.selectedNoteIds);
 
   const chord = project.chordTrack.find((c) => c.id === selectedChordId) ?? null;
-  const note = useSelectedNote(selectedNoteIds);
+  const notes = useSelectedNotes(selectedNoteIds);
+  const [firstNote] = notes;
 
   return (
     <>
       <TrackInspector />
       <GroovePanel />
       {chord ? <ChordInspector key={chord.id} /> : null}
-      {!chord && note ? <NoteInspector note={note.note} startBeat={note.startBeat} /> : null}
-      {!chord && !note ? (
+      {!chord && firstNote && notes.length === 1 ? (
+        <NoteInspector note={firstNote} startBeat={firstNote.startBeat} />
+      ) : null}
+      {!chord && notes.length > 1 ? <MultiNoteInspector notes={notes} /> : null}
+      {!chord && !firstNote ? (
         <div className="panel-section">
           <p className="panel-section__title">操作ヒント</p>
           <ul className="inspector-hints">
@@ -174,23 +182,21 @@ function InspectorContent() {
   );
 }
 
-/** Resolve the (single) selected note from the selected clip. */
-function useSelectedNote(
-  selectedNoteIds: readonly string[],
-): { note: NoteEvent; startBeat: number } | null {
+/** Resolve every selected note that lives in the selected clip. */
+function useSelectedNotes(selectedNoteIds: readonly string[]): NoteEvent[] {
   const project = useStore((s) => s.project);
   const selectedClipId = useStore((s) => s.editor.selectedClipId);
   return useMemo(() => {
-    if (selectedNoteIds.length === 0) return null;
-    const id = selectedNoteIds[selectedNoteIds.length - 1];
+    if (selectedNoteIds.length === 0) return [];
+    const ids = new Set(selectedNoteIds);
     for (const track of project.tracks) {
       const instance = track.clips.find((c) => c.id === selectedClipId);
-      const clip = instance ? resolveClipContent(project, instance) : null;
-      const found = clip?.notes?.find((n) => n.id === id);
-      if (found) return { note: found, startBeat: found.startBeat };
+      if (!instance) continue;
+      const clip = resolveClipContent(project, instance);
+      return clip?.notes?.filter((n) => ids.has(n.id)) ?? [];
     }
-    return null;
-  }, [project.tracks, selectedClipId, selectedNoteIds]);
+    return [];
+  }, [project, selectedClipId, selectedNoteIds]);
 }
 
 /** Full chord analysis display with "next chord" buttons. */
@@ -221,9 +227,14 @@ function ChordInspector() {
     }
   }, [chord, project.chordTrack, project.key, project.scale]);
 
+  // Which candidate's reason is shown: the last one hovered or focused.
+  const [activeNext, setActiveNext] = useState(0);
+  const reasonId = useId();
+
   if (!chord) return null;
-  const fnLabel = analysis?.function ? FUNCTION_LABEL[analysis.function] : '—';
-  const notes = analysis?.notes?.length ? analysis.notes.join(' ') : '—';
+  const fnLabel = analysis?.function ? FUNCTION_LABEL[analysis.function] : 'なし';
+  const notes = analysis?.notes?.length ? analysis.notes.join(' ') : 'なし';
+  const activeReason = (nextChords[activeNext] ?? nextChords[0])?.reason;
 
   return (
     <div className="panel-section">
@@ -235,7 +246,7 @@ function ChordInspector() {
       </div>
       <div className="kv">
         <span>度数</span>
-        <span>{analysis?.degree ?? chord.degree ?? '—'}</span>
+        <span>{analysis?.degree ?? chord.degree ?? 'なし'}</span>
       </div>
       <div className="kv">
         <span>機能</span>
@@ -250,19 +261,90 @@ function ChordInspector() {
           <p className="panel-section__title">次に進みやすいコード</p>
           <div className="inspector-next__buttons">
             {nextChords.map((n, i) => (
-              <button
+              <div
                 key={`${n.symbol}-${i}`}
-                type="button"
-                className="inspector-next__btn"
-                title={n.reason}
-                onClick={() => appendChordAfterLast(n.symbol)}
+                className="inspector-next__item"
+                onMouseEnter={() => setActiveNext(i)}
+                onFocus={() => setActiveNext(i)}
               >
-                {n.symbol}
-              </button>
+                <button
+                  type="button"
+                  className="inspector-next__btn"
+                  aria-label={`${n.symbol} を曲の最後に追加`}
+                  aria-describedby={reasonId}
+                  title={n.reason}
+                  onClick={() => appendChordAfterLast(n.symbol)}
+                >
+                  {n.symbol}
+                </button>
+                <button
+                  type="button"
+                  className="inspector-next__preview"
+                  aria-label={`${n.symbol} を試聴`}
+                  aria-describedby={reasonId}
+                  title="曲を変えずに試聴"
+                  onClick={() =>
+                    previewChord(project, buildChordEvent(project, n.symbol, 0, 4, 'preview'))
+                  }
+                >
+                  {/* U+FE0E keeps the triangle a text glyph, not an emoji. */}
+                  <span aria-hidden="true">{'▶︎'}</span>
+                </button>
+              </div>
             ))}
           </div>
-          <p className="inspector-next__reason">{nextChords[0]?.reason}</p>
+          <p id={reasonId} className="inspector-next__reason">
+            {activeReason}
+          </p>
         </div>
+      ) : null}
+    </div>
+  );
+}
+
+/** Lowest and highest value of a non-empty list (safe for very large selections). */
+function minMax(values: readonly number[]): [number, number] {
+  return values.reduce<[number, number]>(
+    ([low, high], value) => [Math.min(low, value), Math.max(high, value)],
+    [Infinity, -Infinity],
+  );
+}
+
+/** Summary of two or more selected notes; differing values are shown as mixed. */
+function MultiNoteInspector({ notes }: { notes: readonly NoteEvent[] }) {
+  const project = useStore((s) => s.project);
+  const scaleInfo = useScaleInfo(project);
+
+  const [lowPitch, highPitch] = minMax(notes.map((n) => n.pitch));
+  const [softest, loudest] = minMax(notes.map((n) => n.velocity));
+  const inScaleCount = notes.filter((n) =>
+    scaleInfo.scalePcs.has(((n.pitch % 12) + 12) % 12),
+  ).length;
+
+  return (
+    <div className="panel-section">
+      <p className="panel-section__title">ノート情報</p>
+      <div className="chord-headline">{notes.length} 音を選択中</div>
+      <div className="kv">
+        <span>音域</span>
+        <span>
+          {lowPitch === highPitch
+            ? `${midiToNoteName(lowPitch)}（同音高）`
+            : `${midiToNoteName(lowPitch)} 〜 ${midiToNoteName(highPitch)}`}
+        </span>
+      </div>
+      <div className="kv">
+        <span>強さ</span>
+        <span>{softest === loudest ? softest : `${softest} 〜 ${loudest}（混在）`}</span>
+      </div>
+      <div className="kv">
+        <span>スケール</span>
+        <span>
+          {inScaleCount} / {notes.length} 音がスケール内
+        </span>
+      </div>
+      {inScaleCount < notes.length ? (
+        <p className="inspector-explain">外れた音は経過音や色付けとして使えます</p>
       ) : null}
     </div>
   );

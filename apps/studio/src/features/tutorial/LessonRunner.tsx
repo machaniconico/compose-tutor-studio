@@ -14,6 +14,7 @@ import { requestHint, startLesson, stopLesson } from '../../state/tutorialBridge
 import { useTutorialBridge } from './useTutorialBridge';
 import { ExerciseView } from './ExerciseView';
 import { TermText } from '../common/Term';
+import { IconTip } from '../common/Icons';
 import { getLessonCourseContext } from './lessonFlow';
 
 const GRADE_LABELS: Record<PredicateGrade, string> = {
@@ -129,7 +130,7 @@ export function LessonRunner() {
               >
                 ヒントを見る
               </button>
-              {hint ? <p className="lesson-runner__hint">💡 {hint}</p> : null}
+              {hint ? <p className="lesson-runner__hint"><IconTip /> {hint}</p> : null}
             </div>
           ) : null}
         </div>

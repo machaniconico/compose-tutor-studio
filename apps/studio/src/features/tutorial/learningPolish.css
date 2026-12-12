@@ -52,8 +52,13 @@
 }
 
 .lesson-card__btn:hover {
-  transform: translateY(-1px);
   border-color: var(--accent-strong);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .lesson-card__btn:hover {
+    transform: translateY(-1px);
+  }
 }
 
 .lesson-card__btn.is-inProgress {

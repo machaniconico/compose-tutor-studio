@@ -1,4 +1,5 @@
 import { canHandleShortcut } from '../common/keymap';
+import { FeatureHint } from '../common/FeatureHint';
 import {
   useEffect,
   useRef,
@@ -460,7 +461,10 @@ export function TakeCompEditor() {
       <header className="take-comp__header">
         <div>
           <p className="take-comp__eyebrow">選択中のオーディオ</p>
-          <h3 id="take-comp-title">{track.name}のテイク編集</h3>
+          <div className="feature-hint__row">
+            <h3 id="take-comp-title">{track.name}のテイク編集</h3>
+            <FeatureHint id="takeComping" />
+          </div>
           <p>
             {formatBeat(folder.startBeat)}拍から
             {formatBeat(folder.lengthBeats)}拍分。

@@ -1,5 +1,19 @@
-import { useEffect, useId, useRef, useState } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+  type CSSProperties,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type PointerEvent as ReactPointerEvent,
+} from 'react';
+import {
+  MIXER_PANEL_BOUNDS,
+  PANEL_RESIZE_STEP,
+} from '../common/usePanelLayout';
 import { Term } from '../common/Term';
+import { FeatureHint } from '../common/FeatureHint';
 import {
   effectiveMasterTrackId,
   MAX_AUDIO_SENDS_PER_SOURCE,
@@ -9,9 +23,16 @@ import {
 import { useStore } from '../../state/store';
 import {
   addTrackEffect,
+  applyTrackChannelPreset,
   removeTrackEffect,
   updateTrackEffectParam,
 } from '../../state/editorActions';
+import {
+  CHANNEL_PRESETS,
+  findMatchingChannelPresetId,
+  getChannelPreset,
+  isChannelPresetId,
+} from '../../audio/channelPresets';
 import {
   INSERT_EFFECT_TYPES,
   compressorAttackToSeconds,
@@ -203,12 +224,25 @@ function useMeterLevel(trackId: string): MeterLevel {
   return level;
 }
 
+export type MixerStripProps = Readonly<{
+  mixerHeight?: number | null;
+  onResizeMixerHeight?: (height: number) => void;
+  onStepMixerHeight?: (delta: number, fallbackCurrent?: number) => void;
+  onResetMixerHeight?: () => void;
+}>;
+
 /**
  * Bottom mixer: one vertical channel strip per non-master track, plus a master
  * strip pinned at the right. Volume 0..2 (default 1) with a dB-ish label, pan
  * slider -1..1, and M/S toggles with active states.
  */
-export function MixerStrip() {
+export function MixerStrip(props: MixerStripProps = {}) {
+  const {
+    mixerHeight = null,
+    onResizeMixerHeight,
+    onStepMixerHeight,
+    onResetMixerHeight,
+  } = props;
   const project = useStore((s) => s.project);
   const tracks = project.tracks;
   const channels = tracks.filter((t) => t.type !== 'master');
@@ -217,9 +251,59 @@ export function MixerStrip() {
   const master = tracks.find((track) => track.id === masterId) ?? null;
   const contentId = useId();
   const manuallyToggled = useRef(false);
+  const sectionRef = useRef<HTMLElement | null>(null);
   const toggleRef = useRef<HTMLButtonElement | null>(null);
   const contentRef = useRef<HTMLDivElement | null>(null);
   const [expanded, setExpanded] = useState(shouldStartWithExpandedMixer);
+
+  const beginMixerResize = useCallback(
+    (event: ReactPointerEvent<HTMLDivElement>) => {
+      if (!onResizeMixerHeight || event.button !== 0) return;
+      event.preventDefault();
+      const startY = event.clientY;
+      const measuredHeight = sectionRef.current?.getBoundingClientRect().height;
+      const startHeight =
+        mixerHeight ??
+        (measuredHeight && measuredHeight > 0 ? measuredHeight : MIXER_PANEL_BOUNDS.default);
+      const target = event.currentTarget;
+      const pointerId = event.pointerId;
+      target.setPointerCapture?.(pointerId);
+      const onMove = (moveEvent: PointerEvent) => {
+        if (moveEvent.pointerId !== pointerId) return;
+        onResizeMixerHeight(startHeight + (startY - moveEvent.clientY));
+      };
+      const onUp = () => {
+        if (target.hasPointerCapture?.(pointerId)) {
+          target.releasePointerCapture(pointerId);
+        }
+        window.removeEventListener('pointermove', onMove);
+        window.removeEventListener('pointerup', onUp);
+        window.removeEventListener('pointercancel', onUp);
+      };
+      window.addEventListener('pointermove', onMove);
+      window.addEventListener('pointerup', onUp);
+      window.addEventListener('pointercancel', onUp);
+    },
+    [mixerHeight, onResizeMixerHeight],
+  );
+
+  const onMixerResizerKeyDown = useCallback(
+    (event: ReactKeyboardEvent<HTMLDivElement>) => {
+      if (!onStepMixerHeight) return;
+      const currentHeight = sectionRef.current?.getBoundingClientRect().height;
+      if (event.key === 'ArrowUp') {
+        event.preventDefault();
+        onStepMixerHeight(PANEL_RESIZE_STEP, currentHeight);
+      } else if (event.key === 'ArrowDown') {
+        event.preventDefault();
+        onStepMixerHeight(-PANEL_RESIZE_STEP, currentHeight);
+      } else if (event.key === 'Home' && onResetMixerHeight) {
+        event.preventDefault();
+        onResetMixerHeight();
+      }
+    },
+    [onResetMixerHeight, onStepMixerHeight],
+  );
 
   useEffect(() => {
     if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
@@ -240,11 +324,34 @@ export function MixerStrip() {
     return () => media.removeEventListener('change', followViewportUntilManuallyToggled);
   }, []);
 
+  const hasCustomHeight = expanded && mixerHeight !== null;
+  const mixerStyle = hasCustomHeight
+    ? ({ '--mixer-panel-height': `${mixerHeight}px` } as CSSProperties)
+    : undefined;
+
   return (
     <section
-      className={`mixer-strip${expanded ? ' is-expanded' : ' is-collapsed'}`}
+      ref={sectionRef}
+      className={`mixer-strip${expanded ? ' is-expanded' : ' is-collapsed'}${hasCustomHeight ? ' has-custom-height' : ''}`}
+      style={mixerStyle}
       aria-label="ミキサー"
     >
+      {expanded && onResizeMixerHeight ? (
+        <div
+          className="mixer-resizer"
+          role="separator"
+          aria-orientation="horizontal"
+          aria-label="ミキサーの高さを調整"
+          aria-valuemin={MIXER_PANEL_BOUNDS.min}
+          aria-valuemax={MIXER_PANEL_BOUNDS.max}
+          aria-valuenow={mixerHeight ?? MIXER_PANEL_BOUNDS.default}
+          tabIndex={0}
+          title="上下ドラッグで高さを調整（ダブルクリックでリセット）"
+          onPointerDown={beginMixerResize}
+          onDoubleClick={onResetMixerHeight}
+          onKeyDown={onMixerResizerKeyDown}
+        />
+      ) : null}
       <div className="mixer-strip__toggle-rail">
         <button
           ref={toggleRef}
@@ -336,6 +443,7 @@ function ChannelStrip(props: {
     <div
       className={`mix-ch${isMaster ? ' is-master' : ''}${silenceReason ? ' is-silenced' : ''}`}
       data-silence={silenceReason ?? undefined}
+      style={{ '--track-accent': track.color ?? 'var(--accent)' } as CSSProperties}
     >
       <div className="mix-ch__head">
         <span
@@ -356,18 +464,29 @@ function ChannelStrip(props: {
       ) : null}
 
       <div className="mix-ch__fader">
-        <LevelMeter level={meter} trackName={isMaster ? 'マスター' : accessibleName} />
-        <input
-          className="mix-ch__volume"
-          type="range"
-          min={0}
-          max={2}
-          step={0.01}
-          value={displayedVolume}
-          aria-label={`${accessibleName} 音量`}
-          aria-describedby={automationDescriptionId}
-          {...volumeGestureProps}
-        />
+        <div className="mix-ch__fader-stage">
+          <div className="mix-ch__db-scale" aria-hidden="true">
+            <span>+6</span>
+            <span>0</span>
+            <span>-6</span>
+            <span>-12</span>
+            <span>-∞</span>
+          </div>
+          <input
+            className="mix-ch__volume"
+            type="range"
+            min={0}
+            max={2}
+            step={0.01}
+            value={displayedVolume}
+            aria-label={`${accessibleName} 音量`}
+            aria-describedby={automationDescriptionId}
+            title="上下ドラッグで音量調整（ダブルクリックで既定値へ戻す）"
+            onDoubleClick={() => setTrackVolume(track.id, isMaster ? 1 : 0.8)}
+            {...volumeGestureProps}
+          />
+          <LevelMeter level={meter} trackName={isMaster ? 'マスター' : accessibleName} />
+        </div>
         <span className="mix-ch__db">{gainToDbLabel(displayedVolume)}</span>
       </div>
 
@@ -381,9 +500,13 @@ function ChannelStrip(props: {
             value={displayedPan}
             aria-label={`${accessibleName} パン`}
             aria-describedby={automationDescriptionId}
+            title="ダブルクリックで中央へ戻す"
+            onDoubleClick={() => setTrackPan(track.id, 0)}
             {...panGestureProps}
           />
-          <span className="mix-ch__pan-label">{panLabel(track.pan)}</span>
+          <span className="mix-ch__pan-label">
+            <Term id="pan" focusable={false}>{panLabel(track.pan)}</Term>
+          </span>
         </div>
       ) : null}
 
@@ -498,6 +621,7 @@ function RoutingControls(props: {
       <div className="mix-ch__sends" aria-label={`${accessibleName} センド`}>
         <span className="mix-ch__routing-title">
           <Term id="send">センド</Term>
+          <FeatureHint id="mixerRouting" />
         </span>
         {sends.length === 0 ? <small>追加したバスへ音を分けて送れます。</small> : null}
         {sends.map((send) => {
@@ -655,75 +779,73 @@ function RoutingControls(props: {
 
 function LevelMeter(props: { level: MeterLevel; trackName: string }) {
   const { level, trackName } = props;
+  const [latchedClip, setLatchedClip] = useState(false);
   const rmsPercent = Math.min(100, Math.max(0, level.rms * 100));
   const peakPercent = Math.min(100, Math.max(0, level.peak * 100));
   const fillColor = level.clipping ? '#dc2626' : '#22c55e';
   const label = `${trackName} レベル RMS ${meterDbLabel(level.rms)} / Peak ${meterDbLabel(level.peak)}`;
 
+  useEffect(() => {
+    if (level.clipping) setLatchedClip(true);
+  }, [level.clipping]);
+
   return (
-    <div style={{ display: 'grid', gap: 4 }}>
+    <div className="mix-ch__meter-col">
+      <button
+        type="button"
+        className={`mix-ch__clip-lamp${latchedClip || level.clipping ? ' is-clipped' : ''}`}
+        title={latchedClip || level.clipping ? 'クリップ警告（クリックで解除）' : 'クリップ状態'}
+        aria-label={`${trackName} クリップ警告を解除`}
+        onClick={() => setLatchedClip(false)}
+      />
       <div
+        className="mix-ch__meter-bar"
         role="meter"
         aria-label={label}
         aria-valuemin={-60}
         aria-valuemax={0}
         aria-valuenow={Math.max(-60, Math.min(0, Math.round(20 * Math.log10(level.rms || 0.0001))))}
-        style={{
-          position: 'relative',
-          height: 8,
-          overflow: 'hidden',
-          borderRadius: 4,
-          background: 'rgba(148, 163, 184, 0.25)',
-          boxShadow: 'inset 0 0 0 1px rgba(148, 163, 184, 0.3)',
-        }}
       >
         <span
           aria-hidden="true"
+          className="mix-ch__meter-rms"
           style={{
-            display: 'block',
-            width: `${rmsPercent}%`,
-            height: '100%',
+            height: `${rmsPercent}%`,
             background: fillColor,
-            transition: 'width 70ms linear, background-color 120ms linear',
           }}
         />
         <span
           aria-hidden="true"
+          className="mix-ch__meter-peak"
           style={{
-            position: 'absolute',
-            top: 0,
-            bottom: 0,
-            left: `${peakPercent}%`,
-            width: 2,
-            transform: 'translateX(-1px)',
+            bottom: `${peakPercent}%`,
             background: level.clipping ? '#ef4444' : '#f59e0b',
           }}
         />
       </div>
       {level.clipping ? (
-        <span
-          role="alert"
-          style={{ color: '#dc2626', fontSize: 11, fontWeight: 700, lineHeight: 1.2 }}
-        >
+        <span role="alert" className="visually-hidden">
           音が大きすぎます
         </span>
-      ) : (
-        <span aria-hidden="true" style={{ color: 'var(--muted)', fontSize: 11, lineHeight: 1.2 }}>
-          Peak {meterDbLabel(level.peak)}
-        </span>
-      )}
+      ) : null}
     </div>
   );
 }
 
 function EffectRack({ track, accessibleName }: { track: Track; accessibleName: string }) {
+  const matchedPresetId = findMatchingChannelPresetId(track.effects);
+  const matchedPreset =
+    matchedPresetId && matchedPresetId !== 'flat-reset'
+      ? getChannelPreset(matchedPresetId)
+      : null;
+
   return (
     <div
       className="mix-ch__effects"
       aria-label={`${accessibleName} エフェクト`}
       style={{ display: 'grid', gap: 8, minWidth: 0 }}
     >
-      <label style={{ display: 'grid', gap: 4, fontSize: 12 }}>
+      <div style={{ display: 'grid', gap: 4, fontSize: 12 }}>
         <span>音づくり</span>
         <select
           value=""
@@ -740,7 +862,35 @@ function EffectRack({ track, accessibleName }: { track: Track; accessibleName: s
             </option>
           ))}
         </select>
-      </label>
+        <select
+          value={matchedPresetId && matchedPresetId !== 'flat-reset' ? matchedPresetId : ''}
+          aria-label={`${accessibleName} 音づくりプリセット`}
+          onChange={(e) => {
+            const presetId = e.target.value;
+            if (!isChannelPresetId(presetId)) return;
+            const result = applyTrackChannelPreset(track.id, presetId);
+            if (result.ok) {
+              const message =
+                presetId === 'flat-reset'
+                  ? `「${result.trackName}」のエフェクトをリセットしました（元に戻すで取り消せます）。`
+                  : `「${result.trackName}」に「${result.preset.label}」を適用しました（元に戻すで取り消せます）。`;
+              pushToast(message, 'success');
+            }
+          }}
+        >
+          <option value="">プリセットから選ぶ…</option>
+          {CHANNEL_PRESETS.map((preset) => (
+            <option key={preset.id} value={preset.id}>
+              {preset.label}
+            </option>
+          ))}
+        </select>
+        {matchedPreset ? (
+          <span style={{ color: 'var(--muted)', fontSize: 11, lineHeight: 1.35 }}>
+            {matchedPreset.description}
+          </span>
+        ) : null}
+      </div>
 
       {track.effects.length > 0 ? (
         <div style={{ display: 'grid', gap: 8 }}>
