@@ -43,7 +43,7 @@ const AUDIO_ASSET_STAGING_DIRECTORY: &str = ".staging";
 const ERASE_MARKER_VERSION: u64 = 1;
 const MAX_ERASE_MARKER_BYTES: u64 = 4 * 1024;
 const DATABASE_SCHEMA_VERSION: i64 = 2;
-const PROJECT_SCHEMA_VERSION: u64 = 12;
+const PROJECT_SCHEMA_VERSION: u64 = 13;
 const MIN_PROJECT_SCHEMA_VERSION: u64 = 1;
 const V3_PROJECT_FIELDS: &[&str] = &[
     "lengthBeats",
@@ -733,6 +733,7 @@ struct ClipDto {
     looped: bool,
     alias_of: Option<String>,
     notes: Option<Vec<NoteDto>>,
+    control_points: Option<Vec<MidiControlPointDto>>,
     drum_events: Option<Vec<DrumEventDto>>,
     steps_per_bar: Option<u64>,
     drum_groove: Option<DrumGrooveDto>,
@@ -743,6 +744,15 @@ struct ClipDto {
     fade_out_frames: Option<u64>,
     gain_db: Option<f64>,
     audio_warp: Option<AudioWarpDto>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct MidiControlPointDto {
+    id: String,
+    control: String,
+    beat: f64,
+    value: f64,
 }
 
 #[derive(Deserialize)]
@@ -837,6 +847,7 @@ struct TempoMapEventDto {
     id: String,
     beat: f64,
     bpm: f64,
+    curve: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -905,6 +916,7 @@ struct AutomationPointDto {
     beat: f64,
     value: f64,
     interpolation: String,
+    curve: Option<f64>,
 }
 
 #[derive(Clone, Debug)]
@@ -3499,6 +3511,13 @@ fn migrate_project_for_legacy_proof(mut project: Value, target_version: u64) -> 
                 project
                     .as_object_mut()?
                     .insert("schemaVersion".to_owned(), Value::from(12));
+                project
+            }
+            12 => {
+                validate_project(&project).ok()?;
+                project
+                    .as_object_mut()?
+                    .insert("schemaVersion".to_owned(), Value::from(13));
                 project
             }
             _ => return None,
@@ -7516,6 +7535,7 @@ fn validate_project_versioned_presence(
     let has_v6_lane_fields = schema_version >= 6;
     let has_v7_read_state = schema_version >= 7;
     let has_v9_audio_warp = schema_version >= 9;
+    let has_v13_control_points = schema_version >= 13;
     if V3_PROJECT_FIELDS
         .iter()
         .any(|key| project.contains_key(*key) != has_v3_fields)
@@ -7566,6 +7586,9 @@ fn validate_project_versioned_presence(
                 return Err(GenerationIssue::Corrupt);
             }
             if !has_v9_audio_warp && clip.contains_key("audioWarp") {
+                return Err(GenerationIssue::Corrupt);
+            }
+            if !has_v13_control_points && clip.contains_key("controlPoints") {
                 return Err(GenerationIssue::Corrupt);
             }
         }
@@ -8407,6 +8430,7 @@ fn validate_project(value: &Value) -> Result<(), GenerationIssue> {
                     .as_deref()
                     .is_some_and(|value| !valid_project_string(value, MAX_STRING_CHARS, true))
                 || clip.notes.as_ref().is_some_and(|_| clip.kind != "midi")
+                || clip.control_points.as_ref().is_some_and(|_| clip.kind != "midi")
                 || clip
                     .drum_events
                     .as_ref()
@@ -8442,6 +8466,7 @@ fn validate_project(value: &Value) -> Result<(), GenerationIssue> {
                         || source_alias.is_some()
                         || *source_length != clip.length_beats
                         || clip.notes.is_some()
+                        || clip.control_points.is_some()
                         || clip.drum_events.is_some()
                         || clip.steps_per_bar.is_some()
                         || clip.drum_groove.is_some()
@@ -8698,6 +8723,34 @@ fn validate_project(value: &Value) -> Result<(), GenerationIssue> {
                     )
                 {
                     return Err(GenerationIssue::Corrupt);
+                }
+            }
+            if let Some(control_points) = clip.control_points.as_deref() {
+                if control_points.len() > 1_024 {
+                    return Err(GenerationIssue::Corrupt);
+                }
+                total_items = total_items
+                    .checked_add(control_points.len())
+                    .ok_or(GenerationIssue::Corrupt)?;
+                for point in control_points {
+                    let valid_value = match point.control.as_str() {
+                        "sustain" | "modulation" | "expression" => {
+                            point.value.is_finite() && (0.0..=1.0).contains(&point.value)
+                        }
+                        "pitchBend" => {
+                            point.value.is_finite() && (-1.0..=1.0).contains(&point.value)
+                        }
+                        _ => false,
+                    };
+                    if !valid_project_string(&point.id, MAX_STRING_CHARS, false)
+                        || !ids.insert(point.id.as_str())
+                        || !valid_value
+                        || !point.beat.is_finite()
+                        || point.beat < 0.0
+                        || point.beat > clip.length_beats
+                    {
+                        return Err(GenerationIssue::Corrupt);
+                    }
                 }
             }
             let steps_per_bar = clip.steps_per_bar.unwrap_or(16);

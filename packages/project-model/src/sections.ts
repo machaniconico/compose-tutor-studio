@@ -142,6 +142,7 @@ function collectEntityIds(project: Project): Set<string> {
     for (const clip of track.clips) {
       ids.add(clip.id);
       if (clip.notes) for (const n of clip.notes) ids.add(n.id);
+      if (clip.controlPoints) for (const cp of clip.controlPoints) ids.add(cp.id);
       if (clip.drumEvents) for (const d of clip.drumEvents) ids.add(d.id);
     }
   }

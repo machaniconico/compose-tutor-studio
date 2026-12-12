@@ -2,6 +2,7 @@ import { defineConfig } from 'vitest/config';
 import react from '@vitejs/plugin-react';
 import { fileURLToPath } from 'node:url';
 import studioPackage from './package.json';
+import { llmProxyPlugin } from './llmProxyPlugin.mjs';
 
 const PRODUCTION_CONNECT_SRC = "connect-src 'self'";
 const DEVELOPMENT_CONNECT_SRC =
@@ -39,6 +40,7 @@ export default defineConfig(({ mode }) => {
     },
     plugins: [
       react(),
+      llmProxyPlugin(),
       {
         name: 'runtime-csp',
         transformIndexHtml(html, context) {

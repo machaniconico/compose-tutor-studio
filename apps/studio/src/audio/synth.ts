@@ -46,7 +46,20 @@ export type SynthPatchOptions = {
   gain?: number;
 };
 
-export type SynthNoteOptions = SynthPatchOptions;
+export type SynthMidiExpression = Readonly<{
+  /** Pitch bend in cents at note onset (default 0, ±200 cents typical). */
+  pitchBendCents?: number;
+  /** Optional time-offset pitch bend curve during the note. */
+  pitchBendCurve?: readonly Readonly<{ offsetSeconds: number; cents: number }>[];
+  /** Expression (CC11) gain multiplier in 0..1 (default 1). */
+  expression?: number;
+  /** Modulation (CC1) vibrato depth in 0..1 (default 0). */
+  modulation?: number;
+}>;
+
+export type SynthNoteOptions = SynthPatchOptions & {
+  midiExpression?: SynthMidiExpression;
+};
 
 export type SynthOptions = SynthPatchOptions & {
   maxVoices?: number;
@@ -140,6 +153,8 @@ export const MAX_VOICES = 16;
 type ActiveVoice = {
   oscillators: OscillatorNode[];
   layerGains: GainNode[];
+  lfoOsc?: OscillatorNode;
+  lfoGain?: GainNode;
   filter: BiquadFilterNode;
   gain: GainNode;
   curve: AdsrCurve;
@@ -206,11 +221,17 @@ export class SynthVoiceManager {
       ? applyPatchOptions(options.preset ? resolvePreset(options.preset) : this.preset, options)
       : this.preset;
     const oscillatorPlan = buildOscillatorPlan(p, midi);
+    const expr = options?.midiExpression;
+    const expressionGain = expr?.expression !== undefined ? clamp(finiteOr(expr.expression, 1), 0, 1) : 1;
+    const pitchBendCents = expr?.pitchBendCents !== undefined ? clamp(finiteOr(expr.pitchBendCents, 0), -2400, 2400) : 0;
+    const modulationDepth = expr?.modulation !== undefined ? clamp(finiteOr(expr.modulation, 0), 0, 1) : 0;
     const vel = Math.min(1, Math.max(0, velocity / 127));
-    const peak = p.gain * (0.3 + 0.7 * vel);
+    const peak = p.gain * (0.3 + 0.7 * vel) * expressionGain;
 
     const oscillators: OscillatorNode[] = [];
     const layerGains: GainNode[] = [];
+    let lfoOsc: OscillatorNode | undefined;
+    let lfoGain: GainNode | undefined;
     let filter: BiquadFilterNode | null = null;
     let gain: GainNode | null = null;
     let voice: ActiveVoice | null = null;
@@ -234,13 +255,38 @@ export class SynthVoiceManager {
         layerGains.push(layerGain);
         osc.type = layer.wave;
         osc.frequency.setValueAtTime(layer.frequencyHz, startTime);
-        osc.detune.setValueAtTime(layer.detuneCents, startTime);
+        osc.detune.setValueAtTime(layer.detuneCents + pitchBendCents, startTime);
+        if (expr?.pitchBendCurve) {
+          for (const pt of expr.pitchBendCurve) {
+            if (pt.offsetSeconds > 0 && Number.isFinite(pt.cents)) {
+              const targetTime = Math.min(stopAt, startTime + pt.offsetSeconds);
+              osc.detune.linearRampToValueAtTime(
+                layer.detuneCents + clamp(pt.cents, -2400, 2400),
+                targetTime,
+              );
+            }
+          }
+        }
         layerGain.gain.setValueAtTime(layer.gain, startTime);
+      }
+
+      if (modulationDepth > 0.001) {
+        lfoOsc = this.ctx.createOscillator();
+        lfoOsc.type = 'sine';
+        lfoOsc.frequency.setValueAtTime(5.5, startTime);
+        lfoGain = this.ctx.createGain();
+        lfoGain.gain.setValueAtTime(modulationDepth * 35, startTime);
+        lfoOsc.connect(lfoGain);
+        for (const osc of oscillators) {
+          lfoGain.connect(osc.detune);
+        }
       }
 
       voice = {
         oscillators,
         layerGains,
+        ...(lfoOsc ? { lfoOsc } : {}),
+        ...(lfoGain ? { lfoGain } : {}),
         filter,
         gain,
         curve,
@@ -272,14 +318,18 @@ export class SynthVoiceManager {
         osc.start(startTime);
         osc.stop(activeVoice.stopAt);
       }
+      if (lfoOsc) {
+        lfoOsc.start(startTime);
+        lfoOsc.stop(activeVoice.stopAt);
+      }
       if (!activeVoice.disposed) this.scheduledVoices.push(activeVoice);
       return activeVoice;
     } catch (error) {
-      stopOscillators(oscillators, this.ctx.currentTime);
+      stopOscillators(lfoOsc ? [...oscillators, lfoOsc] : oscillators, this.ctx.currentTime);
       if (voice) {
         this.disposeVoice(voice);
       } else {
-        disconnectVoiceNodes(oscillators, layerGains, filter, gain);
+        disconnectVoiceNodes(oscillators, layerGains, filter, gain, lfoOsc, lfoGain);
       }
       throw error;
     }
@@ -304,7 +354,10 @@ export class SynthVoiceManager {
     } catch {
       // A closed context cannot automate; stopping and disconnecting still wins.
     }
-    stopOscillators(voice.oscillators, Math.min(when, this.ctx.currentTime));
+    stopOscillators(
+      voice.lfoOsc ? [...voice.oscillators, voice.lfoOsc] : voice.oscillators,
+      Math.min(when, this.ctx.currentTime),
+    );
     this.disposeVoice(voice);
   }
 
@@ -322,7 +375,10 @@ export class SynthVoiceManager {
     this.disposed = true;
     this.scheduledVoices = [];
     for (const voice of [...this.ownedVoices]) {
-      stopOscillators(voice.oscillators, this.ctx.currentTime);
+      stopOscillators(
+        voice.lfoOsc ? [...voice.oscillators, voice.lfoOsc] : voice.oscillators,
+        this.ctx.currentTime,
+      );
       this.disposeVoice(voice);
     }
   }
@@ -372,7 +428,10 @@ export class SynthVoiceManager {
     } catch {
       // A closed context cannot automate, but the source can still be stopped.
     }
-    stopOscillators(voice.oscillators, stopAt);
+    stopOscillators(
+      voice.lfoOsc ? [...voice.oscillators, voice.lfoOsc] : voice.oscillators,
+      stopAt,
+    );
     voice.stopAt = stopAt;
   }
 
@@ -386,6 +445,8 @@ export class SynthVoiceManager {
       voice.layerGains,
       voice.filter,
       voice.gain,
+      voice.lfoOsc,
+      voice.lfoGain,
     );
   }
 }
@@ -467,12 +528,16 @@ function disconnectVoiceNodes(
   layerGains: readonly GainNode[],
   filter: BiquadFilterNode | null,
   gain: GainNode | null,
+  lfoOsc?: OscillatorNode,
+  lfoGain?: GainNode,
 ): void {
   for (const oscillator of oscillators) {
     oscillator.onended = null;
     disconnectNode(oscillator);
   }
   for (const layerGain of layerGains) disconnectNode(layerGain);
+  if (lfoOsc) disconnectNode(lfoOsc);
+  if (lfoGain) disconnectNode(lfoGain);
   if (filter) disconnectNode(filter);
   if (gain) disconnectNode(gain);
 }

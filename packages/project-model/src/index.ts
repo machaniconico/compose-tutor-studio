@@ -13,11 +13,14 @@ export * from './clip-content';
 export * from './chord-realization';
 export * from './schedule-budget';
 export * from './midi-clip-loop';
+export * from './midi-control';
 export * from './learning-track';
 export * from './track-mutations';
+export * from './track-folders';
 export * from './audio-clips';
 export * from './audio-warp';
 export * from './audio-take-comp';
+export * from './take-flatten';
 export * from './audio-punch';
 export * from './audio-routing';
 export * from './audio-routing-mutations';
@@ -27,6 +30,7 @@ export * from './automation-targets';
 export * from './tempo-map-mutations';
 export * from './song-length-mutations';
 export * from './sections';
+export * from './section-chain';
 // Persistable id helper with a per-realm nonce and monotonic local counter.
 export * from './ids';
 // New factory helpers (createDefaultProject, createInstrumentTrack, createDrumTrack,

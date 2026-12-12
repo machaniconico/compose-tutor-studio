@@ -91,17 +91,17 @@ function errorPaths(project: Project): string[] {
 
 describe('P23 v12 schema', () => {
   it('migrate_v11ToV12_isVersionOnly', () => {
-    expect(CURRENT_SCHEMA_VERSION).toBe(12);
+    expect(CURRENT_SCHEMA_VERSION).toBe(13);
     // A v11 file is the v12 shape with schemaVersion 11 (v12 adds no field).
     const v11 = structuredClone(createEmptyProject({ clock })) as unknown as Record<string, unknown>;
     v11.schemaVersion = 11;
     const before = structuredClone(v11);
     const migrated = migrateProject(v11);
     expect(v11).toEqual(before); // input is not mutated
-    expect(migrated).toEqual({ ...before, schemaVersion: 12 });
+    expect(migrated).toEqual({ ...before, schemaVersion: 13 });
     // The full chain from an older fixture still lands on exactly one extra version bump.
     const v10 = fixture('v10-automation-routing.json');
-    expect(migrateProject(v10)).toEqual({ ...v10, schemaVersion: 12, swing: 0, hiHatChoke: false });
+    expect(migrateProject(v10)).toEqual({ ...v10, schemaVersion: 13, swing: 0, hiHatChoke: false });
   });
 
   it('target_cutoff_supportedOnlyForInstrumentTracks', () => {
@@ -287,13 +287,13 @@ describe('P23 v12 schema', () => {
     expect(cleanResult.ok).toBe(true);
     if (cleanResult.ok) {
       expect(cleanResult.migrated).toBe(true);
-      expect(cleanResult.project.schemaVersion).toBe(12);
+      expect(cleanResult.project.schemaVersion).toBe(13);
     }
   });
 
   it('codec_v12_withCutoffLane_roundTrips', () => {
     const project = projectWithCutoff([0, MAX_OCTAVES, -MAX_OCTAVES, 0.25]);
-    expect(project.schemaVersion).toBe(12);
+    expect(project.schemaVersion).toBe(13);
     const encoded = encodeProjectJson(project);
     expect(encoded.ok).toBe(true);
     if (!encoded.ok) return;

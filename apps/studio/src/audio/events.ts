@@ -12,6 +12,7 @@ import {
   compileMusicalTime,
   createDrumScheduleEvent,
   cutSwingOverlaps,
+  evaluateMidiControlAtBeat,
   finalizeGrooveTrackDrums,
   GROOVE_RESOLVER_PPQ,
   isGrooveResolvedMode,
@@ -19,6 +20,7 @@ import {
   MAX_RUNTIME_SCHEDULE_EVENTS,
   realizeChordTrack,
   resolveClipContent,
+  resolveSustainedNotes,
   projectDrumStep,
   RUNTIME_SCHEDULE_DENSITY_WINDOW_BEATS,
   resolveGrooveDrumEvent,
@@ -26,12 +28,23 @@ import {
   visitMidiClipNoteOccurrences,
   type DrumScheduleOccurrence,
   type GrooveNoteSpan,
+  type MidiControlPoint,
   type Project,
 } from '@cts/project-model';
 import type { ScheduledEvent } from './scheduler';
 
 /** Default steps per bar for a drum clip when not specified. */
 export const DEFAULT_STEPS_PER_BAR = 16;
+
+/** Default pitch bend range (±2 semitones = ±200 cents). */
+export const PITCH_BEND_RANGE_CENTS = 200;
+
+export type NoteMidiExpression = Readonly<{
+  pitchBendCents?: number;
+  pitchBendCurve?: readonly Readonly<{ offsetBeats: number; cents: number }>[];
+  expression?: number;
+  modulation?: number;
+}>;
 
 /** A note to be played on an instrument track. */
 export type NoteScheduleEvent = {
@@ -41,7 +54,46 @@ export type NoteScheduleEvent = {
   pitch: number;
   durationBeats: number;
   velocity: number;
+  midiExpression?: NoteMidiExpression;
 };
+
+function buildNoteMidiExpression(
+  controlPoints: readonly MidiControlPoint[] | undefined,
+  localStartBeat: number,
+  durationBeats: number,
+): NoteMidiExpression | undefined {
+  if (!controlPoints || controlPoints.length === 0) return undefined;
+  const bendStart = evaluateMidiControlAtBeat(controlPoints, 'pitchBend', localStartBeat);
+  const expr = evaluateMidiControlAtBeat(controlPoints, 'expression', localStartBeat);
+  const mod = evaluateMidiControlAtBeat(controlPoints, 'modulation', localStartBeat);
+
+  const localEndBeat = localStartBeat + durationBeats;
+  const bendCurve: Array<{ offsetBeats: number; cents: number }> = [];
+  for (const pt of controlPoints) {
+    if (pt.control === 'pitchBend' && pt.beat > localStartBeat + 1e-9 && pt.beat <= localEndBeat) {
+      bendCurve.push({
+        offsetBeats: pt.beat - localStartBeat,
+        cents: pt.value * PITCH_BEND_RANGE_CENTS,
+      });
+    }
+  }
+  if (bendCurve.length > 0) {
+    bendCurve.sort((a, b) => a.offsetBeats - b.offsetBeats);
+  }
+
+  const pitchBendCents = bendStart * PITCH_BEND_RANGE_CENTS;
+  const hasBend = Math.abs(pitchBendCents) > 1e-6 || bendCurve.length > 0;
+  const hasExpr = Math.abs(expr - 1) > 1e-6;
+  const hasMod = mod > 1e-6;
+  if (!hasBend && !hasExpr && !hasMod) return undefined;
+
+  return {
+    ...(hasBend ? { pitchBendCents } : {}),
+    ...(bendCurve.length > 0 ? { pitchBendCurve: bendCurve } : {}),
+    ...(hasExpr ? { expression: expr } : {}),
+    ...(hasMod ? { modulation: mod } : {}),
+  };
+}
 
 export type { DrumScheduleEvent } from '@cts/project-model';
 import type { DrumScheduleEvent } from '@cts/project-model';
@@ -165,8 +217,15 @@ export function buildScheduleEvents(
         && effectiveClip.notes
         && effectiveClip.notes.length > 0
       ) {
+        const controlPoints = effectiveClip.controlPoints;
+        const resolvedClip = controlPoints && controlPoints.length > 0
+          ? {
+              ...effectiveClip,
+              notes: [...resolveSustainedNotes(effectiveClip.notes, controlPoints, effectiveClip.lengthBeats)],
+            }
+          : effectiveClip;
         visitMidiClipNoteOccurrences(
-          effectiveClip,
+          resolvedClip,
           MAX_RUNTIME_SCHEDULE_EVENTS,
           (occurrence) => {
             const { note } = occurrence;
@@ -184,6 +243,11 @@ export function buildScheduleEvents(
               beat = span.onsetTick / GROOVE_RESOLVER_PPQ;
               durationBeats = (span.endTick - span.onsetTick) / GROOVE_RESOLVER_PPQ;
             }
+            const midiExpression = buildNoteMidiExpression(
+              controlPoints,
+              occurrence.localStartBeat,
+              durationBeats,
+            );
             const payload: NoteScheduleEvent = {
               kind: 'note',
               trackId: track.id,
@@ -191,6 +255,7 @@ export function buildScheduleEvents(
               pitch: note.pitch,
               durationBeats,
               velocity: note.velocity,
+              ...(midiExpression ? { midiExpression } : {}),
             };
             if (span) trackNotes.push({ payload, span });
             events.push({ beat, payload });

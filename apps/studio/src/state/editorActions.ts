@@ -69,6 +69,13 @@ import {
   normalizeEffectConfig,
   type InsertEffectType,
 } from '../audio/effects';
+import {
+  buildChannelPresetEffects,
+  getChannelPreset,
+  isChannelPresetId,
+  type ChannelPreset,
+  type ChannelPresetId,
+} from '../audio/channelPresets';
 
 /** Bar index (0-based) for a beat offset under the project's time signature. */
 function barOf(project: Project, startBeat: number): number {
@@ -144,6 +151,41 @@ export function addTrackEffect(trackId: string, type: InsertEffectType): string 
     payload: { trackId, trackName: adoptedTrack.name, effectType: type },
   });
   return id;
+}
+
+/**
+ * Apply a beginner-friendly channel preset to a non-master track in one Undo step.
+ * Replaces the track's insert effect chain with the preset's normalized effects.
+ */
+export function applyTrackChannelPreset(
+  trackId: string,
+  presetId: ChannelPresetId,
+): { ok: true; preset: ChannelPreset; trackName: string } | { ok: false } {
+  if (!isChannelPresetId(presetId)) return { ok: false };
+  const target = useStore.getState().project.tracks.find(
+    (track) => track.id === trackId && track.type !== 'master',
+  );
+  if (!target) return { ok: false };
+  const preset = getChannelPreset(presetId);
+  const nextEffects = buildChannelPresetEffects(presetId, () => uid('fx'));
+  const committed = useStore.getState().applyProjectChange((project) =>
+    mapTracks(project, (track) => {
+      if (track.id !== trackId || track.type === 'master') return track;
+      return { ...track, effects: nextEffects };
+    }),
+  );
+  if (!committed) return { ok: false };
+  const adoptedTrack = useStore.getState().project.tracks.find(
+    (track) => track.id === trackId && track.type !== 'master',
+  );
+  if (!adoptedTrack) return { ok: false };
+  for (const effect of nextEffects) {
+    publishAppEvent({
+      type: 'effect.added',
+      payload: { trackId, trackName: adoptedTrack.name, effectType: effect.type },
+    });
+  }
+  return { ok: true, preset, trackName: adoptedTrack.name };
 }
 
 /** Remove one insert effect from a track. */

@@ -2431,12 +2431,39 @@ function fireEvents(session: RuntimeSession, due: DueEvent[]): void {
         startBeat,
         payload.durationBeats,
       );
+      const noteOptions = payload.midiExpression
+        ? {
+            midiExpression: {
+              ...(payload.midiExpression.pitchBendCents !== undefined
+                ? { pitchBendCents: payload.midiExpression.pitchBendCents }
+                : {}),
+              ...(payload.midiExpression.expression !== undefined
+                ? { expression: payload.midiExpression.expression }
+                : {}),
+              ...(payload.midiExpression.modulation !== undefined
+                ? { modulation: payload.midiExpression.modulation }
+                : {}),
+              ...(payload.midiExpression.pitchBendCurve
+                ? {
+                    pitchBendCurve: payload.midiExpression.pitchBendCurve.map((pt) => ({
+                      offsetSeconds: mappedBeatDurationSeconds(
+                        transportTempo,
+                        startBeat,
+                        pt.offsetBeats,
+                      ),
+                      cents: pt.cents,
+                    })),
+                  }
+                : {}),
+            },
+          }
+        : undefined;
       const handle = synth.noteOn(
         payload.pitch,
         event.time,
         durationSeconds,
         payload.velocity,
-        undefined,
+        noteOptions,
         cutoff ? (detune, stopTime) => scheduleFilterCutoff(
             detune, cutoff, startBeat, event.time, stopTime, transportTempo,
             session.projectSnapshot.lengthBeats, loop, tempoChangeBeats,

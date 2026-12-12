@@ -38,6 +38,8 @@ export type {
   ParsedMidiFile,
   ImportedMidiTrack,
   ImportedMidiNote,
+  ImportedMidiControlEvent,
+  ImportedMidiControlType,
   ImportedMidiTempoEvent,
   ImportedMidiTimeSignature,
   ImportedMidiMarker,

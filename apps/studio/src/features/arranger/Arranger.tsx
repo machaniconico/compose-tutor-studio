@@ -29,6 +29,7 @@ import {
 } from '../../state/sectionActions';
 import { pxPerBeat } from '../timeline';
 import { AudioClipEditor, audioBarNumberToBeat, beatAsBarNumber, parseAudioNumericDraft } from './AudioClipEditor';
+import { AudioClipWaveform } from './AudioClipWaveform';
 import { audioAssetStatusLabel } from '../audioTrack/audioAssetPresentation';
 
 /**
@@ -223,6 +224,11 @@ export function clampSectionLength(
 export function Arranger() {
   const project = useStore((s) => s.project);
   const zoomX = useStore((s) => s.editor.zoomX);
+  const positionBeat = useStore((s) => s.transport.positionBeat);
+  const transportPhase = useStore((s) => s.transport.phase);
+  const loopEnabled = useStore((s) => s.transport.loopEnabled);
+  const loopStartBeat = useStore((s) => s.transport.loopStartBeat);
+  const loopEndBeat = useStore((s) => s.transport.loopEndBeat);
   const applyProjectChange = useStore((s) => s.applyProjectChange);
   const selectedClipId = useStore((s) => s.editor.selectedClipId);
   const selectedTakeFolderId = useStore((s) => s.editor.selectedTakeFolderId);
@@ -500,6 +506,16 @@ export function Arranger() {
       </div>
 
       <div className="arranger__timeline" style={{ width: laneWidth }}>
+        {loopEnabled && loopEndBeat > loopStartBeat ? (
+          <div
+            className="arranger__loop-band"
+            aria-hidden="true"
+            style={{
+              left: loopStartBeat * ppb,
+              width: (loopEndBeat - loopStartBeat) * ppb,
+            }}
+          />
+        ) : null}
         {/* bar guides */}
         {Array.from({ length: project.lengthBars + 1 }, (_, bar) => (
           <div
@@ -511,7 +527,14 @@ export function Arranger() {
           </div>
         ))}
 
-        {project.sections.map((section) => (
+        {project.sections.map((section) => {
+          const sectionStartBeat = barToBeatAt(musicalTime, section.startBar);
+          const sectionEndBeat = barToBeatAt(musicalTime, section.startBar + section.lengthBars);
+          const isPlayingSection =
+            transportPhase === 'playing'
+            && positionBeat >= sectionStartBeat
+            && positionBeat < sectionEndBeat;
+          return (
           <button
             type="button"
             key={section.id}
@@ -519,13 +542,10 @@ export function Arranger() {
               if (button) sectionButtonRefs.current.set(section.id, button);
               else sectionButtonRefs.current.delete(section.id);
             }}
-            className={`arranger__section is-${section.type}${editingId === section.id ? ' is-editing' : ''}`}
+            className={`arranger__section is-${section.type}${editingId === section.id ? ' is-editing' : ''}${isPlayingSection ? ' is-playing' : ''}`}
             style={{
-              left: barToBeatAt(musicalTime, section.startBar) * ppb,
-              width: (
-                barToBeatAt(musicalTime, section.startBar + section.lengthBars)
-                - barToBeatAt(musicalTime, section.startBar)
-              ) * ppb,
+              left: sectionStartBeat * ppb,
+              width: (sectionEndBeat - sectionStartBeat) * ppb,
             }}
             onClick={() => onSectionClick(section.id)}
             aria-expanded={editingId === section.id}
@@ -535,11 +555,26 @@ export function Arranger() {
             <span className="arranger__section-name">{section.name}</span>
             <span className="arranger__section-type">{typeLabel(section.type)}</span>
           </button>
-        ))}
+          );
+        })}
+        {positionBeat >= 0 && positionBeat <= project.lengthBeats ? (
+          <div
+            className={`arranger__playhead${transportPhase === 'playing' ? ' is-playing' : ''}`}
+            aria-hidden="true"
+            style={{ left: positionBeat * ppb }}
+          />
+        ) : null}
       </div>
 
       <div className="arranger__clip-area" aria-label="トラック別クリップ配置">
         <div className="arranger__clip-canvas" style={{ width: laneWidth + 96 }}>
+          {positionBeat >= 0 && positionBeat <= project.lengthBeats ? (
+            <div
+              className={`arranger__playhead arranger__playhead--clips${transportPhase === 'playing' ? ' is-playing' : ''}`}
+              aria-hidden="true"
+              style={{ left: 96 + positionBeat * ppb }}
+            />
+          ) : null}
           {clipTracks.map((track) => (
             <div className="arranger__row" key={track.id}>
               <span className="arranger__name" title={track.name}>
@@ -593,7 +628,21 @@ export function Arranger() {
                       else if (clip.type === 'midi') setActiveView('pianoRoll');
                     }}
                   >
-                    <span>{assetLabel ?? (clip.aliasOf ? '連動' : `Clip ${index + 1}`)}</span>
+                    {clip.type === 'audio'
+                    && asset?.availability === 'ready'
+                    && !hasAssetIssue
+                    && typeof clip.sourceStartFrame === 'number'
+                    && typeof clip.sourceFrameCount === 'number' ? (
+                      <AudioClipWaveform
+                        asset={asset}
+                        sourceStartFrame={clip.sourceStartFrame}
+                        sourceFrameCount={clip.sourceFrameCount}
+                        widthPx={clip.lengthBeats * ppb}
+                      />
+                    ) : null}
+                    <span className="arranger__clip-label">
+                      {assetLabel ?? (clip.aliasOf ? '連動' : `Clip ${index + 1}`)}
+                    </span>
                   </button>
                   );
                 })}

@@ -10,6 +10,13 @@ export type MidiNoteMessage =
   | { type: 'noteOn'; channel: number; pitch: number; velocity: number }
   | { type: 'noteOff'; channel: number; pitch: number };
 
+export type MidiControlMessage = {
+  type: 'control';
+  channel: number;
+  control: 'sustain' | 'modulation' | 'expression' | 'pitchBend';
+  value: number;
+};
+
 export type WebMidiRequest =
   | { status: 'unsupported' }
   | { status: 'denied' }
@@ -112,6 +119,40 @@ export function parseMidiMessages(data: unknown): MidiNoteMessage[] {
   return createMidiParser().feed(data);
 }
 
+/** Parse CC64 (sustain), CC1 (modulation), CC11 (expression), and Pitch Bend from a MIDI packet. */
+export function parseMidiControlMessages(data: unknown): MidiControlMessage[] {
+  const out: MidiControlMessage[] = [];
+  if (data === null || typeof data !== 'object') return out;
+  let bytes: number[];
+  try {
+    const length = (data as ArrayLike<number>).length;
+    if (!Number.isInteger(length) || length < 3 || length > 4096) return out;
+    bytes = Array.from(data as ArrayLike<number>);
+  } catch {
+    return out;
+  }
+  const status = bytes[0]!;
+  const kind = status & 0xf0;
+  const channel = status & 0x0f;
+  const d1 = bytes[1]!;
+  const d2 = bytes[2]!;
+  if (d1 < 0 || d1 > 127 || d2 < 0 || d2 > 127) return out;
+  if (kind === 0xb0) {
+    if (d1 === 64) out.push({ type: 'control', channel, control: 'sustain', value: d2 / 127 });
+    else if (d1 === 1) out.push({ type: 'control', channel, control: 'modulation', value: d2 / 127 });
+    else if (d1 === 11) out.push({ type: 'control', channel, control: 'expression', value: d2 / 127 });
+  } else if (kind === 0xe0) {
+    const raw14 = ((d2 & 0x7f) << 7) | (d1 & 0x7f);
+    out.push({
+      type: 'control',
+      channel,
+      control: 'pitchBend',
+      value: Math.max(-1, Math.min(1, (raw14 - 8192) / 8191)),
+    });
+  }
+  return out;
+}
+
 /** `name` is the port's own name, possibly empty; ids are never persisted. */
 export type MidiInputInfo = { id: string; name: string };
 
@@ -121,6 +162,8 @@ export type MidiListener = {
   /** A listened input went away (unplugged). */
   onDisconnect: () => void;
   onNote: (inputId: string, note: MidiNoteMessage) => void;
+  /** Optional callback for CC64 sustain, CC1 modulation, CC11 expression, and Pitch Bend. */
+  onControl?: (inputId: string, control: MidiControlMessage) => void;
 };
 
 export type MidiListening = {
@@ -163,6 +206,11 @@ export function listenForMidi(
         for (const note of parser.feed((event as MIDIMessageEvent).data)) {
           if (note.type === 'noteOn' && !accepts(info)) continue;
           listener.onNote(input.id, note);
+        }
+        if (listener.onControl && accepts(info)) {
+          for (const control of parseMidiControlMessages((event as MIDIMessageEvent).data)) {
+            listener.onControl(input.id, control);
+          }
         }
       };
       listening.set(input, { handler, parser });

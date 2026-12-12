@@ -1381,6 +1381,34 @@ function appendClipNotes(
   });
 }
 
+function appendClipControlPoints(
+  clip: Clip,
+  channel: number,
+  ppq: number,
+  messages: MidiMessage[],
+  budget: MidiExportBudget,
+): void {
+  const points = clip.controlPoints;
+  if (!points || points.length === 0) return;
+  const clipEndTick = Math.max(0, Math.round((clip.startBeat + clip.lengthBeats) * ppq));
+  budget.reserve(points.length);
+  for (const point of points) {
+    const tick = Math.min(
+      clipEndTick,
+      Math.max(0, Math.round((clip.startBeat + point.beat) * ppq)),
+    );
+    if (point.control === 'pitchBend') {
+      const clamped = Math.min(1, Math.max(-1, point.value));
+      const raw = Math.min(16383, Math.max(0, Math.round(8192 + clamped * 8191)));
+      messages.push({ tick, bytes: [0xe0 | channel, raw & 0x7f, (raw >> 7) & 0x7f] });
+    } else {
+      const cc = point.control === 'sustain' ? 64 : point.control === 'modulation' ? 1 : 11;
+      const val = Math.min(127, Math.max(0, Math.round(point.value * 127)));
+      messages.push({ tick, bytes: [0xb0 | channel, cc, val] });
+    }
+  }
+}
+
 /** Convert realized project-level chord notes into absolute-tick messages. */
 function appendRealizedChordNotes(
   notes: readonly RealizedChordNote[],
@@ -1742,6 +1770,7 @@ function buildInstrumentTrack(
       );
     } else if (effectiveClip.type === 'midi') {
       appendClipNotes(effectiveClip, channel, ppq, msgs, budget, resolvedProject, resolvedNotes);
+      appendClipControlPoints(effectiveClip, channel, ppq, msgs, budget);
     }
   }
   if (resolvedProject && resolvedDrums.length > 0) {

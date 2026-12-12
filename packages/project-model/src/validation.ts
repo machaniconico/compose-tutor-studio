@@ -30,6 +30,7 @@ import {
   MAX_AUDIO_WARP_SECONDS,
   MAX_AUDIO_WARP_STRETCH,
   MAX_CLIPS_PER_TRACK,
+  MAX_MIDI_CONTROL_POINTS_PER_CLIP,
   MIN_AUDIO_WARP_SEGMENT_SECONDS,
   MIN_AUDIO_WARP_STRETCH,
   MIN_EVENT_DURATION_BEATS,
@@ -42,6 +43,10 @@ import {
   effectiveMasterTrackId,
   isSupportedAutomationTarget,
 } from './automation-targets';
+import {
+  isMidiControlType,
+  midiControlValueRange,
+} from './midi-control';
 
 export {
   MAX_AUDIO_COMP_SEGMENTS_PER_FOLDER,
@@ -51,6 +56,7 @@ export {
   MAX_AUDIO_WARP_MARKERS,
   MAX_AUDIO_WARP_STRETCH,
   MAX_CLIPS_PER_TRACK,
+  MAX_MIDI_CONTROL_POINTS_PER_CLIP,
   MIN_AUDIO_WARP_SEGMENT_SECONDS,
   MIN_AUDIO_WARP_STRETCH,
   MIN_EVENT_DURATION_BEATS,
@@ -849,6 +855,9 @@ export function validateProject(project: Project): ValidationResult {
         if (clip.notes !== undefined) {
           push(`${clipPath}.notes`, 'linked clip payload belongs to its source');
         }
+        if (clip.controlPoints !== undefined) {
+          push(`${clipPath}.controlPoints`, 'linked clip payload belongs to its source');
+        }
         if (clip.drumEvents !== undefined) {
           push(`${clipPath}.drumEvents`, 'linked clip payload belongs to its source');
         }
@@ -889,6 +898,9 @@ export function validateProject(project: Project): ValidationResult {
       }
       if (clip.type !== 'midi' && clip.notes !== undefined) {
         push(`${clipPath}.notes`, 'notes are only allowed on midi clips');
+      }
+      if (clip.type !== 'midi' && clip.controlPoints !== undefined) {
+        push(`${clipPath}.controlPoints`, 'controlPoints are only allowed on midi clips');
       }
       if (clip.type !== 'drum' && clip.drumEvents !== undefined) {
         push(`${clipPath}.drumEvents`, 'drumEvents are only allowed on drum clips');
@@ -1223,6 +1235,41 @@ export function validateProject(project: Project): ValidationResult {
           push(`${notePath}.durationBeats`, 'note must end within its clip');
         }
       });
+
+      if (clip.controlPoints !== undefined) {
+        if (clip.controlPoints.length > MAX_MIDI_CONTROL_POINTS_PER_CLIP) {
+          push(
+            `${clipPath}.controlPoints`,
+            `at most ${MAX_MIDI_CONTROL_POINTS_PER_CLIP} control points per clip`,
+          );
+        }
+        clip.controlPoints.forEach((point, ci) => {
+          if (atErrorLimit()) return;
+          const cpPath = `${clipPath}.controlPoints[${ci}]`;
+          markId(point.id, `${cpPath}.id`);
+          if (!isMidiControlType(point.control)) {
+            push(`${cpPath}.control`, `unsupported MIDI control type: ${String(point.control)}`);
+          } else {
+            const [minValue, maxValue] = midiControlValueRange(point.control);
+            if (!inRange(point.value, minValue, maxValue)) {
+              push(
+                `${cpPath}.value`,
+                `value for ${point.control} must be between ${minValue} and ${maxValue} (got ${point.value})`,
+              );
+            }
+          }
+          if (
+            !Number.isFinite(point.beat)
+            || point.beat < 0
+            || point.beat > clip.lengthBeats
+          ) {
+            push(
+              `${cpPath}.beat`,
+              `control point beat must be between 0 and clip length ${clip.lengthBeats} (got ${point.beat})`,
+            );
+          }
+        });
+      }
 
       const stepsPerBar = clip.stepsPerBar ?? 16;
       const drumProjector = musicalTimeIndex !== null

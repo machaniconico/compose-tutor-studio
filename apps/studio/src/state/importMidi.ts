@@ -10,6 +10,7 @@ import {
 } from '@cts/midi-io';
 import {
   MAX_EVENTS_PER_CLIP,
+  MAX_MIDI_CONTROL_POINTS_PER_CLIP,
   MAX_PROJECT_TIMELINE_BEATS,
   MAX_PROJECT_STRING_LENGTH,
   MAX_PROJECT_TRACKS,
@@ -556,6 +557,21 @@ export function mapParsedMidiToTracks(
 
     if (group.channel === MIDI_DRUM_CHANNEL) drumFallbackCount += 1;
     pianoRollHiddenCount += group.notes.filter((note) => note.pitch < 36 || note.pitch > 84).length;
+    const importedControlPoints = (group.sourceTrack.controlEvents ?? [])
+      .filter(
+        (ev) =>
+          ev.channel === group.channel
+          && Number.isFinite(ev.beat)
+          && ev.beat >= 0
+          && ev.beat <= lengthBeats,
+      )
+      .slice(0, MAX_MIDI_CONTROL_POINTS_PER_CLIP)
+      .map((ev) => ({
+        id: options.makeId('cc'),
+        control: ev.control,
+        beat: ev.beat,
+        value: ev.value,
+      }));
     const clip: Clip = {
       id: clipId,
       trackId,
@@ -564,6 +580,7 @@ export function mapParsedMidiToTracks(
       lengthBeats,
       loop: false,
       notes: group.notes.map((note) => noteEvent(note, options.makeId('note'))),
+      ...(importedControlPoints.length > 0 ? { controlPoints: importedControlPoints } : {}),
     };
     tracks.push({
       id: trackId,

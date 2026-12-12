@@ -21,6 +21,7 @@ export type ShortcutAction =
   | 'toggleLoop'
   | 'toggleMetronome'
   | 'returnToStart'
+  | 'openQuickSearch'
   | 'deleteSelectedNotes'
   | 'copyNotes'
   | 'cutNotes'
@@ -73,6 +74,7 @@ export const KEYMAP: readonly ShortcutEntry[] = [
   { scope: 'global', key: 'l', modifiers: ['mod', 'shift'], action: 'toggleLoop', labelJa: 'ループ再生を切替' },
   { scope: 'global', key: 'm', modifiers: ['mod', 'shift'], action: 'toggleMetronome', labelJa: 'メトロノームを切替' },
   { scope: 'global', key: 'enter', modifiers: ['mod'], action: 'returnToStart', labelJa: '再生位置を先頭へ戻す' },
+  { scope: 'global', key: 'k', modifiers: ['mod'], action: 'openQuickSearch', labelJa: '機能や用語を検索' },
   { scope: 'pianoRoll', key: 'delete', modifiers: ['any'], action: 'deleteSelectedNotes', labelJa: '選んだ音を消す' },
   { scope: 'pianoRoll', key: 'backspace', modifiers: ['any'], action: 'deleteSelectedNotes', labelJa: '選んだ音を消す' },
   // ノートのクリップボード(アプリ内だけ。OS のクリップボードは使わない)。

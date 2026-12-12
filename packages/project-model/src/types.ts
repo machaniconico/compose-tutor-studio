@@ -48,6 +48,17 @@ export type NoteEvent = {
   velocity: number;
 };
 
+export type MidiControlType = 'sustain' | 'modulation' | 'expression' | 'pitchBend';
+
+export type MidiControlPoint = Readonly<{
+  id: string;
+  control: MidiControlType;
+  /** Clip-local quarter-note beat position (0..clip.lengthBeats). */
+  beat: number;
+  /** Normalized control value (sustain/modulation/expression: 0..1, pitchBend: -1..1). */
+  value: number;
+}>;
+
 export type DrumLane = 'kick' | 'snare' | 'closedHat' | 'openHat' | 'clap' | 'perc';
 
 export type DrumEvent = {
@@ -92,6 +103,8 @@ export type Clip = {
   loop: boolean;
   aliasOf?: string;
   notes?: NoteEvent[];
+  /** Optional clip-local MIDI CC (sustain/modulation/expression) and pitch bend points (schema v13+). */
+  controlPoints?: MidiControlPoint[];
   drumEvents?: DrumEvent[];
   /** steps per bar for drum clips (default 16) */
   stepsPerBar?: number;
@@ -171,10 +184,14 @@ export type Track = {
   effects: EffectConfig[];
 };
 
+export type TempoCurve = 'step' | 'linear';
+
 export type TempoMapEvent = {
   id: string;
   beat: number;
   bpm: number;
+  /** Optional tempo transition curve to the next event (default 'step', schema v13+). */
+  curve?: TempoCurve;
 };
 
 export type TimeSignatureMapEvent = {
@@ -248,6 +265,8 @@ export type AutomationPoint = {
   beat: number;
   value: number;
   interpolation: AutomationInterpolation;
+  /** Optional segment curve tension in -1..1 (0 = linear, >0 = convex/log, <0 = concave/exp, schema v13+). */
+  curve?: number;
 };
 
 export type AutomationTarget = {

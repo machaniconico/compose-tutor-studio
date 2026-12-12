@@ -35,15 +35,25 @@ export function placeTooltip(
  * Escape で閉じる(ホバーだけで開いたときも、どこにフォーカスがあっても閉じる)。
  * 用語集にない id のときは子要素をそのまま表示する。
  */
-export function Term({ id, children }: { id: string; children?: ReactNode }) {
+export function Term({
+  id,
+  children,
+  focusable = true,
+}: {
+  id: string;
+  children?: ReactNode;
+  /** Set false when placed inside an existing control label to avoid extra Tab stops. */
+  focusable?: boolean;
+}) {
   const tipId = useId();
   const [hover, setHover] = useState(false);
   const [focus, setFocus] = useState(false);
+  const [pinned, setPinned] = useState(false);
   const [placement, setPlacement] = useState<TipPlacement | null>(null);
   const termRef = useRef<HTMLSpanElement>(null);
   const tipRef = useRef<HTMLSpanElement>(null);
   const entry = findGlossaryEntry(id);
-  const open = entry !== undefined && (hover || focus);
+  const open = entry !== undefined && (hover || focus || pinned);
 
   useLayoutEffect(() => {
     if (!open) {
@@ -79,9 +89,20 @@ export function Term({ id, children }: { id: string; children?: ReactNode }) {
       if (ev.key !== 'Escape') return;
       setHover(false);
       setFocus(false);
+      setPinned(false);
+    };
+    const onPointerDown = (ev: PointerEvent) => {
+      const target = ev.target as Node | null;
+      if (!target) return;
+      if (termRef.current?.contains(target) || tipRef.current?.contains(target)) return;
+      setPinned(false);
     };
     document.addEventListener('keydown', onKeyDown);
-    return () => document.removeEventListener('keydown', onKeyDown);
+    document.addEventListener('pointerdown', onPointerDown);
+    return () => {
+      document.removeEventListener('keydown', onKeyDown);
+      document.removeEventListener('pointerdown', onPointerDown);
+    };
   }, [open]);
 
   if (!entry) return <>{children}</>;
@@ -90,12 +111,17 @@ export function Term({ id, children }: { id: string; children?: ReactNode }) {
     <span
       ref={termRef}
       className="term"
-      tabIndex={0}
-      aria-describedby={tipId}
+      tabIndex={focusable ? 0 : undefined}
+      aria-describedby={open ? tipId : undefined}
       onMouseEnter={() => setHover(true)}
       onMouseLeave={() => setHover(false)}
       onFocus={() => setFocus(true)}
       onBlur={() => setFocus(false)}
+      onClick={(ev) => {
+        if (!focusable) return;
+        ev.stopPropagation();
+        setPinned((prev) => !prev);
+      }}
     >
       {children ?? entry.label}
       {open
@@ -113,6 +139,7 @@ export function Term({ id, children }: { id: string; children?: ReactNode }) {
             >
               <strong>{entry.label}</strong>
               {entry.description}
+              {entry.tip ? <span className="term__tip-hint">{entry.tip}</span> : null}
             </span>,
             document.body,
           )

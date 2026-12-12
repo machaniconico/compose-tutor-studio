@@ -14,6 +14,7 @@ import type {
   Clip,
   DrumEvent,
   EffectConfig,
+  MidiControlPoint,
   NoteEvent,
   Project,
   Track,
@@ -30,6 +31,7 @@ export type TrackEntityIdKind =
   | 'track'
   | 'clip'
   | 'note'
+  | 'cc'
   | 'drum'
   | 'effect'
   | 'send'
@@ -164,6 +166,7 @@ function allEntityIds(project: Project): Set<string> {
     for (const clip of track.clips) {
       ids.add(clip.id);
       for (const note of clip.notes ?? []) ids.add(note.id);
+      for (const point of clip.controlPoints ?? []) ids.add(point.id);
       for (const event of clip.drumEvents ?? []) ids.add(event.id);
     }
   }
@@ -408,6 +411,13 @@ function cloneClip(
     notes!.push({ ...note, id: noteId.id });
   }
 
+  const controlPoints: MidiControlPoint[] | undefined = clip.controlPoints === undefined ? undefined : [];
+  for (const point of clip.controlPoints ?? []) {
+    const pointId = allocateId('cc', idFactory, reserved);
+    if (!pointId.ok) return pointId.result;
+    controlPoints!.push({ ...point, id: pointId.id });
+  }
+
   const drumEvents: DrumEvent[] | undefined = clip.drumEvents === undefined ? undefined : [];
   for (const event of clip.drumEvents ?? []) {
     const eventId = allocateId('drum', idFactory, reserved);
@@ -421,6 +431,7 @@ function cloneClip(
     trackId: newTrackId,
     ...(aliasOf !== undefined ? { aliasOf } : {}),
     ...(notes !== undefined ? { notes } : {}),
+    ...(controlPoints !== undefined ? { controlPoints } : {}),
     ...(drumEvents !== undefined ? { drumEvents } : {}),
     ...(clip.drumGroove !== undefined ? { drumGroove: { ...clip.drumGroove } } : {}),
   };

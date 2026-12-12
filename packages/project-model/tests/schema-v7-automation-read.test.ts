@@ -35,10 +35,10 @@ describe('schema-v7 Automation Read state', () => {
     delete v6.automationReadState;
     const before = structuredClone(v6);
 
-    expect(CURRENT_SCHEMA_VERSION).toBe(12);
+    expect(CURRENT_SCHEMA_VERSION).toBe(13);
     expect(migrateProject(v6)).toEqual({
       ...v6,
-      schemaVersion: 12,
+      schemaVersion: 13,
       swing: 0,
       hiHatChoke: false,
       automationReadState: { globalEnabled: true, disabledTrackIds: [] },

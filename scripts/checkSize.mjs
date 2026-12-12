@@ -14,7 +14,9 @@ const budgets = {
   // 2026-11-28 (later): the wave5 port (P10-P53) grew JS to 1587 KiB raw / 465.4 KiB gzip and exceeded the
   // budget on main. Raised to keep ~12% headroom for the remaining port PRs (P3A, P42, P60-P62, P70).
   // Revisit with code splitting if the port finishes above ~500 KiB gzip.
-  jsRaw: 1800 * KiB,
+  // 2026-12-05: Phase 1A (schema v13 MIDI CC64/CC1/CC11/PitchBend + ControllerLane + SMF) grew raw JS to ~1.77 MiB
+  // while keeping initial gzip well under 410 KiB (382.1 KiB). Re-baselined with ~4.5% headroom.
+  jsRaw: 1880 * KiB,
   // 全 JS チャンクの合計(遅延読み込み分を含む)。2026-12-01: US-013(#94)・書き出しチェック/履歴(#95)・
   // チュートリアル3段階フィードバック(#96)・録音ダイアログ遅延読込(#99)で 529.5 KiB。約 6% の余裕で 560 KiB。
   jsGzip: 560 * KiB,

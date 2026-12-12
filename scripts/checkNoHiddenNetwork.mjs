@@ -167,6 +167,12 @@ function checkUrlLiterals(repoRelativePath, text, issues) {
   }
 }
 
+// Explicit, opt-in same-origin local LLM proxy client (/api/llm/*, gated by user consent).
+// External URLs are still forbidden in this file by checkUrlLiterals.
+const allowedOptInSameOriginFetchFiles = new Set([
+  'apps/studio/src/features/assistant/llmCoachClient.ts',
+]);
+
 async function checkSourceFiles(repoRoot, issues) {
   const studioRoot = join(repoRoot, 'apps', 'studio');
   const sourceRoots = [
@@ -189,6 +195,7 @@ async function checkSourceFiles(repoRoot, issues) {
     const text = await readFile(file, 'utf8');
     for (const [pattern, label, onlyExtensions] of forbiddenSourcePatterns) {
       if (onlyExtensions && !onlyExtensions.has(extension(file))) continue;
+      if (label === 'browser fetch call' && allowedOptInSameOriginFetchFiles.has(repoRelativePath)) continue;
       const match = pattern.exec(text);
       if (match) {
         issues.push({

@@ -167,8 +167,34 @@ export function resonanceToQ(resonance: number): number {
   return FILTER_MIN_Q + clamp01(resonance) * (FILTER_MAX_Q - FILTER_MIN_Q);
 }
 
+export const DELAY_SYNC_DIVISIONS = [
+  { index: 0, label: '秒指定 (Free)', beats: 0 },
+  { index: 1, label: '1/16', beats: 0.25 },
+  { index: 2, label: '1/8 3連', beats: 1 / 3 },
+  { index: 3, label: '1/8', beats: 0.5 },
+  { index: 4, label: '付点 1/8', beats: 0.75 },
+  { index: 5, label: '1/4 3連', beats: 2 / 3 },
+  { index: 6, label: '1/4', beats: 1 },
+  { index: 7, label: '付点 1/4', beats: 1.5 },
+  { index: 8, label: '1/2', beats: 2 },
+] as const;
+
 export function delayTimeToSeconds(delayTime: number): number {
   return DELAY_MIN_SECONDS + clamp01(delayTime) * (DELAY_MAX_SECONDS - DELAY_MIN_SECONDS);
+}
+
+/** Resolve delay time in seconds, honoring optional musical tempoSync division. */
+export function resolveDelaySeconds(
+  params: Readonly<Record<string, number>>,
+  bpm: number = 120,
+): number {
+  const syncIndex = Math.round(params.tempoSync ?? 0);
+  const division = DELAY_SYNC_DIVISIONS[syncIndex];
+  if (division && division.beats > 0 && Number.isFinite(bpm) && bpm > 0) {
+    const seconds = (60 / bpm) * division.beats;
+    return Math.min(2.0, Math.max(DELAY_MIN_SECONDS, seconds));
+  }
+  return delayTimeToSeconds(params.delayTime ?? DEFAULT_EFFECT_PARAMS.delay.delayTime);
 }
 
 export function feedbackToGain(feedback: number): number {
@@ -351,6 +377,7 @@ function applyBiquadStageSettings(
 export function buildEffectChain(
   ctx: BaseAudioContext,
   configs: readonly EffectConfig[],
+  bpm: number = 120,
 ): BuiltEffectChain {
   const enabledConfigs = normalizeEffectConfigs(configs).filter(
     (config): config is InsertEffectConfig => config.enabled && isInsertEffectType(config.type),
@@ -358,7 +385,7 @@ export function buildEffectChain(
   const stages: EffectStage[] = [];
 
   try {
-    for (const config of enabledConfigs) stages.push(createStage(ctx, config));
+    for (const config of enabledConfigs) stages.push(createStage(ctx, config, bpm));
 
     for (let index = 1; index < stages.length; index += 1) {
       stages[index - 1]?.output.connect(stages[index]?.input as AudioNode);
@@ -403,9 +430,10 @@ function disconnectNodes(nodes: readonly AudioNode[]): void {
 function createStage(
   ctx: BaseAudioContext,
   config: InsertEffectConfig,
+  bpm: number,
 ): EffectStage {
   if (config.type === 'filter') return createFilterStage(ctx, config);
-  if (config.type === 'delay') return createDelayStage(ctx, config);
+  if (config.type === 'delay') return createDelayStage(ctx, config, bpm);
   if (config.type === 'reverb') return createReverbStage(ctx, config);
   if (config.type === 'eq') return createEqStage(ctx, config);
   return createCompressorStage(ctx, config);
@@ -431,6 +459,7 @@ function createFilterStage(
 function createDelayStage(
   ctx: BaseAudioContext,
   config: DelayEffectConfig,
+  bpm: number,
 ): EffectStage {
   const nodes: AudioNode[] = [];
   try {
@@ -442,7 +471,8 @@ function createDelayStage(
     nodes.push(dry);
     const wet = ctx.createGain();
     nodes.push(wet);
-    const delay = ctx.createDelay(1);
+    const isSynced = Math.round(config.params.tempoSync ?? 0) > 0;
+    const delay = ctx.createDelay(isSynced ? 2 : 1);
     nodes.push(delay);
     const feedback = ctx.createGain();
     nodes.push(feedback);
@@ -453,9 +483,7 @@ function createDelayStage(
 
     dry.gain.value = 1 - mix;
     wet.gain.value = mix;
-    delay.delayTime.value = delayTimeToSeconds(
-      config.params.delayTime ?? DEFAULT_EFFECT_PARAMS.delay.delayTime,
-    );
+    delay.delayTime.value = resolveDelaySeconds(config.params, bpm);
     feedback.gain.value = feedbackToGain(
       config.params.feedback ?? DEFAULT_EFFECT_PARAMS.delay.feedback,
     );

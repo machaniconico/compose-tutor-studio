@@ -17,6 +17,7 @@ import {
 } from './features/inspector/InspectorPanel';
 import { MixerStrip } from './features/mixer/MixerStrip';
 import { ToastStack } from './features/tutorial/ToastStack';
+import { StatusHintBar } from './features/common/StatusHintBar';
 import {
   OnboardingOverlay,
   shouldShowOnboarding,
@@ -28,9 +29,18 @@ import {
   usePanelLayout,
 } from './features/common/usePanelLayout';
 import './features/common/panelLayout.css';
+import { findLearningTrack } from '@cts/project-model';
 import { useStore } from './state/store';
 import { installPreviewLifecycle } from './audio/livePreview';
-import { startLesson } from './state/tutorialBridge';
+import { pushToast, startLesson } from './state/tutorialBridge';
+import {
+  applyProgressionTemplate,
+  firstMidiClipOfTrack,
+  generateBassIntoClip,
+} from './state/editorActions';
+import { getUiPreferences, setUiPreferences } from './state/uiPreferences';
+import type { QuickCommandId } from './features/common/commandSearch';
+import type { QuickSearchDialogProps } from './features/common/QuickSearchDialog';
 import { isAnyDialogOpen } from './features/common/dialogState';
 import { isImeComposing, matchShortcut } from './features/common/keymap';
 import {
@@ -151,12 +161,18 @@ const loadShortcutHelpDialog: DeferredFeatureLoader<{ onClose: () => void }> = (
     default: module.ShortcutHelpDialog,
   }));
 
+const loadQuickSearchDialog: DeferredFeatureLoader<QuickSearchDialogProps> = () =>
+  import('./features/common/QuickSearchDialog').then((module) => ({
+    default: module.QuickSearchDialog,
+  }));
+
 /** Root layout: CSS-grid studio shell wiring the feature panels together. */
 export function App() {
   // Onboarding visibility is lifted here so the transport bar's guide button can
   // re-open it after the first dismissal.
   const [guideOpen, setGuideOpen] = useState(() => shouldShowOnboarding());
   const [shortcutHelpOpen, setShortcutHelpOpen] = useState(false);
+  const [quickSearchOpen, setQuickSearchOpen] = useState(false);
   const [rightTab, setRightTab] = useState<RightTab>('inspector');
   const [lessonStartState, setLessonStartState] = useState<'idle' | 'pending' | 'error'>('idle');
   const {
@@ -168,6 +184,9 @@ export function App() {
     setRightWidth,
     stepLeftWidth,
     stepRightWidth,
+    setMixerHeight,
+    stepMixerHeight,
+    resetMixerHeight,
   } = usePanelLayout();
   const tutorialTabRef = useRef<HTMLButtonElement>(null);
   const guideButtonRef = useRef<HTMLButtonElement>(null);
@@ -274,6 +293,7 @@ export function App() {
       else if (action === 'toggleLoop') s.toggleLoop();
       else if (action === 'toggleMetronome') s.toggleMetronome();
       else if (action === 'returnToStart') s.stop(true);
+      else if (action === 'openQuickSearch') setQuickSearchOpen(true);
     };
 
     window.addEventListener('keydown', onKeyDown);
@@ -421,7 +441,11 @@ export function App() {
           </button>
         </div>
       ) : null}
-      <TransportBar onOpenGuide={openGuide} guideButtonRef={guideButtonRef} />
+      <TransportBar
+        onOpenGuide={openGuide}
+        guideButtonRef={guideButtonRef}
+        onOpenQuickSearch={() => setQuickSearchOpen(true)}
+      />
       <div className="panel-slot panel-slot--left">
         <TrackList />
         {panelLayout.leftCollapsed ? (
@@ -512,7 +536,13 @@ export function App() {
           </div>
         )}
       </div>
-      <MixerStrip />
+      <MixerStrip
+        mixerHeight={panelLayout.mixerHeight}
+        onResizeMixerHeight={setMixerHeight}
+        onStepMixerHeight={stepMixerHeight}
+        onResetMixerHeight={resetMixerHeight}
+      />
+      <StatusHintBar />
       <ToastStack />
       <OnboardingOverlay
         open={guideOpen}
@@ -527,6 +557,60 @@ export function App() {
           componentProps={{ onClose: () => setShortcutHelpOpen(false) }}
           loadingLabel="ショートカット一覧を読み込んでいます…"
           errorLabel="ショートカット一覧を読み込めませんでした。"
+        />
+      ) : null}
+      {quickSearchOpen ? (
+        <DeferredFeature
+          load={loadQuickSearchDialog}
+          componentProps={{
+            onClose: () => setQuickSearchOpen(false),
+            onExecuteCommand: (id: QuickCommandId) => {
+              const s = useStore.getState();
+              if (id === 'view:pianoRoll') s.setActiveView('pianoRoll');
+              else if (id === 'view:drums') s.setActiveView('drums');
+              else if (id === 'view:arranger') s.setActiveView('arranger');
+              else if (id === 'view:automation') s.setActiveView('automation');
+              else if (id === 'view:tempoMap') s.setActiveView('tempoMap');
+              else if (id === 'view:comping') s.setActiveView('comping');
+              else if (id === 'panel:inspector') { expandRight(); setRightTab('inspector'); }
+              else if (id === 'panel:assistant') { expandRight(); setRightTab('assistant'); }
+              else if (id === 'panel:tutorial') { expandRight(); setRightTab('tutorial'); }
+              else if (id === 'action:togglePlayback') {
+                if (s.transport.phase !== 'stopped') s.stop();
+                else s.play();
+              } else if (id === 'action:returnToStart') s.stop(true);
+              else if (id === 'action:toggleLoop') s.toggleLoop();
+              else if (id === 'action:toggleMetronome') s.toggleMetronome();
+              else if (id === 'action:undo') s.undo();
+              else if (id === 'action:redo') s.redo();
+              else if (id === 'action:save') void s.saveToLocalStorage();
+              else if (id === 'action:applyProgression') {
+                applyProgressionTemplate('I-V-vi-IV');
+                pushToast('定番のコード進行を置きました（元に戻すで取り消せます）。', 'success');
+              } else if (id === 'action:generateBass') {
+                const bassTrack = findLearningTrack(s.project, 'Bass');
+                const bassClip = bassTrack ? firstMidiClipOfTrack(s.project, bassTrack.id) : null;
+                if (!bassTrack || !bassClip || s.project.chordTrack.length === 0) {
+                  pushToast('先にコードトラックへコードを置いてください。', 'error');
+                } else {
+                  generateBassIntoClip(bassClip.id, 'rootOnly');
+                  pushToast('ベースを自動生成しました（元に戻すで取り消せます）。', 'success');
+                }
+              } else if (id === 'settings:toggleDensity') {
+                const next = getUiPreferences().densityMode === 'simple' ? 'standard' : 'simple';
+                setUiPreferences({ densityMode: next });
+                pushToast(
+                  next === 'simple' ? 'かんたん表示へ切り替えました。' : '標準表示へ切り替えました。',
+                  'info',
+                );
+              } else if (id === 'settings:toggleLeftPanel') toggleLeft();
+              else if (id === 'settings:toggleRightPanel') toggleRight();
+              else if (id === 'help:shortcuts') setShortcutHelpOpen(true);
+              else if (id === 'help:guide') openGuide();
+            },
+          }}
+          loadingLabel="検索パレットを読み込んでいます…"
+          errorLabel="検索パレットを読み込めませんでした。"
         />
       ) : null}
     </div>

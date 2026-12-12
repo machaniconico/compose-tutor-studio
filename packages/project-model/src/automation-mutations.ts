@@ -679,6 +679,54 @@ export function removeAutomationPoint(
 }
 
 /** Remove a whole lane and all of its points in one immutable change. */
+/**
+ * Evaluate a curved automation segment between `fromValue` and `toValue` at `ratio` in [0, 1].
+ * `curve = 0` is linear; `curve > 0` bows upward (fast initial rise); `curve < 0` bows downward (exponential).
+ */
+export function evaluateAutomationCurve(
+  fromValue: number,
+  toValue: number,
+  ratio: number,
+  curve: number = 0,
+): number {
+  const t = Math.min(1, Math.max(0, ratio));
+  const c = Number.isFinite(curve) ? Math.min(1, Math.max(-1, curve)) : 0;
+  if (Math.abs(c) < 1e-6) {
+    return fromValue + (toValue - fromValue) * t;
+  }
+  const shaped = c > 0
+    ? 1 - Math.pow(1 - t, 1 + c * 3)
+    : Math.pow(t, 1 + Math.abs(c) * 3);
+  return fromValue + (toValue - fromValue) * shaped;
+}
+
+/**
+ * Relative Trim: shift every point in an existing automation lane by `delta`,
+ * clamped to the target's valid domain range. Pure & immutable (1 Undo).
+ */
+export function trimAutomationLane(
+  project: Project,
+  target: AutomationTarget,
+  delta: number,
+): Project {
+  if (!Number.isFinite(delta) || Math.abs(delta) < 1e-9) return project;
+  const [minValue, maxValue] = automationValueRange(target.type);
+  let changed = false;
+  const automationLanes = project.automationLanes.map((lane) => {
+    if (lane.target.trackId !== target.trackId || lane.target.type !== target.type) {
+      return lane;
+    }
+    const nextPoints = lane.points.map((pt) => {
+      const nextValue = Math.min(maxValue, Math.max(minValue, pt.value + delta));
+      if (Math.abs(nextValue - pt.value) < 1e-9) return pt;
+      changed = true;
+      return { ...pt, value: nextValue };
+    });
+    return changed ? { ...lane, points: nextPoints } : lane;
+  });
+  return changed ? { ...project, automationLanes } : project;
+}
+
 export function clearAutomationLane(
   project: Project,
   laneId: string,

@@ -159,9 +159,21 @@ export type ImportedMidiInitialChannel = {
   panCc?: number;
 };
 
+export type ImportedMidiControlType = 'sustain' | 'modulation' | 'expression' | 'pitchBend';
+
+export type ImportedMidiControlEvent = {
+  control: ImportedMidiControlType;
+  tick: number;
+  beat: number;
+  value: number;
+  channel: number;
+};
+
 export type ImportedMidiTrack = {
   name: string;
   notes: ImportedMidiNote[];
+  /** Optional CC64/CC1/CC11/PitchBend events parsed from the track. */
+  controlEvents?: ImportedMidiControlEvent[];
   /** True for a non-blank FF 03 name, false for a synthesized name, absent in legacy fixtures. */
   hasExplicitName?: boolean;
   /** Deterministic channel snapshots from channel events at absolute tick zero. */
@@ -240,10 +252,18 @@ type TempoPoint = {
   microsecondsPerQuarter: number;
 };
 
+type RawMidiControlEvent = {
+  control: ImportedMidiControlType;
+  tick: number;
+  value: number;
+  channel: number;
+};
+
 type ParsedTrackData = {
   name: string;
   hasExplicitName: boolean;
   notes: RawMidiNote[];
+  controlEvents: RawMidiControlEvent[];
   tempoEvents: RawTempoEvent[];
   timeSignatures: RawTimeSignatureEvent[];
   markers: RawMarkerEvent[];
@@ -497,6 +517,17 @@ function parseMidiFileWithinLimits(bytes: Uint8Array, limits: MidiParseLimits): 
     notes: [...track.notes]
       .sort((a, b) => a.startTick - b.startTick || a.pitch - b.pitch || a.channel - b.channel)
       .map((note) => enrichNote(note, division, tempoTimeline)),
+    ...(track.controlEvents.length > 0
+      ? {
+          controlEvents: track.controlEvents.map((ev) => ({
+            control: ev.control,
+            tick: ev.tick,
+            beat: ev.tick / division,
+            value: ev.value,
+            channel: ev.channel,
+          })),
+        }
+      : {}),
     initialChannels: track.initialChannels,
     hasChannelAutomation: track.hasChannelAutomation,
   }));
@@ -536,6 +567,7 @@ function parseTrack(
 ): ParsedTrackData {
   const reader = new MidiReader(bytes, start, end);
   const notes: RawMidiNote[] = [];
+  const controlEvents: RawMidiControlEvent[] = [];
   const activeNotes = new Map<number, ActiveNoteQueue>();
   const tempoEvents: RawTempoEvent[] = [];
   const timeSignatures: RawTimeSignatureEvent[] = [];
@@ -656,6 +688,7 @@ function parseTrack(
         activeNotes,
         activeNoteCount,
         notes,
+        controlEvents,
         initialChannels,
         programStats,
         channelAutomation,
@@ -678,6 +711,7 @@ function parseTrack(
     name,
     hasExplicitName,
     notes,
+    controlEvents,
     tempoEvents,
     timeSignatures,
     markers,
@@ -711,6 +745,7 @@ function parseChannelEvent(
   activeNotes: Map<number, ActiveNoteQueue>,
   activeNoteCount: number,
   notes: RawMidiNote[],
+  controlEvents: RawMidiControlEvent[],
   initialChannels: Map<number, ImportedMidiInitialChannel>,
   programStats: Map<number, ProgramStats>,
   channelAutomation: { value: boolean },
@@ -752,6 +787,20 @@ function parseChannelEvent(
     (kind === 0xb0 && data2 !== undefined && (data1 === 0 || data1 === 32 || data1 === 7 || data1 === 10))
   ) {
     channelAutomation.value = true;
+  }
+
+  if (kind === 0xb0 && data2 !== undefined) {
+    if (data1 === 64) {
+      controlEvents.push({ control: 'sustain', tick, value: data2 / 127, channel });
+    } else if (data1 === 1) {
+      controlEvents.push({ control: 'modulation', tick, value: data2 / 127, channel });
+    } else if (data1 === 11) {
+      controlEvents.push({ control: 'expression', tick, value: data2 / 127, channel });
+    }
+  } else if (kind === 0xe0 && data2 !== undefined) {
+    const raw14 = ((data2 & 0x7f) << 7) | (data1 & 0x7f);
+    const normalized = Math.max(-1, Math.min(1, (raw14 - 8192) / 8191));
+    controlEvents.push({ control: 'pitchBend', tick, value: normalized, channel });
   }
 
   if (kind === 0x90 && data2 !== undefined && data2 > 0) {

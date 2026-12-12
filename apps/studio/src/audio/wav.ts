@@ -1036,12 +1036,35 @@ async function renderWavWithRouting(
           const synth = synths.get(payload.trackId);
           if (synth) {
             const cutoff = cutoffLanes.get(payload.trackId);
+            const noteOptions = payload.midiExpression
+              ? {
+                  midiExpression: {
+                    ...(payload.midiExpression.pitchBendCents !== undefined
+                      ? { pitchBendCents: payload.midiExpression.pitchBendCents }
+                      : {}),
+                    ...(payload.midiExpression.expression !== undefined
+                      ? { expression: payload.midiExpression.expression }
+                      : {}),
+                    ...(payload.midiExpression.modulation !== undefined
+                      ? { modulation: payload.midiExpression.modulation }
+                      : {}),
+                    ...(payload.midiExpression.pitchBendCurve
+                      ? {
+                          pitchBendCurve: payload.midiExpression.pitchBendCurve.map((pt) => ({
+                            offsetSeconds: beatDurationSeconds(musicalTime, ev.beat, pt.offsetBeats),
+                            cents: pt.cents,
+                          })),
+                        }
+                      : {}),
+                  },
+                }
+              : undefined;
             synth.noteOn(
               payload.pitch,
               time,
               beatDurationSeconds(musicalTime, ev.beat, payload.durationBeats),
               payload.velocity,
-              undefined,
+              noteOptions,
               cutoff ? (detune, stopTime) => scheduleFilterCutoff(
                   detune, cutoff, ev.beat, time, stopTime, tempo,
                   project.lengthBeats, null, tempoChangeBeats,

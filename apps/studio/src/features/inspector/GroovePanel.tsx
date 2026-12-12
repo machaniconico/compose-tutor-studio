@@ -2,6 +2,7 @@ import { useEffect, useId, useRef, useState } from 'react';
 import { MAX_SWING_PERCENT, isGrooveResolvedMode } from '@cts/project-model';
 import { useStore } from '../../state/store';
 import { setHiHatChoke, setProjectSwing } from '../../state/grooveActions';
+import { Term } from '../common/Term';
 
 /** 曲全体のスウィングとハイハットのチョーク。インスペクターの折りたたみ 1 つに収める。 */
 export function GroovePanel() {
@@ -56,7 +57,7 @@ export function GroovePanel() {
     <details className="groove-panel">
       <summary>ノリ(スウィング・チョーク)</summary>
       <label className="groove-panel__row">
-        <span>スウィング {value}%</span>
+        <span><Term id="swing" focusable={false}>スウィング</Term> {value}%</span>
         <input
           type="range"
           min={0}

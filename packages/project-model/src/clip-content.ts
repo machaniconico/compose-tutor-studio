@@ -9,7 +9,8 @@ import {
   projectDrumStep,
   projectLengthBeats,
 } from './time';
-import type { Clip, DrumEvent, NoteEvent, Project } from './types';
+import type { Clip, DrumEvent, MidiControlPoint, NoteEvent, Project } from './types';
+import { splitMidiControlPoints } from './midi-control';
 import { MAX_CLIPS_PER_TRACK, MIN_EVENT_DURATION_BEATS } from './limits';
 import {
   MAX_PERSISTED_EFFECTIVE_SCHEDULE_EVENTS,
@@ -36,6 +37,12 @@ function cloneNotes(notes: readonly NoteEvent[] | undefined): NoteEvent[] | unde
   return notes?.map((note) => ({ ...note, id: makeId('note') }));
 }
 
+function cloneControlPoints(
+  points: readonly MidiControlPoint[] | undefined,
+): MidiControlPoint[] | undefined {
+  return points?.map((point) => ({ ...point, id: makeId('cc') }));
+}
+
 function cloneDrumEvents(
   events: readonly DrumEvent[] | undefined,
 ): DrumEvent[] | undefined {
@@ -52,6 +59,9 @@ function independentClone(effective: Clip, id: string, startBeat: number): Clip 
     lengthBeats: effective.lengthBeats,
     loop: effective.loop,
     ...(effective.notes !== undefined ? { notes: cloneNotes(effective.notes) } : {}),
+    ...(effective.controlPoints !== undefined
+      ? { controlPoints: cloneControlPoints(effective.controlPoints) }
+      : {}),
     ...(effective.drumEvents !== undefined
       ? { drumEvents: cloneDrumEvents(effective.drumEvents) }
       : {}),
@@ -111,6 +121,7 @@ function projectHasEntityId(project: Project, id: string): boolean {
         || track.clips.some(
           (clip) => clip.id === id
             || clip.notes?.some((note) => note.id === id) === true
+            || clip.controlPoints?.some((point) => point.id === id) === true
             || clip.drumEvents?.some((event) => event.id === id) === true,
         ),
     )
@@ -468,6 +479,19 @@ export function splitClip(
         } else {
           return fail('split-crossing-note');
         }
+      }
+    }
+    if (clip.controlPoints) {
+      const splitCp = splitMidiControlPoints(clip.controlPoints, leftLength, () => makeId('cc'));
+      if (splitCp.left) {
+        left.controlPoints = splitCp.left;
+      } else {
+        delete left.controlPoints;
+      }
+      if (splitCp.right) {
+        right.controlPoints = splitCp.right;
+      } else {
+        delete right.controlPoints;
       }
     }
     if (clip.type === 'drum') {

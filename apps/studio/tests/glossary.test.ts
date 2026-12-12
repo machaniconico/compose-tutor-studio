@@ -71,10 +71,12 @@ describe('segmentGlossaryText', () => {
 });
 
 describe('glossary matches this app', () => {
-  it('has no entry for features this app does not have', () => {
+  it('covers implemented studio features including swing, quantize, and presets', () => {
     const ids = GLOSSARY.map((g) => g.id);
-    expect(ids).not.toContain('swing');
-    expect(ids).not.toContain('quantize');
+    expect(ids).toContain('swing');
+    expect(ids).toContain('quantize');
+    expect(ids).toContain('channel-preset');
+    expect(ids).toContain('vocal-cut');
   });
 
   it('explains automation Read/Bypass, sends and the tempo map', () => {

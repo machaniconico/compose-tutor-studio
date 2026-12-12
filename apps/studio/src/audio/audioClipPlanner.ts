@@ -115,6 +115,9 @@ export type AudioClipRegionIndexEntry = Readonly<{
   /** Independent comp-splice envelope, centered on a logical boundary. */
   spliceFadeInSeconds: number;
   spliceFadeOutSeconds: number;
+  /** Automatic equal-power crossfade duration for overlapping Audio Clips on one track. */
+  overlapFadeInSeconds?: number;
+  overlapFadeOutSeconds?: number;
   gainLinear: number;
 }>;
 
@@ -374,6 +377,10 @@ function collectAudioRegions(
       });
     }
   }
+
+  // Automatically apply equal-power crossfades to overlapping direct Audio Clips
+  // on the same track so adjacent edits never click or spike in loudness.
+  applyDirectAudioClipOverlapCrossfades(regions);
 
   for (const folder of project.audioTakeFolders) {
     const track = project.tracks.find(
@@ -874,12 +881,28 @@ function gainPoints(
       - region.clipStartSeconds
       - region.spliceFadeOutSeconds,
   );
+  const overlapIn = region.overlapFadeInSeconds ?? 0;
+  const overlapOut = region.overlapFadeOutSeconds ?? 0;
+  const totalRegionSeconds = region.audibleEndSeconds - region.clipStartSeconds;
+  const overlapOutStart = Math.max(0, totalRegionSeconds - overlapOut);
+  const overlapCurvePoints: number[] = [];
+  if (overlapIn > SECOND_EPSILON) {
+    for (let step = 1; step <= 4; step += 1) {
+      overlapCurvePoints.push((overlapIn * step) / 4);
+    }
+  }
+  if (overlapOut > SECOND_EPSILON) {
+    for (let step = 0; step < 4; step += 1) {
+      overlapCurvePoints.push(overlapOutStart + (overlapOut * step) / 4);
+    }
+  }
   const breakpoints = [
     startElapsed,
     fadeInEnd,
     fadeOutStart,
     region.spliceFadeInSeconds,
     spliceFadeOutStart,
+    ...overlapCurvePoints,
     endElapsed,
   ]
     .filter((value) => value >= startElapsed && value <= endElapsed)
@@ -916,7 +939,81 @@ function envelopeGain(
     region.spliceFadeInSeconds,
     region.spliceFadeOutSeconds,
   );
-  return region.gainLinear * outerEnvelope * spliceEnvelope;
+  const overlapEnvelope = equalPowerEdgeEnvelope(
+    elapsedSeconds,
+    totalSeconds,
+    region.overlapFadeInSeconds ?? 0,
+    region.overlapFadeOutSeconds ?? 0,
+  );
+  return region.gainLinear * outerEnvelope * spliceEnvelope * overlapEnvelope;
+}
+
+function equalPowerEdgeEnvelope(
+  elapsedSeconds: number,
+  totalSeconds: number,
+  fadeInSeconds: number,
+  fadeOutSeconds: number,
+): number {
+  let envelope = 1;
+  if (fadeInSeconds > SECOND_EPSILON && elapsedSeconds < fadeInSeconds) {
+    const t = Math.max(0, Math.min(1, elapsedSeconds / fadeInSeconds));
+    envelope *= Math.sin(t * Math.PI * 0.5);
+  }
+  if (fadeOutSeconds > SECOND_EPSILON && elapsedSeconds > totalSeconds - fadeOutSeconds) {
+    const t = Math.max(0, Math.min(1, (totalSeconds - elapsedSeconds) / fadeOutSeconds));
+    envelope *= Math.sin(t * Math.PI * 0.5);
+  }
+  return envelope;
+}
+
+function applyDirectAudioClipOverlapCrossfades(
+  regions: AudioClipRegionIndexEntry[],
+): void {
+  const byTrack = new Map<string, number[]>();
+  for (let i = 0; i < regions.length; i += 1) {
+    const region = regions[i]!;
+    let list = byTrack.get(region.trackId);
+    if (!list) {
+      list = [];
+      byTrack.set(region.trackId, list);
+    }
+    list.push(i);
+  }
+
+  for (const indices of byTrack.values()) {
+    if (indices.length < 2) continue;
+    indices.sort(
+      (a, b) =>
+        regions[a]!.clipStartSeconds - regions[b]!.clipStartSeconds
+        || regions[a]!.audibleEndSeconds - regions[b]!.audibleEndSeconds,
+    );
+    for (let k = 0; k < indices.length - 1; k += 1) {
+      const prevIdx = indices[k]!;
+      const nextIdx = indices[k + 1]!;
+      const prev = regions[prevIdx]!;
+      const next = regions[nextIdx]!;
+      if (
+        prev.clipStartSeconds < next.clipStartSeconds - SECOND_EPSILON
+        && next.clipStartSeconds < prev.audibleEndSeconds - SECOND_EPSILON
+        && prev.audibleEndSeconds < next.audibleEndSeconds - SECOND_EPSILON
+      ) {
+        const overlap = prev.audibleEndSeconds - next.clipStartSeconds;
+        const prevDur = prev.audibleEndSeconds - prev.clipStartSeconds;
+        const nextDur = next.audibleEndSeconds - next.clipStartSeconds;
+        const clamped = Math.min(overlap, prevDur, nextDur);
+        if (clamped > SECOND_EPSILON) {
+          regions[prevIdx] = {
+            ...prev,
+            overlapFadeOutSeconds: Math.max(prev.overlapFadeOutSeconds ?? 0, clamped),
+          };
+          regions[nextIdx] = {
+            ...next,
+            overlapFadeInSeconds: Math.max(next.overlapFadeInSeconds ?? 0, clamped),
+          };
+        }
+      }
+    }
+  }
 }
 
 function linearEdgeEnvelope(

@@ -339,6 +339,7 @@ export const MIGRATIONS: readonly Migration[] = Object.freeze([
     ...project, schemaVersion: 11, swing: 0, hiHatChoke: false,
   }) },
   { from: 11, to: 12, migrate: (project) => ({ ...project, schemaVersion: 12 }) },
+  { from: 12, to: 13, migrate: (project) => ({ ...project, schemaVersion: 13 }) },
 ]);
 
 export type ProjectMigrationErrorCode =
@@ -481,6 +482,31 @@ function assertNoLegacyMasterAutomation(
   }
 }
 
+function assertNoPreV13ControlPoints(
+  project: Readonly<Record<string, unknown>>,
+  schemaVersion: number,
+): void {
+  if (schemaVersion >= 13 || !Array.isArray(project.tracks)) return;
+  for (const track of project.tracks) {
+    if (typeof track !== 'object' || track === null || Array.isArray(track)) continue;
+    const clips = (track as Readonly<Record<string, unknown>>).clips;
+    if (!Array.isArray(clips)) continue;
+    for (const clip of clips) {
+      if (
+        typeof clip === 'object'
+        && clip !== null
+        && !Array.isArray(clip)
+        && Object.hasOwn(clip, 'controlPoints')
+      ) {
+        throw new ProjectMigrationError(
+          'migration-failed',
+          `Project schemaVersion ${schemaVersion} cannot contain clip controlPoints`,
+        );
+      }
+    }
+  }
+}
+
 /** Apply every consecutive migration without mutating the caller's input. */
 export function migrateProject(raw: Readonly<Record<string, unknown>>): Record<string, unknown> {
   assertMigrationRegistry();
@@ -512,6 +538,7 @@ export function migrateProject(raw: Readonly<Record<string, unknown>>): Record<s
 
   assertNoLegacyMasterAutomation(current, version);
   assertNoPreV12CutoffAutomation(current, version);
+  assertNoPreV13ControlPoints(current, version);
 
   while (version < CURRENT_SCHEMA_VERSION) {
     const migration = MIGRATIONS.find((candidate) => candidate.from === version);

@@ -48,6 +48,12 @@ export type CoachAction =
       label: string;
     }>;
 
+/** 提案に関連するチュートリアルレッスンへの直結リンク（純粋データ）。 */
+export type CoachLessonLink = Readonly<{
+  lessonId: string;
+  label: string;
+}>;
+
 /** コーチからの1提案。すべて初心者向け日本語。 */
 export type CoachSuggestion = {
   id: string;
@@ -59,6 +65,8 @@ export type CoachSuggestion = {
   detail: string;
   /** 提案に対応する1クリック操作（任意）。 */
   action?: CoachAction;
+  /** 提案の背景を学べる関連レッスン（任意）。 */
+  lessonLink?: CoachLessonLink;
 };
 
 const CATEGORY_LABEL: Record<CoachCategory, string> = {
@@ -173,6 +181,10 @@ function coachProgression(project: Project): CoachSuggestion[] {
         templateId: 'I-V-vi-IV',
         label: '定番進行（I–V–vi–IV）を置く',
       },
+      lessonLink: {
+        lessonId: 'compose-1',
+        label: 'レッスンでコード進行を学ぶ',
+      },
     });
     return out;
   }
@@ -185,6 +197,10 @@ function coachProgression(project: Project): CoachSuggestion[] {
       severity: 'tip',
       title: 'コードを増やすと展開が生まれます',
       detail: `いまはコードが${symbols.length}個です。4つ程度に増やすと、起承転結のある進行になり曲が動き出します。`,
+      lessonLink: {
+        lessonId: 'compose-1',
+        label: 'レッスンで8小節進行を学ぶ',
+      },
     });
   }
 
@@ -199,6 +215,10 @@ function coachProgression(project: Project): CoachSuggestion[] {
       severity: 'tip',
       title: '終わりを主和音に戻すと落ち着きます',
       detail: `進行が主和音(${tonic})以外で終わっています。フレーズの最後を${tonic}に戻すと「解決した」印象になり、まとまりが出ます。あえて浮遊感を残したいときはこのままでもOKです。`,
+      lessonLink: {
+        lessonId: 'basic-4',
+        label: 'レッスンでコードの機能を学ぶ',
+      },
     });
   } else if (symbols.length >= 3 && lastRoot === tonic) {
     out.push({
@@ -229,6 +249,10 @@ function coachProgression(project: Project): CoachSuggestion[] {
           `${color.reason}` +
           (color.origin ? `(${color.origin})` : '') +
           ' サビ前やフレーズの折り返しに差し込むと、ダイアトニックだけの進行に色と高揚感が加わります。',
+        lessonLink:
+          color.tag === 'secondaryDominant'
+            ? { lessonId: 'compose-plus-2', label: 'セカンダリドミナントを学ぶ' }
+            : { lessonId: 'compose-plus-1', label: '借用和音を学ぶ' },
       });
     }
   } catch {
@@ -267,6 +291,10 @@ function coachMelody(project: Project, clipIndex: ClipIndex): CoachSuggestion[] 
         trackName: 'Melody',
         label: 'メロディのピアノロールを開く',
       },
+      lessonLink: {
+        lessonId: 'compose-4',
+        label: 'レッスンでメロディを学ぶ',
+      },
     });
     return out;
   }
@@ -303,6 +331,10 @@ function coachMelody(project: Project, clipIndex: ClipIndex): CoachSuggestion[] 
         detail:
           `${first?.message ?? 'スケール外の音が目立ちます。'} ` +
           'スケール外の音は「経過音(短く隣へ通り過ぎる)」として使うと自然です。拍の頭に長く置くと外れて聞こえやすいので、コードトーンに置き換えるか短くしてみましょう。',
+        lessonLink: {
+          lessonId: 'compose-4',
+          label: 'コードに合うメロディを学ぶ',
+        },
       });
     } else {
       out.push({
@@ -312,6 +344,10 @@ function coachMelody(project: Project, clipIndex: ClipIndex): CoachSuggestion[] 
         title: `メロディの適合度は ${scorePct}% です`,
         detail:
           '大きな問題はありません。より馴染ませたい場合は、各コードの頭の音をコードトーン(ルート・3度・5度)に合わせると安定感が増します。',
+        lessonLink: {
+          lessonId: 'compose-4',
+          label: 'コードに合うメロディを学ぶ',
+        },
       });
     }
   } catch {
@@ -349,6 +385,10 @@ function coachArrangement(project: Project, clipIndex: ClipIndex): CoachSuggesti
         view: 'drums',
         label: 'ドラム画面を開く',
       },
+      lessonLink: {
+        lessonId: 'compose-2',
+        label: 'ドラムの土台作りを学ぶ',
+      },
     });
   }
 
@@ -366,6 +406,10 @@ function coachArrangement(project: Project, clipIndex: ClipIndex): CoachSuggesti
         kind: 'generate-bass',
         label: 'ベースを自動生成する',
       },
+      lessonLink: {
+        lessonId: 'compose-3',
+        label: 'ベースの作り方を学ぶ',
+      },
     });
   }
 
@@ -382,6 +426,10 @@ function coachArrangement(project: Project, clipIndex: ClipIndex): CoachSuggesti
         kind: 'switch-view',
         view: 'arranger',
         label: 'アレンジ画面を開く',
+      },
+      lessonLink: {
+        lessonId: 'compose-5',
+        label: '曲の構成づくりを学ぶ',
       },
     });
   }

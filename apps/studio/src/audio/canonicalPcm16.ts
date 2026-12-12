@@ -197,6 +197,23 @@ export function inspectCanonicalPcm16Metadata(
   return Object.freeze({ sampleRate, channelCount, frameCount });
 }
 
+export type CanonicalPcm16DataLayout = CanonicalPcm16Metadata & Readonly<{
+  dataOffset: number;
+}>;
+
+/**
+ * Validate the canonical WAV container and expose its PCM data offset so callers
+ * can sample bounded peaks directly without allocating decoded Float32 channels.
+ */
+export function inspectCanonicalPcm16DataLayout(
+  bytes: Uint8Array,
+  expected: CanonicalPcm16Expectation = {},
+): CanonicalPcm16DataLayout {
+  const { sampleRate, channelCount, frameCount, dataOffset } =
+    inspectCanonicalPcm16(bytes, expected);
+  return Object.freeze({ sampleRate, channelCount, frameCount, dataOffset });
+}
+
 function decodeCanonicalPcm16Window(
   inspected: InspectedCanonicalPcm16,
   window: CanonicalPcm16Window,

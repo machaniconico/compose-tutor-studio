@@ -22,6 +22,7 @@ import type {
   DrumGrooveSettings,
   EffectConfig,
   InstrumentConfig,
+  MidiControlPoint,
   NoteEvent,
   Project,
   Section,
@@ -128,6 +129,8 @@ const AUTOMATION_TARGET_TYPES = [...LEGACY_AUTOMATION_TARGET_TYPES, 'track-filte
 const AUTOMATION_INTERPOLATIONS = ['hold', 'linear'] as const;
 const AUDIO_SEND_POSITIONS = ['pre-fader', 'post-fader'] as const;
 const AUDIO_WARP_ALGORITHMS = ['wsola-v1'] as const;
+const MIDI_CONTROL_TYPES = ['sustain', 'modulation', 'expression', 'pitchBend'] as const;
+const TEMPO_CURVES = ['step', 'linear'] as const;
 const ISO_UTC_TIMESTAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
 
 class StructureDecoder {
@@ -485,6 +488,24 @@ function decodeAudioWarp(
   };
 }
 
+function decodeMidiControlPoint(
+  decoder: StructureDecoder,
+  value: unknown,
+  path: string,
+): MidiControlPoint {
+  const record = decoder.record(value, path, ['id', 'control', 'beat', 'value']) ?? {};
+  return {
+    id: decoder.string(decoder.required(record, 'id', `${path}.id`), `${path}.id`),
+    control: decoder.member(
+      decoder.required(record, 'control', `${path}.control`),
+      MIDI_CONTROL_TYPES,
+      `${path}.control`,
+    ),
+    beat: decoder.number(decoder.required(record, 'beat', `${path}.beat`), `${path}.beat`),
+    value: decoder.number(decoder.required(record, 'value', `${path}.value`), `${path}.value`),
+  };
+}
+
 function decodeClip(
   decoder: StructureDecoder,
   value: unknown,
@@ -508,6 +529,7 @@ function decodeClip(
       ? ['sourceStartFrame', 'sourceFrameCount', 'fadeInFrames', 'fadeOutFrames', 'gainDb']
       : []),
     ...(schemaVersion >= 9 ? ['audioWarp'] : []),
+    ...(schemaVersion >= 13 ? ['controlPoints'] : []),
   ]) ?? {};
   const type = decoder.member(
     decoder.required(record, 'type', `${path}.type`),
@@ -556,6 +578,11 @@ function decodeClip(
   const audioWarp = schemaVersion >= 9 && Object.hasOwn(record, 'audioWarp')
     ? decodeAudioWarp(decoder, record.audioWarp, `${path}.audioWarp`, schemaVersion)
     : undefined;
+  const controlPoints = schemaVersion >= 13 && Object.hasOwn(record, 'controlPoints')
+    ? decoder.array(record.controlPoints, `${path}.controlPoints`, (item, itemPath) =>
+        decodeMidiControlPoint(decoder, item, itemPath),
+      )
+    : undefined;
   return {
     id: decoder.string(decoder.required(record, 'id', `${path}.id`), `${path}.id`),
     trackId: decoder.string(decoder.required(record, 'trackId', `${path}.trackId`), `${path}.trackId`),
@@ -578,6 +605,7 @@ function decodeClip(
     ...(fadeOutFrames !== undefined ? { fadeOutFrames } : {}),
     ...(gainDb !== undefined ? { gainDb } : {}),
     ...(audioWarp !== undefined ? { audioWarp } : {}),
+    ...(controlPoints !== undefined ? { controlPoints } : {}),
   };
 }
 
@@ -694,12 +722,21 @@ function decodeTempoMapEvent(
   decoder: StructureDecoder,
   value: unknown,
   path: string,
+  schemaVersion = CURRENT_SCHEMA_VERSION,
 ): TempoMapEvent {
-  const record = decoder.record(value, path, ['id', 'beat', 'bpm']) ?? {};
+  const record = decoder.record(
+    value,
+    path,
+    schemaVersion >= 13 ? ['id', 'beat', 'bpm', 'curve'] : ['id', 'beat', 'bpm'],
+  ) ?? {};
+  const curve = schemaVersion >= 13 && Object.hasOwn(record, 'curve')
+    ? decoder.member(record.curve, TEMPO_CURVES, `${path}.curve`)
+    : undefined;
   return {
     id: decoder.string(decoder.required(record, 'id', `${path}.id`), `${path}.id`),
     beat: decoder.number(decoder.required(record, 'beat', `${path}.beat`), `${path}.beat`),
     bpm: decoder.number(decoder.required(record, 'bpm', `${path}.bpm`), `${path}.bpm`),
+    ...(curve !== undefined ? { curve } : {}),
   };
 }
 
@@ -965,8 +1002,18 @@ function decodeAutomationPoint(
   decoder: StructureDecoder,
   value: unknown,
   path: string,
+  schemaVersion = CURRENT_SCHEMA_VERSION,
 ): AutomationPoint {
-  const record = decoder.record(value, path, ['id', 'beat', 'value', 'interpolation']) ?? {};
+  const record = decoder.record(
+    value,
+    path,
+    schemaVersion >= 13
+      ? ['id', 'beat', 'value', 'interpolation', 'curve']
+      : ['id', 'beat', 'value', 'interpolation'],
+  ) ?? {};
+  const curve = schemaVersion >= 13 && Object.hasOwn(record, 'curve')
+    ? decoder.number(record.curve, `${path}.curve`)
+    : undefined;
   return {
     id: decoder.string(decoder.required(record, 'id', `${path}.id`), `${path}.id`),
     beat: decoder.number(decoder.required(record, 'beat', `${path}.beat`), `${path}.beat`),
@@ -976,6 +1023,7 @@ function decodeAutomationPoint(
       AUTOMATION_INTERPOLATIONS,
       `${path}.interpolation`,
     ),
+    ...(curve !== undefined ? { curve } : {}),
   };
 }
 
@@ -999,7 +1047,7 @@ function decodeAutomationLane(
     points: decoder.array(
       decoder.required(record, 'points', `${path}.points`),
       `${path}.points`,
-      (item, itemPath) => decodeAutomationPoint(decoder, item, itemPath),
+      (item, itemPath) => decodeAutomationPoint(decoder, item, itemPath, CURRENT_SCHEMA_VERSION),
     ),
   };
 }
@@ -1008,7 +1056,7 @@ function inspectLegacyAutomationLane(
   decoder: StructureDecoder,
   value: unknown,
   path: string,
-  schemaVersion: 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11,
+  schemaVersion: 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12,
 ): AutomationTarget {
   const record = decoder.record(
     value,
@@ -1026,12 +1074,12 @@ function inspectLegacyAutomationLane(
     decoder,
     decoder.required(record, 'target', `${path}.target`),
     `${path}.target`,
-    LEGACY_AUTOMATION_TARGET_TYPES,
+    schemaVersion >= 12 ? AUTOMATION_TARGET_TYPES : LEGACY_AUTOMATION_TARGET_TYPES,
   );
   decoder.array(
     decoder.required(record, 'points', `${path}.points`),
     `${path}.points`,
-    (item, itemPath) => decodeAutomationPoint(decoder, item, itemPath),
+    (item, itemPath) => decodeAutomationPoint(decoder, item, itemPath, schemaVersion),
   );
   return target;
 }
@@ -1226,7 +1274,7 @@ function decodeCurrentProject(input: unknown): ProjectDecodeResult {
       tempoMap: decoder.array(
         decoder.required(record, 'tempoMap', 'tempoMap'),
         'tempoMap',
-        (item, itemPath) => decodeTempoMapEvent(decoder, item, itemPath),
+        (item, itemPath) => decodeTempoMapEvent(decoder, item, itemPath, CURRENT_SCHEMA_VERSION),
       ),
       timeSignatureMap: decoder.array(
         decoder.required(record, 'timeSignatureMap', 'timeSignatureMap'),
@@ -1316,7 +1364,7 @@ function decodeCurrentProject(input: unknown): ProjectDecodeResult {
 /** Reject fields that were not part of the declared legacy transport shape. */
 function inspectLegacyProjectStructure(
   input: unknown,
-  schemaVersion: 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11,
+  schemaVersion: 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12,
 ): ProjectCodecIssue[] {
   const decoder = new StructureDecoder();
   const record = decoder.record(input, '', [
@@ -1373,7 +1421,7 @@ function inspectLegacyProjectStructure(
     decoder.array(
       decoder.required(record, 'tempoMap', 'tempoMap'),
       'tempoMap',
-      (item, itemPath) => decodeTempoMapEvent(decoder, item, itemPath),
+      (item, itemPath) => decodeTempoMapEvent(decoder, item, itemPath, schemaVersion),
     );
     decoder.array(
       decoder.required(record, 'timeSignatureMap', 'timeSignatureMap'),
@@ -1565,7 +1613,7 @@ function decodeProjectValue(input: unknown): ProjectDecodeResult {
   if (version.version < CURRENT_SCHEMA_VERSION) {
     const legacyIssues = inspectLegacyProjectStructure(
       input,
-      version.version as 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11,
+      version.version as 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12,
     );
     if (legacyIssues.length > 0) {
       return { ok: false, error: { code: 'invalid-project', issues: legacyIssues } };

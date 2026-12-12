@@ -7,6 +7,8 @@ export type TempoSegment = Readonly<{
   endBeat: number;
   startSeconds: number;
   bpm: number;
+  endBpm: number;
+  curve: 'step' | 'linear';
 }>;
 
 export type TimeSignatureSegment = Readonly<{
@@ -80,13 +82,19 @@ export function compileMusicalTime(
   const tempoSegments = project.tempoMap.map((event, index): TempoSegment => {
     const next = project.tempoMap[index + 1];
     const endBeat = next?.beat ?? Number.POSITIVE_INFINITY;
-    const segment = Object.freeze({
+    const isLinear = event.curve === 'linear' && next !== undefined && Math.abs(next.bpm - event.bpm) > 1e-9;
+    const endBpm = isLinear && next ? next.bpm : event.bpm;
+    const segment: TempoSegment = Object.freeze({
       startBeat: event.beat,
       endBeat,
       startSeconds: elapsedSeconds,
       bpm: event.bpm,
+      endBpm,
+      curve: isLinear ? 'linear' : 'step',
     });
-    if (next !== undefined) elapsedSeconds += (next.beat - event.beat) * (60 / event.bpm);
+    if (next !== undefined) {
+      elapsedSeconds += tempoSegmentDeltaSeconds(segment, next.beat - event.beat);
+    }
     return segment;
   });
 
@@ -137,10 +145,39 @@ function signatureSegmentAtBeat(index: MusicalTimeIndex, beat: number): TimeSign
   return segment;
 }
 
+function tempoSegmentDeltaSeconds(segment: TempoSegment, deltaBeats: number): number {
+  if (
+    segment.curve === 'linear'
+    && Number.isFinite(segment.endBeat)
+    && segment.endBeat > segment.startBeat
+    && Math.abs(segment.endBpm - segment.bpm) > 1e-9
+  ) {
+    const k = (segment.endBpm - segment.bpm) / (segment.endBeat - segment.startBeat);
+    const targetBpm = segment.bpm + k * deltaBeats;
+    if (targetBpm > 0) {
+      return (60 / k) * Math.log(targetBpm / segment.bpm);
+    }
+  }
+  return deltaBeats * (60 / segment.bpm);
+}
+
+function tempoSegmentDeltaBeats(segment: TempoSegment, deltaSeconds: number): number {
+  if (
+    segment.curve === 'linear'
+    && Number.isFinite(segment.endBeat)
+    && segment.endBeat > segment.startBeat
+    && Math.abs(segment.endBpm - segment.bpm) > 1e-9
+  ) {
+    const k = (segment.endBpm - segment.bpm) / (segment.endBeat - segment.startBeat);
+    return (segment.bpm / k) * (Math.exp((k * deltaSeconds) / 60) - 1);
+  }
+  return deltaSeconds / (60 / segment.bpm);
+}
+
 /** Convert an absolute beat position to seconds using the compiled tempo map. */
 export function beatToSecondsAt(index: MusicalTimeIndex, beat: number): number {
   const segment = tempoSegmentAtBeat(index, beat);
-  return segment.startSeconds + (beat - segment.startBeat) * (60 / segment.bpm);
+  return segment.startSeconds + tempoSegmentDeltaSeconds(segment, beat - segment.startBeat);
 }
 
 /** Convert absolute seconds back to a beat position using the compiled tempo map. */
@@ -149,12 +186,12 @@ export function secondsToBeatAt(index: MusicalTimeIndex, seconds: number): numbe
   for (let i = index.tempoSegments.length - 1; i >= 0; i -= 1) {
     const segment = index.tempoSegments[i];
     if (segment !== undefined && seconds >= segment.startSeconds) {
-      return segment.startBeat + (seconds - segment.startSeconds) / (60 / segment.bpm);
+      return segment.startBeat + tempoSegmentDeltaBeats(segment, seconds - segment.startSeconds);
     }
   }
   const first = index.tempoSegments[0];
   if (first === undefined) throw new RangeError('tempo index must not be empty');
-  return first.startBeat + (seconds - first.startSeconds) / (60 / first.bpm);
+  return first.startBeat + tempoSegmentDeltaBeats(first, seconds - first.startSeconds);
 }
 
 /** Duration in seconds between two beat positions. */
