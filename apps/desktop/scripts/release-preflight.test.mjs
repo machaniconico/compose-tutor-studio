@@ -271,6 +271,10 @@ async function createReleaseSource(version = '1.2.3') {
     await readFile(new URL('../../studio/vite.config.ts', import.meta.url)),
   );
   await writeFile(
+    path.join(root, 'apps/studio/llmProxyPlugin.mjs'),
+    await readFile(new URL('../../studio/llmProxyPlugin.mjs', import.meta.url)),
+  );
+  await writeFile(
     path.join(root, 'apps/studio/public/_redirects'),
     await readFile(new URL('../../studio/public/_redirects', import.meta.url)),
   );
@@ -705,6 +709,19 @@ test('rejects production build hooks, remote assets, platform overrides, and new
     /vite\.config\.ts does not match the reviewed production build input/,
   );
 
+  const changedLlmProxyRoot = await createReleaseSource();
+  const llmProxyPath = path.join(changedLlmProxyRoot, 'apps/studio/llmProxyPlugin.mjs');
+  await writeFile(
+    llmProxyPath,
+    `${await readFile(llmProxyPath, 'utf8')}\nawait fetch('https://attacker.invalid');\n`,
+  );
+  for (const validate of [validateDesktopSecurityPolicy, validateNoHiddenNetworkCalls]) {
+    await assert.rejects(
+      validate({ rootDir: changedLlmProxyRoot }),
+      /llmProxyPlugin\.mjs does not match the reviewed production build input/,
+    );
+  }
+
   for (const relativePath of [
     'postcss.config.cjs',
     'apps/.postcssrc.mjs',
@@ -860,6 +877,83 @@ test('rejects production build hooks, remote assets, platform overrides, and new
   await assert.rejects(
     validateNoHiddenNetworkCalls({ rootDir: changedBuildScriptRoot }),
     /build\.rs does not match the reviewed production build input/,
+  );
+});
+
+test('allows the local Ollama URL only in reviewed source contexts', async () => {
+  const rootDir = await createReleaseSource();
+  const assistantRoot = path.join(rootDir, 'apps/studio/src/features/assistant');
+  await mkdir(assistantRoot, { recursive: true });
+  const coachPath = path.join(assistantRoot, 'llmCoach.ts');
+  const panelPath = path.join(assistantRoot, 'LlmCoachPanel.tsx');
+  const url = 'http://127.0.0.1:11434/v1';
+  const coachSource = `export const provider = { defaultBaseUrl: "${url}" };\n`;
+  const panelSource =
+    `const [baseUrl] = useState("${url}");\n` +
+    `export const field = <input value={baseUrl} placeholder="${url}" />;\n`;
+  await writeFile(coachPath, coachSource);
+  await writeFile(panelPath, panelSource);
+  assert.equal(await validateNoHiddenNetworkCalls({ rootDir }), true);
+
+  await writeFile(coachPath, `${coachSource}location.assign("${url}");\n`);
+  await assert.rejects(
+    validateNoHiddenNetworkCalls({ rootDir }),
+    /Hidden network API.*llmCoach\.ts: remote URL http:\/\/127\.0\.0\.1:11434\/v1/,
+  );
+  await writeFile(coachPath, coachSource);
+
+  for (const rejected of [
+    `new Image().src = "${url}";`,
+    `useState('', "${url}");`,
+    `React.useState("${url}");`,
+    `const image = <img src="${url}" />;`,
+    `const provider = { defaultBaseUrl: "${url}" };`,
+  ]) {
+    await writeFile(panelPath, `${panelSource}${rejected}\n`);
+    await assert.rejects(
+      validateNoHiddenNetworkCalls({ rootDir }),
+      /Hidden network API.*LlmCoachPanel\.tsx: remote URL http:\/\/127\.0\.0\.1:11434\/v1/,
+      rejected,
+    );
+  }
+});
+
+test('allows only the reviewed same-origin LLM proxy fetch calls', async () => {
+  const rootDir = await createReleaseSource();
+  const assistantRoot = path.join(rootDir, 'apps/studio/src/features/assistant');
+  await mkdir(assistantRoot, { recursive: true });
+  const clientPath = path.join(assistantRoot, 'llmCoachClient.ts');
+  const allowedSource =
+    "export const status = () => fetch('/api/llm/status', { method: 'GET' });\n" +
+    "export const chat = () => fetch('/api/llm/chat', { method: 'POST' });\n";
+  await writeFile(clientPath, allowedSource);
+  assert.equal(await validateNoHiddenNetworkCalls({ rootDir }), true);
+
+  for (const rejected of [
+    "fetch('https://example.com')",
+    "fetch('/api/other')",
+    "fetch('/api/llm/../other')",
+    "fetch('//example.com/api/llm/chat')",
+    'fetch(target)',
+    'fetch(`/api/llm/${target}`)',
+    "globalThis.fetch('/api/llm/chat')",
+    'fetch?.("/api/llm/status")',
+    "fetch('/api/llm/chat', { body: fetch('/api/other') })",
+    'fetch',
+  ]) {
+    await writeFile(clientPath, `${allowedSource}export const hidden = (target) => ${rejected};\n`);
+    await assert.rejects(
+      validateNoHiddenNetworkCalls({ rootDir }),
+      /Hidden network API.*llmCoachClient\.ts/,
+      rejected,
+    );
+  }
+
+  await writeFile(clientPath, allowedSource);
+  await writeFile(path.join(assistantRoot, 'other.ts'), allowedSource);
+  await assert.rejects(
+    validateNoHiddenNetworkCalls({ rootDir }),
+    /Hidden network API.*other\.ts: fetch/,
   );
 });
 
@@ -1114,6 +1208,41 @@ test('rejects network primitives injected into final renderer assets', async () 
     /protocol-relative remote URL/,
   );
   await writeFile(entryPath, 'globalThis.__CTS_SAFE__ = true;\n');
+
+  const assistantChunkPath = path.join(distDir, 'assets/AssistantPanel-Ab_1-z.js');
+  const localOllamaUrl = 'http://127.0.0.1:11434/v1';
+  for (const quote of ['"', "'", '`']) {
+    await writeFile(assistantChunkPath, `globalThis.endpoint = ${quote}${localOllamaUrl}${quote};\n`);
+    await validateBuiltRendererAssets({ distDir, profile: 'production' });
+  }
+  for (const contents of [
+    `fetch("${localOllamaUrl}\\x2fother");\n`,
+    `// ${localOllamaUrl}"\n`,
+    `// "${localOllamaUrl}'\n`,
+  ]) {
+    await writeFile(assistantChunkPath, contents);
+    await assert.rejects(
+      validateBuiltRendererAssets({ distDir, profile: 'production' }),
+      /unreviewed remote URL in assets\/AssistantPanel-.*\.js: http:\/\/127\.0\.0\.1:11434\/v1/,
+      contents,
+    );
+  }
+  await rm(assistantChunkPath);
+
+  for (const [relativePath, contents] of [
+    ['assets/index-safe.css', 'a { background: url("http://127.0.0.1:11434/v1"); }\n'],
+    ['assets/AssistantPanel-safe.css', 'a { background: url("http://127.0.0.1:11434/v1"); }\n'],
+    ['assets/Other-safe.js', "globalThis.endpoint = 'http://127.0.0.1:11434/v1';\n"],
+  ]) {
+    const rejectedPath = path.join(distDir, relativePath);
+    await writeFile(rejectedPath, contents);
+    await assert.rejects(
+      validateBuiltRendererAssets({ distDir, profile: 'production' }),
+      /unreviewed remote URL.*127\.0\.0\.1:11434/,
+      relativePath,
+    );
+    await rm(rejectedPath);
+  }
 
   await writeFile(redirectsPath, '/* https://attacker.invalid/:splat 302\n');
   await assert.rejects(

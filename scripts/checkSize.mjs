@@ -16,15 +16,17 @@ const budgets = {
   // Revisit with code splitting if the port finishes above ~500 KiB gzip.
   // 2026-12-05: Phase 1A (schema v13 MIDI CC64/CC1/CC11/PitchBend + ControllerLane + SMF) grew raw JS to ~1.77 MiB
   // while keeping initial gzip well under 410 KiB (382.1 KiB). Re-baselined with ~4.5% headroom.
-  jsRaw: 1880 * KiB,
+  // 2026-12-13: Phase 1〜3 の UI/UX 改善後 (JS 1915.8 KiB raw / 589.3 KiB gzip, CSS 156.3 KiB raw / 26.8 KiB gzip)
+  // に合わせて jsRaw / jsGzip / cssRaw / cssGzip を re-baseline (余裕は約 5〜12%)。jsInitialGzip は据え置き。
+  jsRaw: 2020 * KiB,
   // 全 JS チャンクの合計(遅延読み込み分を含む)。2026-12-01: US-013(#94)・書き出しチェック/履歴(#95)・
   // チュートリアル3段階フィードバック(#96)・録音ダイアログ遅延読込(#99)で 529.5 KiB。約 6% の余裕で 560 KiB。
-  jsGzip: 560 * KiB,
+  jsGzip: 620 * KiB,
   // 起動時に読み込む JS(index.html の entry + modulepreload)の gzip。2026-11-29: エディタタブ遅延読込で
   // 433.8 -> 379.8 KiB。2026-12-01: 録音ダイアログ遅延読込(#99)で 368.9 KiB に縮小したため 430 -> 410 KiB へ引き締め。
   jsInitialGzip: 410 * KiB,
-  cssRaw: 135 * KiB, // 2026-12-01: 122.2 KiB after UI enhancement phases (dark/light/high-contrast + panel layout + hover guide); ~10% headroom
-  cssGzip: 24 * KiB,
+  cssRaw: 170 * KiB, // 2026-12-01: 122.2 KiB after UI enhancement phases (dark/light/high-contrast + panel layout + hover guide); 2026-12-13: 156.3 KiB
+  cssGzip: 30 * KiB,
 };
 
 function formatBytes(value) {

@@ -220,6 +220,14 @@ const rendererSourceExtensions = Object.freeze([
   '.ts',
   '.tsx',
 ]);
+const localOllamaPlaceholderUrl = 'http://127.0.0.1:11434/v1';
+// 明示同意のローカル LLM プロキシ。このファイル内の下記パスへの素の fetch('...') 呼び出しだけを許可する
+// (scripts/checkNoHiddenNetwork.mjs の allowedOptInSameOriginFetchFiles に対応)。
+const optInSameOriginFetchSource = 'apps/studio/src/features/assistant/llmCoachClient.ts';
+const optInSameOriginFetchPaths = Object.freeze(['/api/llm/status', '/api/llm/chat']);
+// ビルド後の Ollama プレースホルダは、AssistantPanel の JS チャンクにだけ許可する
+// (LlmCoachPanel / llmCoach はこのチャンクに束ねられる)。CSS・HTML・他チャンクでは拒否する。
+const localOllamaPlaceholderBuiltAsset = /^assets\/AssistantPanel-[A-Za-z0-9_-]+\.js$/;
 const allowedBuiltRemoteUrls = Object.freeze([
   'http://ipc.localhost',
   'http://www.w3.org/1998/Math/MathML',
@@ -500,7 +508,10 @@ const forbiddenPnpmConfigPaths = Object.freeze([
   }),
 ]);
 const productionViteConfigSha256 =
-  '3e05c8d6847a0d3b9de0896a5fe64f04db30d653b7930d5d0a5f9db306b7b49c';
+  'e6fdacc9e6feb03cc704f0cf5afe03e7f4c88922e078407031623ed694852090';
+// vite.config.ts が読み込むビルド入力。config と同じくレビュー済みの内容に固定する。
+const productionLlmProxyPluginSha256 =
+  '81a164f727fd138d8ccaad18f7015873fff274dae1bc57eb60ff688390035cb0';
 const productionLocalAudioWarpThreadSha256 =
   'ec3118ff8f45fcbad112f027468aa7a3cf0fa20da5bcf5bff3be32a0e8c1e80f';
 const productionBuildScriptSha256 =
@@ -842,18 +853,54 @@ export async function validateBuiltRendererAssets({ distDir, profile } = {}) {
       fail(`Built renderer contains a protocol-relative remote URL in ${relativePath}`);
     }
     for (const match of source.matchAll(/\b(?:https?|wss?):\/\/[^\s"'`<>()\\]+/gi)) {
+      const [url] = match;
+      const quote = source[match.index - 1];
       if (
+        !(
+          url === localOllamaPlaceholderUrl &&
+          localOllamaPlaceholderBuiltAsset.test(relativePath) &&
+          ['"', "'", '`'].includes(quote) &&
+          source[match.index + url.length] === quote
+        ) &&
         !allowedBuiltRemoteUrls.some(
-          (allowed) => match[0] === allowed || (allowed.endsWith('/') && match[0].startsWith(allowed)),
+          (allowed) => url === allowed || (allowed.endsWith('/') && url.startsWith(allowed)),
         )
-        ) {
+      ) {
         fail(
-          `Built renderer contains an unreviewed remote URL in ${relativePath}: ${match[0]}`,
+          `Built renderer contains an unreviewed remote URL in ${relativePath}: ${url}`,
         );
       }
     }
   }
   return { files: files.length, inspectedBytes };
+}
+
+function isReviewedLocalOllamaPlaceholder(ts, node, repositoryRelativePath) {
+  if (!ts.isStringLiteral(node) || node.text !== localOllamaPlaceholderUrl) return false;
+
+  const { parent } = node;
+  if (repositoryRelativePath === 'apps/studio/src/features/assistant/llmCoach.ts') {
+    return (
+      ts.isPropertyAssignment(parent) &&
+      ts.isIdentifier(parent.name) &&
+      parent.name.text === 'defaultBaseUrl' &&
+      parent.initializer === node
+    );
+  }
+  if (repositoryRelativePath === 'apps/studio/src/features/assistant/LlmCoachPanel.tsx') {
+    return (
+      (ts.isCallExpression(parent) &&
+        !parent.questionDotToken &&
+        ts.isIdentifier(parent.expression) &&
+        parent.expression.text === 'useState' &&
+        parent.arguments[0] === node) ||
+      (ts.isJsxAttribute(parent) &&
+        ts.isIdentifier(parent.name) &&
+        parent.name.text === 'placeholder' &&
+        parent.initializer === node)
+    );
+  }
+  return false;
 }
 
 export async function validateNoHiddenNetworkCalls({ rootDir = defaultRepoRoot } = {}) {
@@ -1003,8 +1050,23 @@ export async function validateNoHiddenNetworkCalls({ rootDir = defaultRepoRoot }
       ts.isMetaProperty(node) &&
       node.keywordToken === ts.SyntaxKind.ImportKeyword &&
       node.name.text === 'meta';
+    const allowsOptInFetch = repositoryRelativePath === optInSameOriginFetchSource;
     const visit = (node) => {
       if (violation) return;
+      if (
+        allowsOptInFetch &&
+        ts.isCallExpression(node) &&
+        !node.questionDotToken &&
+        ts.isIdentifier(node.expression) &&
+        node.expression.text === 'fetch' &&
+        node.arguments.length > 0 &&
+        ts.isStringLiteral(node.arguments[0]) &&
+        optInSameOriginFetchPaths.includes(node.arguments[0].text)
+      ) {
+        // callee の `fetch` だけを飛ばし、引数は通常どおり検査する。
+        node.arguments.forEach(visit);
+        return;
+      }
       if (
         ts.isPropertyAccessExpression(node) &&
         isImportMeta(node.expression) &&
@@ -1112,7 +1174,8 @@ export async function validateNoHiddenNetworkCalls({ rootDir = defaultRepoRoot }
         (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) &&
         (/^(?:https?|wss?):\/\//i.test(node.text) ||
           /^(?:stun|turn|turns):/i.test(node.text) ||
-          node.text.startsWith('//'))
+          node.text.startsWith('//')) &&
+        !isReviewedLocalOllamaPlaceholder(ts, node, repositoryRelativePath)
       ) {
         violation = `remote URL ${node.text}`;
         return;
@@ -1237,6 +1300,11 @@ async function requirePinnedViteConfig(rootDir) {
     path.join(studioRoot, 'vite.config.ts'),
     productionViteConfigSha256,
     'apps/studio/vite.config.ts',
+  );
+  await requirePinnedTextFile(
+    path.join(studioRoot, 'llmProxyPlugin.mjs'),
+    productionLlmProxyPluginSha256,
+    'apps/studio/llmProxyPlugin.mjs',
   );
   for (const name of alternateViteConfigNames) {
     try {
