@@ -96,7 +96,7 @@ if ! is_studio_up; then
 
   (
     cd "$STUDIO_DIR"
-    setsid nohup "$VITE_BIN" --host "$HOST" --port "$PORT" --strictPort \
+    CTS_NO_WATCH=1 setsid nohup "$VITE_BIN" --host "$HOST" --port "$PORT" --strictPort \
       >>"$LOG_FILE" 2>&1 < /dev/null 9>&- &
     printf '%s\n' "$!" > "$PID_FILE"
   )

@@ -68,6 +68,11 @@ export default defineConfig(({ mode }) => {
             port: 1421,
           }
         : undefined,
+      ...(process.env.CTS_NO_WATCH === '1'
+        ? { watch: null }
+        : process.env.CHOKIDAR_USEPOLLING === '1'
+          ? { watch: { usePolling: true } }
+          : {}),
     },
     envPrefix: ['VITE_', 'TAURI_ENV_*'],
     build: {
