@@ -26,6 +26,8 @@
 }
 
 .transport-bar__record {
+  font-weight: 700;
+  background: color-mix(in srgb, var(--danger) 10%, var(--bg-panel));
   min-height: 44px;
   display: inline-flex;
   align-items: center;
@@ -43,6 +45,7 @@
 }
 
 .transport-bar__record:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--danger) 20%, var(--bg-panel));
   border-color: var(--danger);
 }
 
@@ -50,7 +53,7 @@
   max-width: 96px;
   overflow: hidden;
   color: var(--text-dim);
-  font-size: 10px;
+  font-size: var(--fs-xs);
   font-weight: 600;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -83,7 +86,7 @@
   border-start-start-radius: 0;
   border-end-start-radius: 0;
   color: var(--text-dim);
-  font-size: 10px;
+  font-size: var(--fs-xs);
   line-height: 1.15;
 }
 
@@ -91,7 +94,7 @@
   min-width: 0;
   overflow: hidden;
   color: var(--text);
-  font: 650 11px/1.15 var(--mono);
+  font: 650 var(--fs-xs)/1.15 var(--mono);
   font-variant-numeric: tabular-nums;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -105,7 +108,7 @@
 
 .field > label {
   color: var(--text-dim);
-  font-size: 12px;
+  font-size: var(--fs-sm);
 }
 
 .field input[type='number'] {
@@ -134,7 +137,7 @@
   min-width: 8rem;
   max-width: 28rem;
   color: var(--text-faint);
-  font-size: 12px;
+  font-size: var(--fs-sm);
   line-height: 1.35;
   overflow-wrap: anywhere;
 }
@@ -153,7 +156,10 @@
 
 .position-display {
   font-family: var(--mono);
-  color: var(--accent);
+  font-size: var(--fs-lg);
+  font-weight: 700;
+  color: var(--accent-strong);
+  background: var(--bg-input);
   min-width: 84px;
 }
 

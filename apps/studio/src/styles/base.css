@@ -4,10 +4,7 @@
   /* サーフェス・文字・境界・役割色は styles/tokens.css で定義する。 */
 
 
-  /* Single accent + supporting hues */
-  --accent: #3fd0c9;
-  --accent-strong: #2bb4ad;
-  --accent-contrast: #06201f;
+  /* Supporting hues */
   --learn: #e0a44b;
   --danger: #e2607a;
 
@@ -42,7 +39,7 @@ body {
   background: var(--bg-app);
   color: var(--text);
   font-family: var(--font);
-  font-size: 14px;
+  font-size: var(--fs-md);
   line-height: 1.4;
   -webkit-font-smoothing: antialiased;
 }
@@ -62,7 +59,8 @@ button:not(:disabled):not([aria-disabled='true']):active {
   transform: scale(0.97);
 }
 
-button:hover {
+:where(button:not(:disabled, [aria-disabled='true'])):hover {
+  background-color: var(--surface-hover);
   border-color: var(--accent-strong);
 }
 
@@ -84,6 +82,7 @@ button.is-active {
 
 input,
 select {
+  min-height: 30px;
   font: inherit;
   color: var(--text);
   background: var(--bg-input);
@@ -94,8 +93,9 @@ select {
 
 /* Clear, visible focus for accessibility (not color-only). */
 :focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 1px;
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--focus-ring) 22%, transparent);
 }
 
 .visually-hidden {

@@ -12,6 +12,7 @@
     "e2e:ui": "playwright test --ui",
     "preview": "vite preview",
     "test": "vitest run",
+    "lint": "tsc --noEmit --noFallthroughCasesInSwitch --allowUnreachableCode false --allowUnusedLabels false",
     "typecheck": "tsc --noEmit && tsc -p tsconfig.e2e.json --noEmit"
   },
   "dependencies": {

@@ -299,6 +299,7 @@
     grid-template-columns: 72px repeat(var(--steps, 16), 44px);
   }
 
+  .drum-grid__cell,
   .drum-cell {
     width: 44px;
     height: 44px;
@@ -307,10 +308,6 @@
   .chord-chip__resize,
   .chord-chip__resize {
     width: 44px;
-  }
-
-  .pr__note-resize {
-    width: min(44px, 50%);
   }
 
   .pr__velbar {

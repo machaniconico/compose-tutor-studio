@@ -120,6 +120,8 @@ function buildRows(): number[] {
   return rows;
 }
 
+const BLACK_KEY_PCS = new Set([1, 3, 6, 8, 10]);
+
 /** Project bar boundaries converted into the selected clip's local beat coordinates. */
 export function pianoRollBarGuideBeats(
   musicalTime: MusicalTimeIndex,
@@ -2038,7 +2040,7 @@ export function PianoRoll() {
             return (
               <div
                 key={midi}
-                className={`pr__key${inScale ? ' is-scale' : ''}${isC ? ' is-c' : ''}${isHovered ? ' is-hovered' : ''}`}
+                className={`pr__key${BLACK_KEY_PCS.has(pc) ? ' is-black' : ''}${inScale ? ' is-scale' : ''}${isC ? ' is-c' : ''}${isHovered ? ' is-hovered' : ''}`}
                 style={{ height: rowHeight }}
                 data-midi={midi}
                 onPointerDown={(e) => {
@@ -2062,14 +2064,18 @@ export function PianoRoll() {
 
         <div
           ref={gridRef}
-          className="pr__grid"
+          className={`pr__grid${notePreview ? ' is-dragging' : ''}`}
           role="group"
           tabIndex={visibleNotes.length === 0 ? 0 : -1}
           aria-label={`ピアノロール入力位置。${midiToNoteName(keyboardCursor.pitch)}、${displayBeat(keyboardCursor.startBeat + 1)}拍目`}
           aria-describedby={`${keyboardInstructionsId} ${keyboardStatusId}`}
           aria-keyshortcuts="ArrowLeft ArrowRight ArrowUp ArrowDown Home End Enter Space"
           data-shortcuts-suspended="true"
-          style={{ width: gridWidth, height: gridHeight }}
+          style={{
+            width: gridWidth,
+            height: gridHeight,
+            backgroundSize: `${gridSnap * ppb}px 100%`,
+          }}
           onPointerDown={onGridPointerDown}
           onPointerMove={onPointerMove}
           onPointerUp={onPointerUp}
@@ -2093,7 +2099,7 @@ export function PianoRoll() {
           {rows.map((midi, i) => {
             const pc = ((midi % 12) + 12) % 12;
             const inScale = scaleInfo.scalePcs.has(pc);
-            const isBlack = pc === 1 || pc === 3 || pc === 6 || pc === 8 || pc === 10;
+            const isBlack = BLACK_KEY_PCS.has(pc);
             return (
               <div
                 key={midi}
@@ -2107,7 +2113,7 @@ export function PianoRoll() {
           {Array.from({ length: Math.ceil(lengthBeats) + 1 }, (_, beat) => (
             <div
               key={`beat-${beat}`}
-              className="pr__gridline"
+              className="pr__gridline is-beat"
               style={{ left: beat * ppb }}
             />
           ))}

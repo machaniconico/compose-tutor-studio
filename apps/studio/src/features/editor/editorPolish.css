@@ -6,23 +6,21 @@
 .chord-chip {
   border-left-width: 4px;
   transition:
-    transform 100ms ease,
     border-color 120ms ease,
     box-shadow 120ms ease,
     background-color 120ms ease;
 }
 
 .chord-chip:hover {
-  border-color: var(--border-strong);
+  border-color: var(--grid-bar);
 }
 
-@media (hover: hover) and (pointer: fine) {
-  .chord-chip:hover {
-    transform: translateY(-1px);
-  }
+.chord-chip:not(:disabled):active {
+  transform: none;
+  cursor: grabbing;
 }
 
-.chord-chip.is-playing {
+.chord-chip.is-playing:not(.is-selected) {
   border-color: var(--accent);
   box-shadow:
     inset 0 0 0 1px var(--accent),
@@ -35,15 +33,6 @@
 }
 
 /* PianoRoll: clearer bar/beat hierarchy & note selection feedback */
-.pr__gridline {
-  background: color-mix(in srgb, var(--border) 65%, transparent);
-}
-
-.pr__gridline.is-bar {
-  background: color-mix(in srgb, var(--border-strong) 92%, var(--text-dim));
-  width: 1.5px;
-}
-
 .pr__note {
   transition: filter 100ms ease, box-shadow 100ms ease;
 }
@@ -73,13 +62,7 @@
 }
 
 
-/* PianoRoll hover guide, key highlight & live sounding note glow */
-.pr__key.is-hovered {
-  background: color-mix(in srgb, var(--accent) 28%, var(--bg-panel-2));
-  color: var(--text);
-  font-weight: 700;
-}
-
+/* PianoRoll hover guide & live sounding note glow */
 .pr__hover-row {
   position: absolute;
   left: 0;
@@ -112,7 +95,7 @@
   border-radius: 999px;
   background: color-mix(in srgb, var(--bg-panel) 92%, transparent);
   color: var(--text);
-  font: 11px/1.4 var(--mono);
+  font: var(--fs-xs)/1.4 var(--mono);
   pointer-events: none;
 }
 
@@ -150,7 +133,7 @@
 }
 
 .template-menu__chords {
-  font: 11px/1.3 var(--mono);
+  font: var(--fs-xs)/1.3 var(--mono);
   color: var(--accent-strong);
 }
 
@@ -162,7 +145,7 @@
   justify-content: center;
   margin-top: var(--sp-1);
   padding: 4px 8px;
-  font-size: 11px;
+  font-size: var(--fs-xs);
   font-weight: 600;
   white-space: nowrap;
   border-color: var(--border);
@@ -185,12 +168,12 @@
 
 .inspector-next__preview {
   min-width: 28px;
-  font-size: 10px;
+  font-size: var(--fs-xs);
 }
 
 /* PianoRoll: note name label, black-key row tint, live playhead */
 .pr__row.is-black {
-  background: color-mix(in srgb, var(--bg-app) 34%, transparent);
+  background-color: color-mix(in srgb, var(--grid-beat) 20%, transparent);
 }
 
 @media (max-width: 1199px) {
@@ -201,7 +184,7 @@
 
 .pr__note-name {
   margin-left: 3px;
-  font: 600 10px/1 var(--mono);
+  font: 600 var(--fs-xs)/1 var(--mono);
   color: inherit;
   pointer-events: none;
   overflow: hidden;

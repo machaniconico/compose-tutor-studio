@@ -12,6 +12,8 @@
 export type ShortcutScope = 'global' | 'pianoRoll' | 'stepInput' | 'gesture' | 'control' | 'playing';
 
 export type ShortcutAction =
+  | 'focusNextArea'
+  | 'focusPreviousArea'
   | 'togglePlayback'
   | 'save'
   | 'undo'
@@ -70,6 +72,8 @@ export type ShortcutEventLike = Pick<
   Partial<Pick<KeyboardEvent, 'code' | 'defaultPrevented' | 'isComposing' | 'keyCode' | 'target'>>;
 
 export const KEYMAP: readonly ShortcutEntry[] = [
+  { scope: 'global', key: 'f6', modifiers: [], action: 'focusNextArea', labelJa: '次のエリアへ移動' },
+  { scope: 'global', key: 'f6', modifiers: ['shift'], action: 'focusPreviousArea', labelJa: '前のエリアへ移動' },
   { scope: 'global', key: 'space', modifiers: ['any'], action: 'togglePlayback', labelJa: '再生/停止' },
   { scope: 'global', key: 's', modifiers: ['ctrlOrMeta'], action: 'save', labelJa: '保存する' },
   { scope: 'global', key: 'z', modifiers: ['mod'], action: 'undo', labelJa: '元に戻す' },
@@ -193,13 +197,7 @@ export function matchShortcut(
   scope: ShortcutScope,
   mac: boolean = isMacPlatform(),
 ): ShortcutAction | null {
-  // gesture / playing: a focused checkbox or slider is not a text field (the lock checkbox keeps Esc and the keys working).
-  if (scope === 'gesture' || scope === 'playing') {
-    if (event.defaultPrevented || isImeComposing(event)) return null;
-    const target = event.target ?? null;
-    if (typeof Element !== 'undefined' && target instanceof Element
-      && (isTextEntryField(target.closest('input, textarea, select')) || isEditableTarget(target))) return null;
-  } else if (!canHandleShortcut(event)) return null;
+  if (event.defaultPrevented || isImeComposing(event)) return null;
   const key = normalizedKey(event, scope);
   const entry = KEYMAP.find(
     (candidate) =>
@@ -207,7 +205,16 @@ export function matchShortcut(
       && candidate.key === key
       && modifiersMatch(candidate, event, mac),
   );
-  return entry?.action ?? null;
+  if (!entry) return null;
+  // スライダーや入力欄にフォーカスがあっても領域移動はできる。
+  if (entry.action === 'focusNextArea' || entry.action === 'focusPreviousArea') return entry.action;
+  // gesture / playing: a focused checkbox or slider is not a text field.
+  if (scope === 'gesture' || scope === 'playing') {
+    const target = event.target ?? null;
+    if (typeof Element !== 'undefined' && target instanceof Element
+      && (isTextEntryField(target.closest('input, textarea, select')) || isEditableTarget(target))) return null;
+  } else if (isTypingTarget(event.target ?? null)) return null;
+  return entry.action;
 }
 
 /**

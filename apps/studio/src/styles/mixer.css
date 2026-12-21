@@ -31,10 +31,24 @@
     transition: background-color 120ms ease;
   }
 
+  .mixer-resizer::after {
+    content: '';
+    display: block;
+    width: 48px;
+    height: 3px;
+    margin: 2px auto;
+    border-radius: 2px;
+    background: var(--grid-bar);
+  }
+
   .mixer-resizer:hover,
   .mixer-resizer:focus-visible {
     background: color-mix(in srgb, var(--accent) 45%, transparent);
-    outline: none;
+  }
+
+  .mixer-resizer:focus-visible {
+    outline: 2px solid var(--focus-ring);
+    outline-offset: -2px;
   }
 }
 
@@ -144,8 +158,8 @@
   display: flex;
   flex-direction: column;
   gap: var(--sp-1);
-  width: 84px;
-  flex: 0 0 84px;
+  width: 96px;
+  flex: 0 0 96px;
   background: var(--bg-panel);
   border: 1px solid var(--border);
   border-top: 3px solid var(--track-accent, var(--accent));
@@ -156,8 +170,13 @@
 .mix-ch.is-master {
   border-color: var(--accent-strong);
   border-top-color: var(--accent);
-  width: 96px;
-  flex: 0 0 96px;
+  width: 108px;
+  flex: 0 0 108px;
+}
+
+.mix-ch.is-selected {
+  background: color-mix(in srgb, var(--accent) 12%, var(--bg-panel));
+  box-shadow: inset 0 0 0 2px var(--accent);
 }
 
 .mix-ch__head {
@@ -174,7 +193,7 @@
 }
 
 .mix-ch__name {
-  font-size: 11px;
+  font-size: var(--fs-xs);
   font-weight: 600;
   white-space: nowrap;
   overflow: hidden;
@@ -200,7 +219,7 @@
   flex-direction: column;
   justify-content: space-between;
   font-family: var(--mono);
-  font-size: 8px;
+  font-size: var(--fs-xs);
   line-height: 1;
   color: var(--text-faint);
   text-align: right;
@@ -270,7 +289,7 @@
 
 .mix-ch__db {
   font-family: var(--mono);
-  font-size: 10px;
+  font-size: var(--fs-xs);
   color: var(--text-dim);
   text-align: center;
 }
@@ -288,7 +307,7 @@
 
 .mix-ch__pan-label {
   font-family: var(--mono);
-  font-size: 10px;
+  font-size: var(--fs-xs);
   color: var(--text-faint);
   text-align: center;
 }
@@ -303,7 +322,7 @@
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
   background: var(--bg-panel-2);
-  font-size: 10px;
+  font-size: var(--fs-xs);
 }
 
 .mix-ch__routing > summary {
@@ -339,7 +358,7 @@
 .mix-ch__send input[type='range'] {
   width: 100%;
   min-width: 0;
-  font-size: 10px;
+  font-size: var(--fs-xs);
 }
 
 .mix-ch__routing-title {
@@ -374,7 +393,7 @@
 .mix-ch__send-remove {
   min-height: 28px;
   padding: 2px var(--sp-1);
-  font-size: 10px;
+  font-size: var(--fs-xs);
   color: var(--danger);
 }
 
@@ -385,8 +404,8 @@
 }
 
 .mini-btn.is-solo {
-  background: var(--learn);
-  border-color: var(--learn);
-  color: var(--bg-app);
+  background: var(--role-chord);
+  border-color: var(--role-chord);
+  color: var(--accent-contrast);
 }
 }

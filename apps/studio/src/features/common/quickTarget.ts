@@ -64,3 +64,39 @@ export function focusQuickTarget(key: string): void {
   }
   cancelPending = stop;
 }
+
+const AREA_ORDER = [
+  '.transport-bar', '.track-list', '.chord-lane', '.editor-area', '.inspector-panel', '.mixer-strip',
+];
+
+function isAvailable(element: HTMLElement): boolean {
+  if (element.closest('[hidden], [inert], [aria-hidden="true"]')) return false;
+  for (let node: HTMLElement | null = element; node; node = node.parentElement) {
+    const style = getComputedStyle(node);
+    if (style.display === 'none' || style.visibility === 'hidden') return false;
+  }
+  return true;
+}
+
+/** F6 は領域を開かず、連打してもフォーカスを即座に移す。 */
+export function focusAdjacentArea(direction: 1 | -1): void {
+  const shell = document.querySelector('.app-shell');
+  if (!shell) return;
+  const areas = AREA_ORDER.map((selector) => shell.querySelector<HTMLElement>(selector));
+  const current = areas.findIndex((area) => area?.contains(document.activeElement));
+  const start = current < 0 && direction < 0 ? 0 : current;
+  const desktop = !window.matchMedia?.('(max-width: 900px)').matches;
+  for (let step = 1; step <= areas.length; step++) {
+    const area = areas[(start + direction * step + areas.length) % areas.length];
+    if (!area || area.matches('.is-collapsed') || !isAvailable(area)) continue;
+    if (desktop && area.matches('.is-left-collapsed .track-list, .is-right-collapsed .inspector-panel')) continue;
+    for (const control of area.querySelectorAll<HTMLElement>(FOCUSABLE)) {
+      if (control.tabIndex < 0 || control.matches(':disabled, [aria-disabled="true"]') || !isAvailable(control)) continue;
+      control.focus();
+      if (document.activeElement === control) return;
+    }
+    area.tabIndex = -1;
+    area.focus();
+    return;
+  }
+}

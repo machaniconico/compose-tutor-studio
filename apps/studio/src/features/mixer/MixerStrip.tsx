@@ -397,7 +397,7 @@ export function MixerStrip(props: MixerStripProps = {}) {
       className={`mixer-strip${expanded ? ' is-expanded' : ' is-collapsed'}${hasCustomHeight ? ' has-custom-height' : ''}`}
       style={mixerStyle}
       aria-label="ミキサー"
-      data-lesson-target="mixer"
+      data-lesson-target={expanded ? 'mixer' : undefined}
     >
       {expanded && onResizeMixerHeight ? (
         <div
@@ -422,6 +422,7 @@ export function MixerStrip(props: MixerStripProps = {}) {
           className="mixer-strip__toggle"
           aria-controls={contentId}
           aria-expanded={expanded}
+          data-lesson-opens={!expanded ? 'mixer' : undefined}
           aria-label={expanded ? 'ミキサーをたたむ' : 'ミキサーを開く'}
           onClick={() => {
             manuallyToggled.current = true;
@@ -500,6 +501,7 @@ function ChannelStrip(props: {
 }) {
   const { track, accessibleName, buses, silenceReason, isMaster = false } = props;
   const silenceLabel = trackSilenceLabel(silenceReason);
+  const isSelected = useStore((s) => s.editor.selectedTrackId === track.id);
   const meter = useMeterLevel(track.id);
   const setTrackVolume = useStore((s) => s.setTrackVolume);
   const setTrackPan = useStore((s) => s.setTrackPan);
@@ -530,7 +532,7 @@ function ChannelStrip(props: {
 
   return (
     <div
-      className={`mix-ch${isMaster ? ' is-master' : ''}${silenceReason ? ' is-silenced' : ''}`}
+      className={`mix-ch${isSelected ? ' is-selected' : ''}${isMaster ? ' is-master' : ''}${silenceReason ? ' is-silenced' : ''}`}
       data-silence={silenceReason ?? undefined}
       style={{ '--track-accent': track.color ?? 'var(--accent)' } as CSSProperties}
     >
@@ -562,6 +564,7 @@ function ChannelStrip(props: {
             <span>-∞</span>
           </div>
           <input
+            data-lesson-focus
             className="mix-ch__volume"
             type="range"
             min={0}

@@ -52,7 +52,7 @@ import {
 import { getUiPreferences, setUiPreferences } from './state/uiPreferences';
 import type { QuickCommandId } from './features/common/commandSearch';
 import { getCommandDisabledReason } from './features/common/commandAvailability';
-import { focusQuickTarget } from './features/common/quickTarget';
+import { focusQuickTarget, focusAdjacentArea } from './features/common/quickTarget';
 import type { QuickSearchDialogProps } from './features/common/QuickSearchDialog';
 import { isAnyDialogOpen } from './features/common/dialogState';
 import { isImeComposing, isModalDialogOpen, matchShortcut, type ShortcutAction } from './features/common/keymap';
@@ -439,7 +439,17 @@ export function App() {
   // while a modal dialog (incl. onboarding) is open.
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.defaultPrevented || isAnyDialogOpen()) return;
+      if (e.defaultPrevented) return;
+      const action = matchShortcut(e, 'global');
+      if (action === 'focusNextArea' || action === 'focusPreviousArea') {
+        // F6 also moves focus to the browser chrome unless its default is canceled.
+        e.preventDefault();
+        if (isAnyDialogOpen() || isModalDialogOpen()) return;
+        focusAdjacentArea(action === 'focusNextArea' ? 1 : -1);
+        return;
+      }
+
+      if (isAnyDialogOpen()) return;
       if (
         e.key === '?' &&
         !e.ctrlKey &&
@@ -453,7 +463,6 @@ export function App() {
         setShortcutHelpOpen(true);
         return;
       }
-      const action = matchShortcut(e, 'global');
       if (action === null) return;
       const s = useStore.getState();
 
@@ -644,6 +653,7 @@ export function App() {
               className="panel-rail__btn"
               aria-expanded={false}
               aria-label="トラック一覧を開く"
+              data-lesson-opens="track-list"
               onClick={toggleLeft}
             >
               ▸ トラック
@@ -694,6 +704,7 @@ export function App() {
               className="panel-rail__btn"
               aria-expanded={false}
               aria-label="右パネルを開く"
+              data-lesson-opens="right-tab-assistant"
               onClick={toggleRight}
             >
               ◂ 右パネル

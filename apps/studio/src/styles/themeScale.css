@@ -5,9 +5,6 @@
 :root[data-theme='light'] {
 
 
-  --accent: #0c7c77;
-  --accent-strong: #08635f;
-  --accent-contrast: #ffffff;
   --learn: #a36409;
   --danger: #b91c48;
 
@@ -19,12 +16,21 @@
   --marquee: rgba(12, 124, 119, 0.2);
 }
 
-:root[data-font-scale='large'] body {
-  font-size: 15.5px;
+:root {
+  --ui-scale: 1;
+  --fs-xs: calc(11.5px * var(--ui-scale));
+  --fs-sm: calc(12.5px * var(--ui-scale));
+  --fs-md: calc(14px * var(--ui-scale));
+  --fs-lg: calc(16px * var(--ui-scale));
+  --fs-xl: calc(20px * var(--ui-scale));
 }
 
-:root[data-font-scale='xlarge'] body {
-  font-size: 17px;
+:root[data-font-scale='large'] {
+  --ui-scale: 1.12;
+}
+
+:root[data-font-scale='xlarge'] {
+  --ui-scale: 1.22;
 }
 
 .project-menu__prefs {
@@ -37,7 +43,7 @@
 
 .project-menu__prefs-title {
   margin: 0;
-  font-size: 13px;
+  font-size: var(--fs-md);
   font-weight: 700;
 }
 
@@ -50,7 +56,7 @@
 }
 
 .project-menu__prefs-label {
-  font-size: 12px;
+  font-size: var(--fs-sm);
   color: var(--text-dim);
 }
 
@@ -63,7 +69,7 @@
 .project-menu__prefs-group button {
   min-height: 32px;
   padding: 2px var(--sp-2);
-  font-size: 12px;
+  font-size: var(--fs-sm);
 }
 
 /* Contextual micro-popup tip line & glossary categories */
@@ -73,7 +79,7 @@
   padding-top: 4px;
   border-top: 1px solid var(--border);
   color: var(--accent);
-  font-size: 11px;
+  font-size: var(--fs-xs);
 }
 
 .glossary-panel__cats {
@@ -84,7 +90,7 @@
 }
 
 .glossary-panel__cat {
-  font-size: 11px;
+  font-size: var(--fs-xs);
   padding: 2px 8px;
   border-radius: 999px;
   background: var(--bg-panel-2);
@@ -94,7 +100,7 @@
 
 .glossary-panel__tip {
   margin: 4px 0 0;
-  font-size: 11px;
+  font-size: var(--fs-xs);
   color: var(--accent-strong);
 }
 }

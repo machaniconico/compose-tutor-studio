@@ -2,7 +2,7 @@
 @layer legacy {
 /* Color-independent silenced track clarity (PR-4) */
 .track-row.is-silenced .track-row__select {
-  opacity: 0.62;
+  color: var(--text-dim);
 }
 
 .track-row.is-silenced .track-row__name {
@@ -13,7 +13,7 @@
 .mix-ch.is-silenced .mix-ch__head,
 .mix-ch.is-silenced .mix-ch__fader,
 .mix-ch.is-silenced .mix-ch__pan {
-  opacity: 0.58;
+  color: var(--text-dim);
 }
 
 .track-silence-badge {
@@ -26,7 +26,7 @@
   border-radius: 999px;
   background: var(--bg-panel-2);
   color: var(--text-dim);
-  font-size: 10px;
+  font-size: var(--fs-xs);
   font-weight: 700;
   line-height: 1.4;
   letter-spacing: 0.02em;
@@ -40,5 +40,10 @@
   display: flex;
   justify-content: center;
   margin: 0 0 2px;
+}
+
+.mini-btn.is-active {
+  font-weight: 800;
+  box-shadow: inset 0 0 0 1px currentColor;
 }
 }

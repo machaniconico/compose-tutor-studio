@@ -406,7 +406,7 @@ function TrackMixControls(props: Readonly<{
         <>
           <button
             type="button"
-            className={`mini-btn${track.mute ? ' is-active' : ''}`}
+            className={`mini-btn${track.mute ? ' is-active is-mute' : ''}`}
             aria-pressed={track.mute}
             aria-label={`${accessibleName} ミュート`}
             onClick={() => toggleMute(track.id)}
@@ -416,7 +416,7 @@ function TrackMixControls(props: Readonly<{
           </button>
           <button
             type="button"
-            className={`mini-btn${track.solo ? ' is-active' : ''}`}
+            className={`mini-btn${track.solo ? ' is-active is-solo' : ''}`}
             aria-pressed={track.solo}
             aria-label={`${accessibleName} ソロ`}
             onClick={() => toggleSolo(track.id)}

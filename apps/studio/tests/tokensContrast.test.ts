@@ -69,6 +69,24 @@ describe.each(Object.entries(themes))('%s theme tokens', (_name, theme) => {
     }
   });
 
+  it('keeps hover text and keyboard focus visible', () => {
+    for (const text of ['--text', '--text-dim']) {
+      expect(contrast(theme, text, '--surface-hover')).toBeGreaterThanOrEqual(4.5);
+    }
+    for (const surface of [...SURFACES, '--bg-input', '--surface-hover']) {
+      expect(contrast(theme, '--focus-ring', surface)).toBeGreaterThanOrEqual(3);
+    }
+  });
+
+  it('increases grid contrast from subdivision to beat to bar', () => {
+    const sub = contrast(theme, '--grid-sub', '--bg-input');
+    const beat = contrast(theme, '--grid-beat', '--bg-input');
+    const bar = contrast(theme, '--grid-bar', '--bg-input');
+    expect(beat).toBeGreaterThan(sub);
+    expect(bar).toBeGreaterThan(beat);
+    expect(bar).toBeGreaterThanOrEqual(3);
+  });
+
   it.each(ROLES)('%s stands out at 3:1 or more on every surface', (role) => {
     for (const surface of SURFACES) {
       expect(contrast(theme, role, surface), `${role} on ${surface}`).toBeGreaterThanOrEqual(3);
@@ -77,6 +95,11 @@ describe.each(Object.entries(themes))('%s theme tokens', (_name, theme) => {
 });
 
 describe('token contract', () => {
+  it('keeps the selected chord chip focus outline at 3:1 or more in High Contrast', () => {
+    expect(contrast(themes['high-contrast'], '--accent-contrast', '--accent-strong'))
+      .toBeGreaterThanOrEqual(3);
+  });
+
   it('keeps the legacy names pointing at the new tokens', () => {
     expect(base.get('--bg-app')).toBe('var(--bg-canvas)');
     expect(base.get('--chord-tone')).toBe('var(--role-chord)');

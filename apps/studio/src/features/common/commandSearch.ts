@@ -89,7 +89,7 @@ export const STUDIO_COMMANDS: readonly QuickCommand[] = [
   c('settings:toggleDensity', 'かんたん表示 / 標準表示を切替', '初心者向け表示と標準表示を切り替えます。', 'settings', 'simple standard かんたん ひょうじゅん 初心者'),
   c('settings:toggleLeftPanel', 'トラック一覧をたたむ / 開く', '左パネルを折りたたんで画面を広げます。', 'settings', 'left panel track とらっく 左パネル', 'Ctrl+['),
   c('settings:toggleRightPanel', '右パネルをたたむ / 開く', '右パネルを折りたたんで画面を広げます。', 'settings', 'right panel みぎぱねる たたむ', 'Ctrl+]'),
-  c('help:shortcuts', 'キーボードショートカット一覧を開く', '使えるショートカットキーを確認します。', 'help', 'shortcut key しょーとかっと ヘルプ', '?'),
+  c('help:shortcuts', 'キーボードショートカット一覧を開く', '使えるショートカットキーを確認します。', 'help', 'shortcut key しょーとかっと ヘルプ F6 Shift+F6 エリア移動', '?'),
   c('help:guide', '初回ガイド（3分スタート）を開く', 'はじめての曲づくりガイドを表示します。', 'help', 'guide onboarding がいど 使い方'),
 ];
 

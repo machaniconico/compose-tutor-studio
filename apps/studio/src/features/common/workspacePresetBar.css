@@ -1,6 +1,6 @@
 @layer components {
 /* 下部のステータスバーに置く(ヘッダーは 1024px 幅で空きが無いため)。
- * マウス操作ではバーの高さ(24px)に収め、指で触れる端末では 44px にする。 */
+ * マウス操作ではバーの高さ(26px)に収め、指で触れる端末では 44px にする。 */
 .workspace-preset {
   display: inline-flex;
   flex: 0 0 auto;
@@ -12,7 +12,7 @@
   min-height: 24px;
   height: 100%;
   padding: 0 var(--sp-2);
-  font-size: 11px;
+  font-size: var(--fs-xs);
   line-height: 1;
   white-space: nowrap;
   border-radius: 0;

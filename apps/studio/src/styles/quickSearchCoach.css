@@ -1,7 +1,7 @@
 @layer legacy {
 /* Quick search & dictionary palette (Ctrl+K) */
 .transport-bar__search-btn {
-  font-size: 12px;
+  font-size: var(--fs-sm);
   padding-inline: 6px;
   white-space: nowrap;
 }
@@ -32,7 +32,7 @@
 }
 
 .quick-search__tabs button {
-  font-size: 12px;
+  font-size: var(--fs-sm);
   padding: 3px 10px;
 }
 
@@ -57,9 +57,14 @@
 }
 
 .quick-search__item.is-active {
+  box-shadow: inset 4px 0 var(--accent);
   background: color-mix(in srgb, var(--accent) 14%, var(--bg-panel-2));
   color: var(--text);
   border-color: var(--accent);
+}
+
+.quick-search__item.is-active .quick-search__desc {
+  color: var(--text);
 }
 
 .quick-search__item-main {
@@ -69,7 +74,7 @@
 }
 
 .quick-search__badge {
-  font-size: 10px;
+  font-size: var(--fs-xs);
   padding: 1px 6px;
   border-radius: 999px;
   background: var(--bg-control);
@@ -78,32 +83,32 @@
 
 .quick-search__badge.is-glossary {
   background: color-mix(in srgb, var(--learn) 22%, var(--bg-panel));
-  color: var(--learn);
+  color: var(--text);
 }
 
 .quick-search__desc {
-  font-size: 12px;
+  font-size: var(--fs-sm);
   color: var(--text-dim);
 }
 
 .quick-search__tip {
-  font-size: 11px;
+  font-size: var(--fs-xs);
   color: var(--accent-strong);
 }
 
 .quick-search__kbd {
   justify-self: end;
-  font: 11px/1.2 var(--mono);
-  padding: 2px 6px;
+  font: 600 var(--fs-xs)/1.4 var(--mono);
+  padding: 2px 8px;
   border-radius: 4px;
   background: var(--bg-input);
-  border: 1px solid var(--border);
-  color: var(--text-dim);
+  border: 1px solid var(--grid-bar);
+  color: var(--text);
 }
 
 .quick-search__empty {
   margin: var(--sp-2) 0;
-  font-size: 12px;
+  font-size: var(--fs-sm);
   color: var(--text-dim);
 }
 
@@ -141,7 +146,7 @@
 
 .assistant__coach-title {
   margin: 0;
-  font-size: 13px;
+  font-size: var(--fs-md);
   font-weight: 600;
   display: flex;
   flex-wrap: wrap;
@@ -150,7 +155,7 @@
 }
 
 .assistant__coach-cat {
-  font-size: 10px;
+  font-size: var(--fs-xs);
   padding: 1px 6px;
   border-radius: 999px;
   background: var(--bg-control);
@@ -159,7 +164,7 @@
 
 .assistant__coach-detail {
   margin: 4px 0 0;
-  font-size: 12px;
+  font-size: var(--fs-sm);
   color: var(--text-dim);
 }
 
@@ -174,7 +179,7 @@
   background: var(--accent);
   color: var(--accent-contrast);
   border-color: var(--accent);
-  font-size: 12px;
+  font-size: var(--fs-sm);
   font-weight: 600;
 }
 
@@ -182,7 +187,7 @@
   background: transparent;
   color: var(--text);
   border-color: var(--border-strong);
-  font-size: 12px;
+  font-size: var(--fs-sm);
 }
 
 /* ---- Opt-in LLM Coach Panel ---- */
@@ -198,13 +203,13 @@
   align-items: center;
   justify-content: space-between;
   gap: var(--sp-2);
-  font-size: 12px;
+  font-size: var(--fs-sm);
   font-weight: 700;
   cursor: pointer;
 }
 
 .llm-coach__badge {
-  font-size: 10px;
+  font-size: var(--fs-xs);
   font-weight: 600;
   padding: 2px 6px;
   border-radius: 999px;
@@ -223,7 +228,7 @@
   display: flex;
   flex-direction: column;
   gap: 4px;
-  font-size: 11px;
+  font-size: var(--fs-xs);
   color: var(--text-dim);
 }
 
@@ -231,12 +236,12 @@
 .llm-coach__field select,
 .llm-coach__field textarea {
   width: 100%;
-  font-size: 12px;
+  font-size: var(--fs-sm);
 }
 
 .llm-coach__desc {
   margin: 0;
-  font-size: 11px;
+  font-size: var(--fs-xs);
   color: var(--text-dim);
   line-height: 1.4;
 }
@@ -248,7 +253,7 @@
 }
 
 .llm-coach__preset-btn {
-  font-size: 10px;
+  font-size: var(--fs-xs);
   padding: 2px 6px;
 }
 
@@ -264,14 +269,14 @@
 
 .llm-coach__notice {
   margin: 0;
-  font-size: 11px;
+  font-size: var(--fs-xs);
   line-height: 1.45;
   color: var(--text-dim);
 }
 
 .llm-coach__preview-toggle {
   align-self: flex-start;
-  font-size: 11px;
+  font-size: var(--fs-xs);
   padding: 2px 8px;
 }
 
@@ -281,7 +286,7 @@
   overflow: auto;
   padding: 6px;
   font-family: var(--mono);
-  font-size: 10px;
+  font-size: var(--fs-xs);
   background: var(--bg-input);
   border-radius: var(--radius-sm);
 }
@@ -290,7 +295,7 @@
   display: flex;
   align-items: flex-start;
   gap: 6px;
-  font-size: 11px;
+  font-size: var(--fs-xs);
   cursor: pointer;
 }
 
@@ -312,7 +317,7 @@
   border-radius: var(--radius-sm);
   border: 1px solid var(--danger, #ef4444);
   color: var(--danger, #ef4444);
-  font-size: 11px;
+  font-size: var(--fs-xs);
 }
 
 .llm-coach__reply {
@@ -323,7 +328,7 @@
 }
 
 .llm-coach__reply-meta {
-  font-size: 10px;
+  font-size: var(--fs-xs);
   color: var(--text-faint);
   margin-bottom: 4px;
 }
@@ -333,7 +338,7 @@
   white-space: pre-wrap;
   word-break: break-word;
   font-family: inherit;
-  font-size: 12px;
+  font-size: var(--fs-sm);
   line-height: 1.5;
 }
 }

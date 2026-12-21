@@ -15,9 +15,17 @@
 
     --border: #2f343f;
     --border-strong: #3c4250;
+    --grid-sub: #292f3b;
+    --grid-beat: #485368;
+    --grid-bar: #79869c;
+    --surface-hover: #323847;
+    --focus-ring: #64e3dc;
     --text: #e7e9ef;
     --text-dim: #9aa1b2;
     --text-faint: #8b93a7;
+    --accent: #3fd0c9;
+    --accent-strong: #2bb4ad;
+    --accent-contrast: #06201f;
 
     /* 音楽の役割色。色だけに頼らず、記号(● ○ ◇)や文字と併用する。 */
     --role-chord: #c9923f;
@@ -50,9 +58,17 @@
 
     --border: #cfd7e3;
     --border-strong: #9aa7bc;
+    --grid-sub: #e0e5ed;
+    --grid-beat: #b1bdd0;
+    --grid-bar: #707e95;
+    --surface-hover: #d8e2ed;
+    --focus-ring: #005e60;
     --text: #161b26;
     --text-dim: #455066;
     --text-faint: #5b667d;
+    --accent: #0c7c77;
+    --accent-strong: #08635f;
+    --accent-contrast: #ffffff;
 
     --role-chord: #9a6210;
     --role-chord-bg: rgba(184, 115, 20, 0.14);
@@ -74,9 +90,17 @@
 
     --border: #7a8599;
     --border-strong: #c8d1e0;
+    --grid-sub: #465269;
+    --grid-beat: #909fba;
+    --grid-bar: #e2e7f0;
+    --surface-hover: #303c50;
+    --focus-ring: #ffd166;
     --text: #ffffff;
     --text-dim: #e2e7f0;
     --text-faint: #c6cfdf;
+    --accent: #5ef2eb;
+    --accent-strong: #92faf5;
+    --accent-contrast: #000000;
 
     --role-chord: #ffb84d;
     --role-chord-bg: rgba(255, 184, 77, 0.3);
