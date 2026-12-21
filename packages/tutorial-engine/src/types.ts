@@ -8,6 +8,7 @@
 
 import type {
   DrumLane,
+  LearningTrackRole,
   MusicalKey,
   Project,
   ScaleName,
@@ -52,14 +53,16 @@ export interface TutorialLessonStep {
 
 // ─── Project Predicates ───────────────────────────────────────────────────────
 
+export type TrackRef = { trackName: string; trackRole?: LearningTrackRole };
+
 export type ProjectPredicate =
   | { type: 'chordCountAtLeast'; value: number }
   | { type: 'progressionEquals'; symbols: string[] }
   | { type: 'drumLaneActive'; lane: DrumLane; minSteps: number }
-  | { type: 'noteCountAtLeast'; trackName: string; value: number }
+  | (TrackRef & { type: 'noteCountAtLeast'; value: number })
   | { type: 'hasSection'; sectionType: SectionType }
   | { type: 'bpmInRange'; min: number; max: number }
-  | { type: 'trackVolumeInRange'; trackName: string; min: number; max: number };
+  | (TrackRef & { type: 'trackVolumeInRange'; min: number; max: number });
 
 // ─── Step Goals ───────────────────────────────────────────────────────────────
 
@@ -71,6 +74,7 @@ export type EventMatch = Partial<{
   scale: ScaleName;
   lane: DrumLane;
   trackName: string;
+  trackRole: LearningTrackRole;
   format: 'midi' | 'wav';
   effectType: string;
   /** Track kind of a `track.added` event, e.g. 'instrument' or 'drum'. */
@@ -307,7 +311,15 @@ export interface GradeResult {
 
 export type LessonStatus = 'idle' | 'inProgress' | 'completed';
 
-export interface EngineState {
+export type LastMismatch = { stepId: string; source: 'event' | 'exercise' };
+
+export interface GoalContext {
+  eventCount: number;
+  lastMismatch: LastMismatch | null;
+  exerciseAttempts: number;
+}
+
+export interface EngineState extends GoalContext {
   lessonId: string;
   stepIndex: number;
   status: LessonStatus;
@@ -324,6 +336,11 @@ export interface FeedbackResult {
 // ─── Progress ─────────────────────────────────────────────────────────────────
 
 export interface SavedProgress {
+  projectId?: string;
+  stepId?: string;
+  schemaVersion?: number;
+  attempts?: Record<string, number>;
+  stepOutcomes?: Record<string, { attempts: number }>;
   lessonId: string;
   status: LessonStatus;
   currentStep: number;

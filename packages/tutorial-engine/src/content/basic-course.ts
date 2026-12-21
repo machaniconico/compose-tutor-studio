@@ -44,7 +44,7 @@ export const BASIC_LESSON_1: TutorialLesson = {
         '「C（ド）」から「D（レ）」は「全音」（2半音分）の距離です。鍵盤の上で黒鍵1つを間に挟んで隣り合う音が全音です。半音は鍵盤が直接隣り合う距離（例：EとF）です。',
       goal: {
         kind: 'project',
-        predicate: { type: 'noteCountAtLeast', trackName: 'Melody', value: 2 },
+        predicate: { type: 'noteCountAtLeast', trackName: 'Melody', trackRole: 'learning.melody', value: 2 },
       },
       hints: [
         'Cの音の右隣（全音先）がDです。間に黒鍵（C#）があるのが見えますか？',
@@ -93,7 +93,7 @@ export const BASIC_LESSON_2: TutorialLesson = {
         'Cメジャースケールはピアノの白鍵だけを使った音の並びです。「全・全・半・全・全・全・半」という間隔で並んでいます。この並び方のルールがすべてのメジャースケールに共通です。',
       goal: {
         kind: 'project',
-        predicate: { type: 'noteCountAtLeast', trackName: 'Melody', value: 7 },
+        predicate: { type: 'noteCountAtLeast', trackName: 'Melody', trackRole: 'learning.melody', value: 7 },
       },
       hints: [
         'C(ド)→D(レ)→E(ミ)→F(ファ)→G(ソ)→A(ラ)→B(シ) の順に置きましょう。',

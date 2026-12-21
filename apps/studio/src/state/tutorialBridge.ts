@@ -19,6 +19,7 @@ import type { Project } from '@cts/project-model';
 import {
   TutorialEngine,
   getLessonById,
+  normalizeSavedProgress,
   type AppEvent,
   type EngineState,
   type ExerciseAnswer,
@@ -48,7 +49,8 @@ let toastCounter = 0;
 
 // ─── Bridge state (external store) ────────────────────────────────────────────
 
-type BridgeSnapshot = {
+export type BridgeSnapshot = {
+  projectMismatch: { lessonId: string; savedProjectId: string; currentProjectId: string } | null;
   /** Engine state of the active lesson, or null when no lesson is running. */
   engineState: EngineState | null;
   /** Active toasts (newest last). */
@@ -57,7 +59,7 @@ type BridgeSnapshot = {
   hint: string | null;
 };
 
-let snapshot: BridgeSnapshot = { engineState: null, toasts: [], hint: null };
+let snapshot: BridgeSnapshot = { projectMismatch: null, engineState: null, toasts: [], hint: null };
 
 const subscribers = new Set<() => void>();
 
@@ -86,6 +88,7 @@ function setSnapshot(patch: Partial<BridgeSnapshot>): void {
 // ─── Active engine ────────────────────────────────────────────────────────────
 
 let engine: TutorialEngine | null = null;
+let boundProjectId: string | null = null;
 let activeLessonId: string | null = null;
 let unsubscribeEvents: (() => void) | null = null;
 let unsubscribeProject: (() => void) | null = null;
@@ -116,17 +119,11 @@ function getStorage(): Storage | null {
 export function loadProgress(lessonId: string): SavedProgress | null {
   const storage = getStorage();
   if (!storage) return null;
-  const raw = storage.getItem(progressKey(lessonId));
-  if (!raw) return null;
   try {
-    const value: unknown = JSON.parse(raw);
-    if (
-      typeof value === 'object' &&
-      value !== null &&
-      typeof (value as SavedProgress).lessonId === 'string'
-    ) {
-      return value as SavedProgress;
-    }
+    const raw = storage.getItem(progressKey(lessonId));
+    if (!raw) return null;
+    const saved = normalizeSavedProgress(JSON.parse(raw), getLessonById(lessonId));
+    return saved?.lessonId === lessonId ? saved : null;
   } catch {
     // corrupt entry — ignore
   }
@@ -136,9 +133,10 @@ export function loadProgress(lessonId: string): SavedProgress | null {
 /** Persist the current engine progress for the active lesson. */
 export function saveProgress(): void {
   if (areRendererStorageWritesFenced()) return;
-  if (!engine) return;
+  if (!engine || snapshot.projectMismatch || boundProjectId === null) return;
   const progress = engine.toProgress();
   if (!progress) return;
+  progress.projectId = boundProjectId;
   const storage = getStorage();
   if (!storage) return;
   try {
@@ -261,7 +259,7 @@ function reconcileScaleSnapGoal(): FeedbackResult | null {
 
 /** Reconcile consecutive project/editor-state goals from adopted store state. */
 function reconcileStateBackedGoals(): boolean {
-  if (!engine) return false;
+  if (!engine || snapshot.projectMismatch) return false;
   let finalResult: FeedbackResult | null = null;
   let announcement: string | null | undefined;
 
@@ -305,7 +303,7 @@ function queueProjectReconciliation(): void {
 
 /** Forward an app event into the active engine (exported for tests). */
 export function handleAppEvent(event: AppEvent, project: Project): FeedbackResult {
-  if (!engine) return { advanced: false, completedLesson: false };
+  if (!engine || snapshot.projectMismatch) return { advanced: false, completedLesson: false };
   const before = engine.getState();
   const result = engine.handleEvent(event, project);
   const reconciled =
@@ -314,7 +312,11 @@ export function handleAppEvent(event: AppEvent, project: Project): FeedbackResul
   // Persist event-count progress even when a step did not advance, so the
   // progress bar / counts survive a reload mid-step.
   if (!result.advanced && before.status === 'inProgress') {
-    saveProgress();
+    const after = engine.getState();
+    if (after.eventCount !== before.eventCount) saveProgress();
+    if (after.eventCount !== before.eventCount || after.lastMismatch !== before.lastMismatch) {
+      setSnapshot({ engineState: after });
+    }
   }
   return result;
 }
@@ -333,12 +335,9 @@ export function startLesson(lessonId: string, options: StartLessonOptions = {}):
 
   engine = new TutorialEngine();
   const saved = options.restart ? null : loadProgress(lessonId);
-  // A completed lesson restarts fresh so the user can replay it.
-  if (saved && saved.status !== 'completed') {
-    engine.loadLesson(lesson, saved);
-  } else {
-    engine.loadLesson(lesson);
-  }
+  const resume = saved?.status === 'inProgress' ? saved : undefined;
+  engine.loadLesson(lesson, resume);
+  boundProjectId = resume?.projectId ?? useStore.getState().project.id;
   activeLessonId = lessonId;
   reconciliationEpoch += 1;
 
@@ -349,12 +348,30 @@ export function startLesson(lessonId: string, options: StartLessonOptions = {}):
     handleAppEvent(event, useStore.getState().project);
   });
   unsubscribeProject = useStore.subscribe((next, previous) => {
-    if (next.project !== previous.project) queueProjectReconciliation();
+    if (next.project === previous.project) return;
+    if (next.project.id !== previous.project.id) {
+      reconciliationEpoch += 1;
+      setSnapshot({ projectMismatch: getProjectMismatch(), hint: null });
+    }
+    if (!snapshot.projectMismatch) queueProjectReconciliation();
   });
 
+  setSnapshot({ engineState: engine.getState(), hint: null, projectMismatch: getProjectMismatch() });
   saveProgress();
-  setSnapshot({ hint: null });
-  syncEngineState();
+  reconcileStateBackedGoals();
+}
+
+function getProjectMismatch(): BridgeSnapshot['projectMismatch'] {
+  const currentProjectId = useStore.getState().project.id;
+  if (!activeLessonId || boundProjectId === null || currentProjectId === boundProjectId) return null;
+  return { lessonId: activeLessonId, savedProjectId: boundProjectId, currentProjectId };
+}
+
+export function continueOnCurrentProject(): void {
+  if (!engine || !snapshot.projectMismatch) return;
+  boundProjectId = useStore.getState().project.id;
+  setSnapshot({ projectMismatch: null });
+  saveProgress();
   reconcileStateBackedGoals();
 }
 
@@ -373,7 +390,8 @@ export function stopLesson(): void {
   queuedReconciliationEpoch = null;
   engine = null;
   activeLessonId = null;
-  setSnapshot({ engineState: null, hint: null });
+  boundProjectId = null;
+  setSnapshot({ projectMismatch: null, engineState: null, hint: null });
 }
 
 /** The lesson id currently running, or null. */
@@ -383,22 +401,27 @@ export function getActiveLessonId(): string | null {
 
 /** Cycle to the next hint for the current step, surfacing it in the snapshot. */
 export function requestHint(): void {
-  if (!engine) return;
+  if (!engine || snapshot.projectMismatch) return;
   const hint = engine.requestHint();
   setSnapshot({ hint });
 }
 
 /** Answer the current exercise step. Returns the grade for inline UI feedback. */
 export function answerExercise(answer: ExerciseAnswer): GradeResult & FeedbackResult {
-  if (!engine) {
+  if (!engine || snapshot.projectMismatch) {
     return {
       correct: false,
-      feedback: 'レッスンが読み込まれていません。',
+      feedback: snapshot.projectMismatch ? '続ける曲を選んでください。' : 'レッスンが読み込まれていません。',
       advanced: false,
       completedLesson: false,
     };
   }
+  const before = engine.getState();
   const result = engine.answerExercise(answer);
+  if (!result.advanced && before.exerciseAttempts !== engine.getState().exerciseAttempts) {
+    saveProgress();
+    syncEngineState();
+  }
   const reconciled =
     result.advanced && !result.completedLesson ? reconcileStateBackedGoals() : false;
   if (!reconciled) applyFeedback(result);
@@ -415,9 +438,10 @@ export function __resetBridgeForTest(): void {
   queuedReconciliationEpoch = null;
   engine = null;
   activeLessonId = null;
+  boundProjectId = null;
   for (const entry of toastTimers.values()) {
     if (entry.timer !== null) clearTimeout(entry.timer);
   }
   toastTimers.clear();
-  snapshot = { engineState: null, toasts: [], hint: null };
+  snapshot = { projectMismatch: null, engineState: null, toasts: [], hint: null };
 }

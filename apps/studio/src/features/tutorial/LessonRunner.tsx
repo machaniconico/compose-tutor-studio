@@ -4,7 +4,7 @@
 // and a 中断 button that returns to the browser keeping progress.
 
 import {
-  explainPredicate,
+  explainGoal,
   getLessonById,
   type PredicateGrade,
   type TutorialLessonStep,
@@ -12,12 +12,12 @@ import {
 import { useStore } from '../../state/store';
 import { setUiPreferences, useUiPreferences } from '../../state/uiPreferences';
 import { focusLessonTarget, resolveStepFocusTarget } from './lessonFocusTarget';
-import { requestHint, startLesson, stopLesson } from '../../state/tutorialBridge';
+import { continueOnCurrentProject, requestHint, startLesson, stopLesson } from '../../state/tutorialBridge';
 import { useTutorialBridge } from './useTutorialBridge';
 import { ExerciseView } from './ExerciseView';
 import { TermText } from '../common/Term';
 import { IconTip } from '../common/Icons';
-import { getLessonCourseContext } from './lessonFlow';
+import { getCourseCompletion, getLessonCourseContext } from './lessonFlow';
 
 const GRADE_LABELS: Record<PredicateGrade, string> = {
   success: '達成',
@@ -27,7 +27,7 @@ const GRADE_LABELS: Record<PredicateGrade, string> = {
 
 /** Render the active lesson, or null when none is running. */
 export function LessonRunner() {
-  const { engineState, hint } = useTutorialBridge();
+  const { engineState, hint, projectMismatch } = useTutorialBridge();
   const project = useStore((s) => s.project);
   const dimming = useUiPreferences().lessonFocusDimming !== false;
   if (!engineState || engineState.status === 'idle') return null;
@@ -39,10 +39,22 @@ export function LessonRunner() {
   const step: TutorialLessonStep | null = engineState.currentStep;
   const completed = engineState.status === 'completed';
   const progressPct = total > 0 ? Math.round((stepNo / total) * 100) : 0;
-  const predicateFeedback =
-    !completed && step && step.goal.kind === 'project'
-      ? explainPredicate(step.goal.predicate, project)
-      : null;
+  const feedback = !completed && step && !projectMismatch ? explainGoal(step, project, engineState) : null;
+  const courseDone = completed && courseContext?.nextLesson === null &&
+    getCourseCompletion(engineState.lessonId)?.allCompleted;
+  const restart = (
+    <button
+      type="button"
+      className="lesson-runner__restart"
+      onClick={() => {
+        if (completed || window.confirm('このレッスンの進み具合を消して、いまの曲で最初からやり直しますか？')) {
+          startLesson(engineState.lessonId, { restart: true });
+        }
+      }}
+    >
+      最初からやり直す
+    </button>
+  );
   const focusTarget = step ? resolveStepFocusTarget(step, engineState.stepIndex) : null;
 
   return (
@@ -60,7 +72,7 @@ export function LessonRunner() {
         <div className="lesson-runner__progress-fill" style={{ width: `${progressPct}%` }} />
       </div>
 
-      {!completed ? (
+      {!completed && !projectMismatch ? (
         <button
           type="button"
           className="lesson-runner__dim-toggle"
@@ -78,13 +90,24 @@ export function LessonRunner() {
       ) : null}
       <h3 className="lesson-runner__lesson-title">{lesson?.title}</h3>
 
-      {completed ? (
+      {projectMismatch ? (
+        <div role="alert" className="lesson-runner__block lesson-runner__mismatch">
+          <strong>前回と違う曲を開いています</strong>
+          <p>レッスンを一時停止しました。元の曲を開くと、続きから再開できます。</p>
+          <button type="button" className="lesson-runner__next-btn" onClick={continueOnCurrentProject}>
+            いまの曲で続ける
+          </button>
+          {restart}
+        </div>
+      ) : completed ? (
         <div className="lesson-runner__done">
           <p className="lesson-runner__done-emoji">🎉</p>
           <p>
             {courseContext?.nextLesson
               ? 'このレッスンは完了しました！このまま次のステップへ進めます。'
-              : 'このコースをすべて完了しました！上の「保存」や「書き出し」で作品を残しましょう。'}
+              : courseDone
+                ? 'このコースをすべて完了しました！上の「保存」や「書き出し」で作品を残しましょう。'
+                : 'このレッスンは完了しました！一覧から他のレッスンを選べます。'}
           </p>
           <div className="lesson-runner__done-actions">
             {courseContext?.nextLesson ? (
@@ -127,23 +150,23 @@ export function LessonRunner() {
             </button>
           ) : null}
 
-          {predicateFeedback ? (
+          {feedback ? (
             <div
-              className={`lesson-runner__block lesson-runner__feedback is-${predicateFeedback.grade}`}
+              className={`lesson-runner__block lesson-runner__feedback is-${feedback.grade}`}
               role="status"
             >
               <span className="lesson-runner__label">
-                いまの状態: {GRADE_LABELS[predicateFeedback.grade]}
+                いまの状態: {GRADE_LABELS[feedback.grade]}
               </span>
-              <p>{predicateFeedback.reason}</p>
-              {predicateFeedback.nextAction ? (
-                <p className="lesson-runner__next-action">👉 {predicateFeedback.nextAction}</p>
+              <p>{feedback.reason}</p>
+              {feedback.nextAction ? (
+                <p className="lesson-runner__next-action">{feedback.nextAction}</p>
               ) : null}
             </div>
           ) : null}
 
           {step.goal.kind === 'exercise' && step.exercise ? (
-            <ExerciseView exercise={step.exercise} />
+            <ExerciseView key={step.id} exercise={step.exercise} />
           ) : null}
 
           {step.hints.length > 0 ? (
@@ -160,6 +183,7 @@ export function LessonRunner() {
           ) : null}
         </div>
       ) : null}
+      {!projectMismatch && restart}
     </div>
   );
 }

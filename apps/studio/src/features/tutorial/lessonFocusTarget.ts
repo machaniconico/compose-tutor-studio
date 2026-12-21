@@ -97,33 +97,88 @@ export function requiredEditorTabTarget(step: TutorialLessonStep): string | null
   return targetsFor(step)?.find((id) => id.startsWith('editor-tab-')) ?? null;
 }
 
+function isVisible(element: HTMLElement): boolean {
+  if (element.closest('[hidden], [inert]') || getComputedStyle(element).visibility === 'hidden') {
+    return false;
+  }
+  for (let node: HTMLElement | null = element; node; node = node.parentElement) {
+    if (getComputedStyle(node).display === 'none') return false;
+    if (node !== element && node.matches('details:not([open])') &&
+        !node.querySelector(':scope > summary')?.contains(element)) return false;
+  }
+  return true;
+}
+
+function findVisible(selector: string, root: ParentNode = document): HTMLElement | undefined {
+  return Array.from(root.querySelectorAll<HTMLElement>(selector)).find(isVisible);
+}
+
 export function findLessonTargetElement(
   targetIds: readonly LessonTargetId[],
 ): HTMLElement | null {
   for (const id of targetIds) {
-    const element = document.querySelector<HTMLElement>(`[data-lesson-target="${id}"]`);
-    if (element && !element.closest('[hidden]')) return element;
+    const element = findVisible(`[data-lesson-target="${id}"]`);
+    if (element) return element;
   }
   return null;
 }
 
 const FOCUSABLE =
-  'button:not(:disabled), [tabindex="0"], input:not(:disabled), select:not(:disabled), textarea:not(:disabled), a[href]';
+  'button:not(:disabled), [tabindex="0"]:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), a[href]';
 
-/** 対象(またはその中の最初の操作部品)へスクロールしてフォーカスする。 */
-export function focusLessonTarget(targetIds: readonly LessonTargetId[]): boolean {
-  const container = findLessonTargetElement(targetIds);
-  if (!container) return false;
+function focusControl(container: HTMLElement): boolean {
   let target = container.matches(FOCUSABLE)
     ? container
-    : (container.querySelector<HTMLElement>('[data-lesson-focus]') ??
-      container.querySelector<HTMLElement>('[tabindex="0"]') ??
-      container.querySelector<HTMLElement>(FOCUSABLE));
+    : (findVisible('[data-lesson-focus]:not(:disabled)', container) ??
+      findVisible('[tabindex="0"]:not(:disabled)', container) ??
+      findVisible(FOCUSABLE, container));
   if (!target) {
     container.tabIndex = -1;
     target = container;
   }
   target.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
   target.focus({ preventScroll: true });
-  return true;
+  return document.activeElement === target;
+}
+
+/** Only an explicit jump may open controls. React may mount another opener first. */
+export async function focusLessonTarget(targetIds: readonly LessonTargetId[]): Promise<boolean> {
+  const first = targetIds[0];
+  if (!first) return false;
+  const primary = findLessonTargetElement([first]);
+  if (primary) return focusControl(primary);
+
+  const fallback = () => {
+    const other = findLessonTargetElement(targetIds.slice(1));
+    return other ? focusControl(other) : false;
+  };
+  const selector = `[data-lesson-opens~="${first}"]:not(:disabled)`;
+  if (!findVisible(selector)) return fallback();
+
+  return new Promise((resolve) => {
+    const clicked = new Set<HTMLElement>();
+    const finish = (result: boolean) => {
+      observer.disconnect();
+      clearTimeout(timer);
+      resolve(result);
+    };
+    const check = () => {
+      const target = findLessonTargetElement([first]);
+      if (target) return finish(focusControl(target));
+      const opener = Array.from(document.querySelectorAll<HTMLElement>(selector))
+        .find((item) => !clicked.has(item) && isVisible(item));
+      if (opener) {
+        clicked.add(opener);
+        opener.focus();
+        opener.click();
+      }
+    };
+    const observer = new MutationObserver(check);
+    const timer = setTimeout(() => finish(fallback()), 1000);
+    observer.observe(document.body, {
+      subtree: true, childList: true, attributes: true,
+      attributeFilter: ['class', 'style', 'open', 'inert', 'hidden', 'data-lesson-target', 'data-lesson-opens'],
+    });
+    check();
+  });
 }

@@ -83,7 +83,7 @@ describe('stored ZIP', () => {
     expect(readZip(await zip.arrayBuffer())).toEqual(new Map(entries.map(({ name, data }) => [name, data])));
   });
 
-  const unzipError = spawnSync('unzip', ['-v']).error;
+  const unzipError = spawnSync('unzip', ['-v'], { stdio: 'ignore' }).error;
   const unzipMissing = unzipError && 'code' in unzipError && unzipError.code === 'ENOENT';
   const unzipTestName = 'lists 鍵盤.wav correctly with unzip -l';
   it(unzipMissing ? `${unzipTestName} (skipped: unzip is missing from PATH)` : unzipTestName, async ({ skip }) => {
@@ -95,7 +95,7 @@ describe('stored ZIP', () => {
       const archive = await zipStore([{ name: '鍵盤.wav', byteLength: data.length }], async () => data.buffer);
       const path = join(directory, 'stems.zip');
       await writeFile(path, new Uint8Array(await archive.arrayBuffer()));
-      const output = execFileSync('unzip', ['-l', path], { encoding: 'utf8' });
+      const output = execFileSync('unzip', ['-l', path], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
       expect(output).toMatch(/鍵盤\.wav\s*$/m);
     } finally {
       await rm(directory, { recursive: true, force: true });

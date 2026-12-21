@@ -8,8 +8,8 @@ import {
   type Project,
   type SectionType,
 } from '@cts/project-model';
-import { evaluateProjectPredicate } from './goals.js';
-import type { ProjectPredicate } from './types.js';
+import { bestNoteTrack, evaluateProjectPredicate, resolvePredicateTracks } from './goals.js';
+import type { GoalContext, ProjectPredicate, TrackRef, TutorialLessonStep } from './types.js';
 
 export type PredicateGrade = 'success' | 'close' | 'needs_work';
 
@@ -50,6 +50,9 @@ export function explainPredicate(
   predicate: ProjectPredicate,
   project: Project,
 ): PredicateFeedback {
+  if (predicate.type === 'noteCountAtLeast') {
+    return explainNoteCountAtLeast(predicate, predicate.value, project);
+  }
   const satisfied = evaluateProjectPredicate(predicate, project);
 
   switch (predicate.type) {
@@ -62,9 +65,6 @@ export function explainPredicate(
     case 'drumLaneActive':
       return explainDrumLaneActive(predicate.lane, predicate.minSteps, project, satisfied);
 
-    case 'noteCountAtLeast':
-      return explainNoteCountAtLeast(predicate.trackName, predicate.value, project, satisfied);
-
     case 'hasSection':
       return explainHasSection(predicate.sectionType, project.sections.length, satisfied);
 
@@ -73,7 +73,7 @@ export function explainPredicate(
 
     case 'trackVolumeInRange':
       return explainTrackVolumeInRange(
-        predicate.trackName,
+        predicate,
         predicate.min,
         predicate.max,
         project,
@@ -145,6 +145,15 @@ function explainProgressionEquals(
     if (actual[i] === expected[i]) matched += 1;
   }
 
+  if (actual.length > expected.length) {
+    return {
+      satisfied: false,
+      grade: matched > 0 ? 'close' : 'needs_work',
+      reason: `コードが目標より${actual.length - expected.length}個多いです。`,
+      nextAction: `「${targetText}」の順になるように、余分なコードを消しましょう。`,
+    };
+  }
+
   if (matched > 0) {
     return {
       satisfied: false,
@@ -210,12 +219,13 @@ function explainDrumLaneActive(
 }
 
 function explainNoteCountAtLeast(
-  trackName: string,
+  ref: TrackRef,
   required: number,
   project: Project,
-  satisfied: boolean,
 ): PredicateFeedback {
-  if (satisfied) {
+  const best = bestNoteTrack(project, ref);
+  const trackName = best?.name ?? ref.trackName;
+  if (best && best.count >= required) {
     return {
       satisfied: true,
       grade: 'success',
@@ -224,8 +234,7 @@ function explainNoteCountAtLeast(
     };
   }
 
-  const matchingTracks = project.tracks.filter((t) => t.name === trackName);
-  if (matchingTracks.length === 0) {
+  if (!best) {
     return {
       satisfied: false,
       grade: 'needs_work',
@@ -234,16 +243,7 @@ function explainNoteCountAtLeast(
     };
   }
 
-  const clipIndex = buildClipIndex(project);
-  let bestCount = 0;
-  for (const track of matchingTracks) {
-    let count = 0;
-    for (const clip of track.clips) {
-      count += resolveClipContent(project, clip, clipIndex)?.notes?.length ?? 0;
-    }
-    if (count > bestCount) bestCount = count;
-  }
-
+  const bestCount = best.count;
   if (bestCount > 0) {
     const remaining = Math.max(1, required - bestCount);
     return {
@@ -318,12 +318,15 @@ function explainBpmInRange(
 }
 
 function explainTrackVolumeInRange(
-  trackName: string,
+  ref: TrackRef,
   min: number,
   max: number,
   project: Project,
   satisfied: boolean,
 ): PredicateFeedback {
+  const tracks = resolvePredicateTracks(project, ref);
+  const track = tracks.find((t) => t.volume >= min && t.volume <= max) ?? tracks[0];
+  const trackName = track?.name ?? ref.trackName;
   if (satisfied) {
     return {
       satisfied: true,
@@ -332,7 +335,6 @@ function explainTrackVolumeInRange(
       nextAction: '',
     };
   }
-  const track = project.tracks.find((t) => t.name === trackName);
   if (!track) {
     return {
       satisfied: false,
@@ -348,5 +350,41 @@ function explainTrackVolumeInRange(
     grade: near ? 'close' : 'needs_work',
     reason: `「${trackName}」トラックのいまの音量は ${track.volume.toFixed(2)} です（目標: ${min.toFixed(2)}〜${max.toFixed(2)}）。`,
     nextAction: `ミキサーで「${trackName}」トラックの音量を少し${direction}てみましょう。`,
+  };
+}
+
+export interface StepStatus extends PredicateFeedback {
+  kind: TutorialLessonStep['goal']['kind'];
+  progress?: { current: number; required: number };
+}
+
+export function explainGoal(step: TutorialLessonStep, project: Project, ctx: GoalContext): StepStatus {
+  const { goal } = step;
+  if (goal.kind === 'project') {
+    return { kind: goal.kind, ...explainPredicate(goal.predicate, project) };
+  }
+  if (goal.kind === 'exercise') {
+    const tried = ctx.exerciseAttempts >= 1;
+    return {
+      kind: goal.kind,
+      satisfied: false,
+      grade: tried ? 'close' : 'needs_work',
+      reason: tried ? `回答はこれまでに${ctx.exerciseAttempts}回です。` : 'まだ答えを送っていません。',
+      nextAction: tried ? '問題を読み直して、もう一度答えてみましょう。' : '下の問題に答えてみましょう。',
+    };
+  }
+
+  const required = goal.count ?? 1;
+  const current = Math.min(required, Math.max(0, ctx.eventCount || 0));
+  const satisfied = current >= required;
+  const missed = ctx.lastMismatch?.stepId === step.id && ctx.lastMismatch.source === 'event';
+  const count = `目標の${required}回のうち、${current}回できました。`;
+  return {
+    kind: goal.kind,
+    progress: { current, required },
+    satisfied,
+    grade: satisfied ? 'success' : current > 0 || missed ? 'close' : 'needs_work',
+    reason: missed && !satisfied ? `直前の操作は条件と違いました。${count}` : count,
+    nextAction: satisfied ? '' : `「やること」を確認して、あと${required - current}回試しましょう。`,
   };
 }

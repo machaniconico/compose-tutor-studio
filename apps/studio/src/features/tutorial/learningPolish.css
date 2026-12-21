@@ -125,6 +125,22 @@
 
 /* チュートリアル Focus Mode: 操作対象のリングと番号、対象外パネルの減光。 */
 @layer components {
+  .lesson-runner__mismatch {
+    gap: var(--sp-2);
+    border: 2px solid var(--learn);
+    overflow-wrap: anywhere;
+  }
+
+  .lesson-runner__feedback .lesson-runner__label,
+  .lesson-runner__feedback .lesson-runner__next-action,
+  .lesson-runner__mismatch {
+    color: var(--text);
+    line-height: 1.6;
+    font-size: 13px;
+  }
+
+  .lesson-runner__restart,
+  .lesson-runner__mismatch button,
   .lesson-runner__dim-toggle,
   .lesson-runner__focus-jump {
     min-height: 44px;
@@ -143,6 +159,8 @@
     border-color: var(--learn);
   }
 
+  .lesson-runner__restart:focus-visible,
+  .lesson-runner__mismatch button:focus-visible,
   .lesson-runner__dim-toggle:focus-visible,
   .lesson-runner__focus-jump:focus-visible {
     outline: 2px solid var(--accent-strong);

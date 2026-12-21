@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ALL_LESSONS } from '@cts/tutorial-engine';
 import { EditorArea } from '../src/features/editor/EditorArea';
 import { useStore } from '../src/state/store';
@@ -92,22 +92,22 @@ describe('song.lengthChanged focus', () => {
     (s) => s.goal.kind === 'event' && s.goal.eventType === 'song.lengthChanged',
   )!;
 
-  it('guides to the tempo tab while the arranger tab is shown', () => {
+  it('guides to the tempo tab while the arranger tab is shown', async () => {
     app.innerHTML = `
       <div data-lesson-target="arranger"><button>アレンジ本体</button></div>
       <button role="tab" data-lesson-target="editor-tab-arranger">アレンジ</button>
       <button role="tab" data-lesson-target="editor-tab-tempoMap">テンポ / 拍子</button>`;
     const target = resolveStepFocusTarget(step, 0)!;
     expect(target.targetIds).toEqual(['song-length', 'editor-tab-tempoMap']);
-    expect(focusLessonTarget(target.targetIds)).toBe(true);
+    expect(await focusLessonTarget(target.targetIds)).toBe(true);
     expect(document.activeElement?.textContent).toBe('テンポ / 拍子');
   });
 
-  it('prefers the song length panel when the tempo tab is open', () => {
+  it('prefers the song length panel when the tempo tab is open', async () => {
     app.innerHTML = `
       <section data-lesson-target="song-length"><button>1小節足す</button></section>
       <button role="tab" data-lesson-target="editor-tab-tempoMap">テンポ / 拍子</button>`;
-    expect(focusLessonTarget(resolveStepFocusTarget(step, 0)!.targetIds)).toBe(true);
+    expect(await focusLessonTarget(resolveStepFocusTarget(step, 0)!.targetIds)).toBe(true);
     expect(document.activeElement?.textContent).toBe('1小節足す');
   });
 });
@@ -133,6 +133,32 @@ describe('Focus Mode highlight', () => {
     expect(htmlAttr('data-lesson-focus-dim')).toBeNull();
   });
 
+  it('batches style changes per frame and cancels pending work on unmount', async () => {
+    act(() => startLesson('compose-1', { restart: true }));
+    act(() => root.render(<LessonFocusSync />));
+    const request = vi.spyOn(window, 'requestAnimationFrame').mockReturnValue(42);
+    const cancel = vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(() => {});
+    try {
+      lane().style.opacity = '0.8';
+      await Promise.resolve();
+      lane().style.display = 'none';
+      await Promise.resolve();
+      expect(request).toHaveBeenCalledTimes(1);
+      expect(htmlAttr('data-lesson-focus-dim')).toBe('on');
+      request.mock.calls[0]![0](0);
+      expect(htmlAttr('data-lesson-focus-dim')).toBe('off');
+
+      lane().style.display = '';
+      await Promise.resolve();
+      expect(request).toHaveBeenCalledTimes(2);
+      act(() => root.render(null));
+      expect(cancel).toHaveBeenCalledWith(42);
+    } finally {
+      request.mockRestore();
+      cancel.mockRestore();
+    }
+  });
+
   it('follows a target that mounts later and never dims without one', async () => {
     lane().remove();
     act(() => root.render(<LessonFocusSync />));
@@ -149,18 +175,18 @@ describe('Focus Mode highlight', () => {
 });
 
 describe('focusLessonTarget', () => {
-  it('prefers the marked control inside a panel', () => {
-    expect(focusLessonTarget(['chord-lane'])).toBe(true);
+  it('prefers the marked control inside a panel', async () => {
+    expect(await focusLessonTarget(['chord-lane'])).toBe(true);
     expect(document.activeElement?.textContent).toBe('grid');
   });
 
-  it('falls back to the tab that opens a view which is not on screen', () => {
+  it('falls back to the tab that opens a view which is not on screen', async () => {
     app.innerHTML = `
       <div hidden><div data-lesson-target="drum-grid"></div></div>
       <button data-lesson-target="editor-tab-drums">ドラム</button>`;
-    expect(focusLessonTarget(['drum-grid', 'editor-tab-drums'])).toBe(true);
+    expect(await focusLessonTarget(['drum-grid', 'editor-tab-drums'])).toBe(true);
     expect(document.activeElement?.textContent).toBe('ドラム');
-    expect(focusLessonTarget(['mixer'])).toBe(false);
+    expect(await focusLessonTarget(['mixer'])).toBe(false);
   });
 });
 
@@ -241,8 +267,19 @@ describe('Focus Mode with EditorArea', () => {
     const tab = document.getElementById('editor-tab-tempoMap');
     expect(tab).not.toBeNull();
     expect(tab!.getAttribute('data-lesson-active-target')).toBe('true');
-    act(() => void focusLessonTarget(resolveStepFocusTarget(lesson.steps[2]!, 2)!.targetIds));
+    const ids = resolveStepFocusTarget(lesson.steps[2]!, 2)!.targetIds;
+    let jump!: Promise<boolean>;
+    act(() => { jump = focusLessonTarget(ids); });
     expect(document.activeElement).toBe(tab);
+    await act(async () => {
+      await Promise.all([
+        import('../src/features/tempoMap/SongLengthPanel'),
+        import('../src/features/tempoMap/TempoMapEditor'),
+      ]);
+    });
+    expect(await jump).toBe(true);
+    expect(document.activeElement?.closest('[data-lesson-target="song-length"]')).toBeTruthy();
+    await act(async () => useStore.getState().setActiveView('arranger'));
 
     // レッスンを止めたら、通常どおり出さない。
     act(() => stopLesson());
@@ -268,10 +305,11 @@ describe('Focus Mode with EditorArea', () => {
     expect(rollButton.textContent).toBe('ロール');
     expect(rollButton.getAttribute('data-lesson-active-target')).toBe('true');
     const step = ALL_LESSONS.find((l) => l.id === 'basic-1')!.steps[0]!;
-    act(() => void focusLessonTarget(resolveStepFocusTarget(step, 0)!.targetIds));
-    expect(document.activeElement).toBe(rollButton);
-
-    act(() => rollButton.click());
+    let jump!: Promise<boolean>;
+    act(() => { jump = focusLessonTarget(resolveStepFocusTarget(step, 0)!.targetIds); });
+    await flush();
+    expect(await jump).toBe(true);
+    expect(document.activeElement?.closest('[data-lesson-target="piano-roll"]')).toBeTruthy();
     expect(useStore.getState().editor.pianoRollMode).toBe('roll');
   });
 });

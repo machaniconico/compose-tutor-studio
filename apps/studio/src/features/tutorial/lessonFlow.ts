@@ -3,6 +3,7 @@ import {
   getLessonById,
   type TutorialLesson,
 } from '@cts/tutorial-engine';
+import { lessonStatus } from '../../state/tutorialBridge';
 
 export type LessonCourseContext = Readonly<{
   courseId: string;
@@ -27,4 +28,10 @@ export function getLessonCourseContext(lessonId: string): LessonCourseContext | 
     };
   }
   return null;
+}
+
+export function getCourseCompletion(lessonId: string): { allCompleted: boolean } | null {
+  const course = ALL_COURSES.find((item) => item.lessonIds.includes(lessonId));
+  if (!course) return null;
+  return { allCompleted: course.lessonIds.every((id) => lessonStatus(id) === 'completed') };
 }

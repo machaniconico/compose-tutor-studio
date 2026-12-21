@@ -19,6 +19,7 @@
     "desktop:build:bundle": "pnpm --dir apps/desktop build:bundle",
     "docs:combine": "node scripts/generate-combined-spec.mjs",
     "docs:combine:check": "node scripts/generate-combined-spec.mjs --check",
+    "lint": "pnpm check:network && pnpm check:source-assets && pnpm --workspace-concurrency=2 --filter @cts/studio... exec tsc --noEmit --noFallthroughCasesInSwitch --allowUnreachableCode false --allowUnusedLabels false",
     "check:network": "node scripts/checkNoHiddenNetwork.mjs",
     "check:release-secrets": "node scripts/checkReleaseSecrets.mjs",
     "check:source-assets": "node scripts/checkSourceAssetPolicy.mjs",

@@ -1,8 +1,9 @@
 // TutorialEngine — main engine class
 
 import type { Project } from '@cts/project-model';
+import { normalizeSavedProgress } from './progress.js';
 import { gradeExercise } from './exercises.js';
-import { checkGoalOnEvent, evaluateProjectPredicate } from './goals.js';
+import { checkGoalOnEvent, evaluateProjectPredicate, hasEventType } from './goals.js';
 import type {
   AppEvent,
   EngineState,
@@ -10,6 +11,7 @@ import type {
   ExerciseAnswer,
   FeedbackResult,
   GradeResult,
+  LastMismatch,
   SavedProgress,
   TutorialLesson,
   TutorialLessonStep,
@@ -24,48 +26,36 @@ export class TutorialEngine {
   /** Cycling hint index per step */
   private hintIndices: Map<string, number> = new Map();
 
-  // ─── Load ──────────────────────────────────────────────────────────────────
+  private attempts = new Map<string, number>();
+  private outcomes = new Map<string, { attempts: number }>();
+  private lastMismatch: LastMismatch | null = null;
 
-  loadLesson(lesson: TutorialLesson, savedProgress?: SavedProgress): void {
+  loadLesson(lesson: TutorialLesson, savedProgress?: unknown): void {
+    const saved = normalizeSavedProgress(savedProgress, lesson);
     this.lesson = lesson;
-    this.eventCounts = new Map();
-    this.hintIndices = new Map();
-
-    if (savedProgress && savedProgress.lessonId === lesson.id) {
-      this.stepIndex = Math.min(
-        savedProgress.currentStep,
-        lesson.steps.length - 1,
-      );
-      this.status =
-        savedProgress.status === 'completed' ? 'completed' : 'inProgress';
-      if (savedProgress.eventCounts) {
-        for (const [k, v] of Object.entries(savedProgress.eventCounts)) {
-          this.eventCounts.set(k, v);
-        }
-      }
-    } else {
-      this.stepIndex = 0;
-      this.status = 'inProgress';
-    }
+    this.stepIndex = saved?.currentStep ?? 0;
+    this.status = saved?.status ?? 'inProgress';
+    this.eventCounts = new Map(Object.entries(saved?.eventCounts ?? {}));
+    this.attempts = new Map(Object.entries(saved?.attempts ?? {}));
+    this.outcomes = new Map(Object.entries(saved?.stepOutcomes ?? {}));
+    this.hintIndices.clear();
+    this.lastMismatch = null;
   }
 
-  // ─── State ─────────────────────────────────────────────────────────────────
+  resetLesson(): void {
+    if (this.lesson) this.loadLesson(this.lesson);
+  }
 
   getState(): EngineState {
-    if (!this.lesson) {
-      return {
-        lessonId: '',
-        stepIndex: 0,
-        status: 'idle',
-        currentStep: null,
-      };
-    }
-    const step = this.lesson.steps[this.stepIndex] ?? null;
+    const step = this.lesson?.steps[this.stepIndex] ?? null;
     return {
-      lessonId: this.lesson.id,
+      lessonId: this.lesson?.id ?? '',
       stepIndex: this.stepIndex,
       status: this.status,
       currentStep: step,
+      eventCount: step ? this.eventCounts.get(step.id) ?? 0 : 0,
+      exerciseAttempts: step ? this.attempts.get(step.id) ?? 0 : 0,
+      lastMismatch: this.lastMismatch,
     };
   }
 
@@ -89,7 +79,10 @@ export class TutorialEngine {
       currentCount,
     );
 
-    this.eventCounts.set(step.id, newEventCount);
+    if (step.goal.kind === 'event' && hasEventType(event, step.goal.eventType)) {
+      this.lastMismatch = newEventCount === currentCount ? { stepId: step.id, source: 'event' } : null;
+      this.eventCounts.set(step.id, newEventCount);
+    }
 
     if (!satisfied) {
       return { advanced: false, completedLesson: false };
@@ -147,7 +140,9 @@ export class TutorialEngine {
     }
 
     const grade = gradeExercise(exercise, answer);
+    this.attempts.set(step.id, Math.min(9999, (this.attempts.get(step.id) ?? 0) + 1));
     if (!grade.correct) {
+      this.lastMismatch = { stepId: step.id, source: 'exercise' };
       return { ...grade, advanced: false, completedLesson: false };
     }
 
@@ -173,16 +168,16 @@ export class TutorialEngine {
 
   toProgress(): SavedProgress | null {
     if (!this.lesson) return null;
-    const counts: Record<string, number> = {};
-    for (const [k, v] of this.eventCounts.entries()) {
-      counts[k] = v;
-    }
     return {
+      schemaVersion: 2,
+      stepId: this.lesson.steps[this.stepIndex]?.id,
+      attempts: Object.fromEntries(this.attempts),
+      stepOutcomes: Object.fromEntries(this.outcomes),
       lessonId: this.lesson.id,
       status: this.status,
       currentStep: this.stepIndex,
       updatedAt: new Date().toISOString(),
-      eventCounts: counts,
+      eventCounts: Object.fromEntries(this.eventCounts),
     };
   }
 
@@ -195,6 +190,9 @@ export class TutorialEngine {
   private advanceStep(): FeedbackResult {
     if (!this.lesson) return { advanced: false, completedLesson: false };
 
+    this.lastMismatch = null;
+    const step = this.lesson.steps[this.stepIndex];
+    if (step) this.outcomes.set(step.id, { attempts: this.attempts.get(step.id) ?? 0 });
     const isLastStep = this.stepIndex >= this.lesson.steps.length - 1;
 
     if (isLastStep) {

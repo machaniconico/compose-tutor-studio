@@ -16,9 +16,9 @@ function unmark(element: Element): void {
 }
 
 export function LessonFocusSync() {
-  const { engineState } = useTutorialBridge();
+  const { engineState, projectMismatch } = useTutorialBridge();
   const dimming = useUiPreferences().lessonFocusDimming !== false;
-  const step = engineState?.status === 'inProgress' ? engineState.currentStep : null;
+  const step = !projectMismatch && engineState?.status === 'inProgress' ? engineState.currentStep : null;
   const focus = step ? resolveStepFocusTarget(step, engineState!.stepIndex) : null;
   const active = step !== null;
   const targetKey = focus?.targetIds.join(' ') ?? '';
@@ -41,16 +41,42 @@ export function LessonFocusSync() {
     };
     apply();
     // ビューの切り替えや遅延読み込みで、対象は後から現れる。
-    const observer = new MutationObserver(apply);
+    let frame: number | null = null;
+    let microtaskPending = false;
+    const cancelFrame = () => {
+      if (frame !== null) cancelAnimationFrame(frame);
+      frame = null;
+    };
+    const observer = new MutationObserver((records) => {
+      if (microtaskPending) return;
+      // DOM の入れ替えは次の描画を待たず、予約済みの属性変更もまとめて反映する。
+      if (typeof requestAnimationFrame !== 'function' || records.some((r) => r.type === 'childList')) {
+        cancelFrame();
+        microtaskPending = true;
+        queueMicrotask(() => {
+          if (!microtaskPending) return;
+          microtaskPending = false;
+          apply();
+        });
+      } else if (frame === null) {
+        // 再生中の style 更新で何度も可視性を調べない。
+        frame = requestAnimationFrame(() => {
+          frame = null;
+          apply();
+        });
+      }
+    });
     observer.observe(document.body, {
       subtree: true,
       childList: true,
       attributes: true,
-      attributeFilter: ['hidden', 'data-lesson-target'],
+      attributeFilter: ['hidden', 'inert', 'style', 'class', 'open', 'data-lesson-target'],
     });
 
     return () => {
       observer.disconnect();
+      microtaskPending = false;
+      cancelFrame();
       document.querySelectorAll(`[${TARGET_ATTR}]`).forEach(unmark);
       root.removeAttribute('data-lesson-focus-mode');
       root.removeAttribute('data-lesson-focus-dim');

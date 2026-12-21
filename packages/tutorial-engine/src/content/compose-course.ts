@@ -238,7 +238,7 @@ export const COMPOSE_LESSON_3: TutorialLesson = {
         kind: 'event',
         eventType: 'note.added',
         count: 1,
-        match: { trackName: 'Bass' },
+        match: { trackName: 'Bass', trackRole: 'learning.bass' },
       },
       hints: [
         'ベーストラックのクリップをダブルクリックしてピアノロールを開きましょう。',
@@ -256,7 +256,7 @@ export const COMPOSE_LESSON_3: TutorialLesson = {
         kind: 'project',
         predicate: {
           type: 'noteCountAtLeast',
-          trackName: 'Bass',
+          trackName: 'Bass', trackRole: 'learning.bass',
           value: 4,
         },
       },
@@ -339,7 +339,7 @@ export const COMPOSE_LESSON_4: TutorialLesson = {
         kind: 'event',
         eventType: 'note.added',
         count: 1,
-        match: { trackName: 'Melody' },
+        match: { trackName: 'Melody', trackRole: 'learning.melody' },
       },
       hints: [
         'メロディトラックのピアノロールを開きましょう。',
@@ -357,7 +357,7 @@ export const COMPOSE_LESSON_4: TutorialLesson = {
         kind: 'project',
         predicate: {
           type: 'noteCountAtLeast',
-          trackName: 'Melody',
+          trackName: 'Melody', trackRole: 'learning.melody',
           value: 6,
         },
       },
@@ -438,7 +438,7 @@ export const COMPOSE_LESSON_5: TutorialLesson = {
         kind: 'project',
         predicate: {
           type: 'trackVolumeInRange',
-          trackName: 'Melody',
+          trackName: 'Melody', trackRole: 'learning.melody',
           min: 0.8,
           max: 1.2,
         },

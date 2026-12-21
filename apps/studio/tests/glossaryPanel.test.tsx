@@ -25,7 +25,7 @@ function openQuizStep() {
     localStorage.clear();
     bridge.startLesson('basic-1');
     const saved = bridge.loadProgress('basic-1');
-    localStorage.setItem('cts.tutorial.basic-1', JSON.stringify({ ...saved, currentStep: 2 }));
+    localStorage.setItem('cts.tutorial.basic-1', JSON.stringify({ ...saved, currentStep: 2, stepId: 'basic-1-s3' }));
     bridge.startLesson('basic-1');
   });
 }

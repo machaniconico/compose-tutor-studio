@@ -77,6 +77,13 @@ const TABS: { view: EditorView; label: string; group: TabGroup }[] = [
 
 // かんたん表示で見せるタブ(densityMode.css の非表示と一致させる)。
 const SIMPLE_VIEWS: readonly EditorView[] = ['pianoRoll', 'drums', 'arranger'];
+const lessonTargets: Partial<Record<EditorView, string>> = {
+  pianoRoll: 'piano-roll',
+  drums: 'drum-grid',
+  arranger: 'arranger',
+  tempoMap: 'song-length',
+};
+
 const editorTabId = (view: EditorView): string => `editor-tab-${view}`;
 const editorTabPanelId = (view: EditorView): string =>
   `editor-tabpanel-${view}`;
@@ -188,6 +195,8 @@ export function EditorArea() {
                 role="tab"
                 id={editorTabId(view)}
                 data-lesson-target={`editor-tab-${view}`}
+                data-lesson-opens={activeView !== view ? lessonTargets[view] : undefined}
+                data-lesson-required={lessonTab === editorTabId(view) || undefined}
                 ref={activeView === view ? activeTabRef : undefined}
                 aria-controls={editorTabPanelId(view)}
                 aria-selected={activeView === view}
@@ -223,6 +232,7 @@ export function EditorArea() {
                   key={mode}
                   type="button"
                   data-lesson-target={mode === 'roll' ? 'piano-roll-mode-roll' : undefined}
+                  data-lesson-opens={mode === 'roll' && pianoRollMode !== mode ? 'piano-roll' : undefined}
                   className={pianoRollMode === mode ? 'is-active' : ''}
                   aria-pressed={pianoRollMode === mode}
                   onClick={() => setPianoRollMode(mode)}

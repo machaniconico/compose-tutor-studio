@@ -428,3 +428,24 @@ describe('checkGoalOnEvent — event kind', () => {
     expect(result.satisfied).toBe(false);
   });
 });
+
+it('matches a renamed learning track by ID and ignores a same-name general track', () => {
+  const general = makeMelodyTrack([]);
+  const owner = { ...general, id: 'lead', role: 'learning.melody' as const, name: '主旋律' };
+  const goal = {
+    kind: 'event', eventType: 'note.added',
+    match: { trackName: 'Melody', trackRole: 'learning.melody' },
+  } as const;
+  const added = (track: typeof general): AppEvent => ({
+    type: 'note.added',
+    payload: {
+      trackId: track.id, trackName: track.name, pitch: 60,
+      startBeat: 0, durationBeats: 1, inScale: true,
+    },
+  });
+  const project = makeProject({ tracks: [general, owner] });
+  expect(checkGoalOnEvent(goal, added(owner), project, 0).satisfied).toBe(true);
+  expect(checkGoalOnEvent(goal, added(general), project, 0).satisfied).toBe(false);
+  const legacy = makeProject({ tracks: [general] });
+  expect(checkGoalOnEvent(goal, added(general), legacy, 0).satisfied).toBe(true);
+});

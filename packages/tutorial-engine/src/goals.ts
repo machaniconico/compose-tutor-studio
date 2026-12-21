@@ -2,6 +2,8 @@
 
 import {
   buildClipIndex,
+  isLearningTrack,
+  type Track,
   resolveClipContent,
   type Project,
 } from '@cts/project-model';
@@ -11,9 +13,33 @@ import type {
   EventMatch,
   ProjectPredicate,
   StepGoal,
+  TrackRef,
 } from './types.js';
 
 // ─── Project Predicate Evaluator ──────────────────────────────────────────────
+
+export function resolvePredicateTracks(project: Project, ref: TrackRef): Track[] {
+  if (ref.trackRole) {
+    const owners = project.tracks.filter((track) => isLearningTrack(track, ref.trackRole));
+    if (owners.length) return owners;
+  }
+  return project.tracks.filter((track) =>
+    track.name === ref.trackName && (!ref.trackRole || track.role === 'general'),
+  );
+}
+
+export function bestNoteTrack(project: Project, ref: TrackRef) {
+  const clipIndex = buildClipIndex(project);
+  let best: { name: string; count: number } | undefined;
+  for (const track of resolvePredicateTracks(project, ref)) {
+    let count = 0;
+    for (const clip of track.clips) {
+      count += resolveClipContent(project, clip, clipIndex)?.notes?.length ?? 0;
+    }
+    if (!best || count > best.count) best = { name: track.name, count };
+  }
+  return best;
+}
 
 export function evaluateProjectPredicate(
   predicate: ProjectPredicate,
@@ -51,16 +77,8 @@ export function evaluateProjectPredicate(
     }
 
     case 'noteCountAtLeast': {
-      const clipIndex = buildClipIndex(project);
-      for (const track of project.tracks) {
-        if (track.name !== predicate.trackName) continue;
-        let count = 0;
-        for (const clip of track.clips) {
-          count += resolveClipContent(project, clip, clipIndex)?.notes?.length ?? 0;
-        }
-        if (count >= predicate.value) return true;
-      }
-      return false;
+      const best = bestNoteTrack(project, predicate);
+      return !!best && best.count >= predicate.value;
     }
 
     case 'hasSection': {
@@ -72,8 +90,7 @@ export function evaluateProjectPredicate(
     }
 
     case 'trackVolumeInRange': {
-      for (const track of project.tracks) {
-        if (track.name !== predicate.trackName) continue;
+      for (const track of resolvePredicateTracks(project, predicate)) {
         if (track.volume >= predicate.min && track.volume <= predicate.max) {
           return true;
         }
@@ -99,7 +116,7 @@ const EQUALITY_KEYS = [
  * non-null, non-array object, only its own properties count, and any throw
  * (hostile getter, revoked Proxy) is a non-match rather than an exception.
  */
-function matchesEventMatch(event: AppEvent, match: EventMatch): boolean {
+function matchesEventMatch(event: AppEvent, match: EventMatch, project?: Project): boolean {
   try {
     const payload: unknown = event.payload;
     if (typeof payload !== 'object' || payload === null || Array.isArray(payload)) return false;
@@ -110,7 +127,16 @@ function matchesEventMatch(event: AppEvent, match: EventMatch): boolean {
       const symbol = read('chordSymbol');
       if ((symbol === undefined ? '' : symbol) !== match.chordSymbol) return false;
     }
+    if (match.trackRole && project) {
+      const trackId = read('trackId');
+      const tracks = resolvePredicateTracks(project, {
+        trackRole: match.trackRole,
+        trackName: match.trackName ?? '',
+      });
+      if (!tracks.some((track) => track.id === trackId)) return false;
+    }
     for (const key of EQUALITY_KEYS) {
+      if (key === 'trackName' && match.trackRole && project) continue;
       const wanted = match[key];
       if (wanted !== undefined && read(key) !== wanted) return false;
     }
@@ -126,6 +152,14 @@ function matchesEventMatch(event: AppEvent, match: EventMatch): boolean {
 
 // ─── Event-based goal evaluation ─────────────────────────────────────────────
 
+export function hasEventType(event: AppEvent, type: AppEventType): boolean {
+  try {
+    return event.type === type;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Returns whether the accumulated event count satisfies the goal.
  * currentCount is the number of matching events seen before this one.
@@ -136,17 +170,12 @@ export function evaluateEventGoal(
   requiredCount: number,
   event: AppEvent,
   currentCount: number,
+  project?: Project,
 ): { matches: boolean; newCount: number } {
-  let sameType = false;
-  try {
-    sameType = event.type === eventType;
-  } catch {
-    sameType = false;
-  }
-  if (!sameType) {
+  if (!hasEventType(event, eventType)) {
     return { matches: false, newCount: currentCount };
   }
-  if (match && !matchesEventMatch(event, match)) {
+  if (match && !matchesEventMatch(event, match, project)) {
     return { matches: false, newCount: currentCount };
   }
   const newCount = currentCount + 1;
@@ -178,6 +207,7 @@ export function checkGoalOnEvent(
     required,
     event,
     eventCount,
+    project,
   );
   return { satisfied: matches, newEventCount: newCount };
 }

@@ -320,6 +320,31 @@ describe('tutorialBridge event flow', () => {
     expect(bridge.lessonStatus('basic-1')).toBe('inProgress');
   });
 
+  it('immediately checks existing Melody notes when continuing on another project', async () => {
+    const projectA = useStore.getState().project.id;
+    bridge.startLesson('basic-1');
+    appEvents.publishAppEvent(noteAdded);
+    bridge.stopLesson();
+    expect(bridge.loadProgress('basic-1')).toMatchObject({ projectId: projectA, currentStep: 1 });
+
+    expect(await useStore.getState().createNewProject('曲B')).toBe(true);
+    const { project, addNote } = useStore.getState();
+    const clipId = project.tracks.find((track) => track.name === 'Melody')!.clips[0]!.id;
+    addNote(clipId, { pitch: 60, startBeat: 0, durationBeats: 1, velocity: 100 });
+    addNote(clipId, { pitch: 62, startBeat: 1, durationBeats: 1, velocity: 100 });
+
+    bridge.startLesson('basic-1');
+    expect(bridge.getBridgeSnapshot().projectMismatch).toEqual({
+      lessonId: 'basic-1', savedProjectId: projectA, currentProjectId: project.id,
+    });
+    expect(bridge.getBridgeSnapshot().engineState?.stepIndex).toBe(1);
+
+    bridge.continueOnCurrentProject();
+    expect(bridge.getBridgeSnapshot().projectMismatch).toBeNull();
+    expect(bridge.getBridgeSnapshot().engineState?.stepIndex).toBe(2);
+    expect(bridge.loadProgress('basic-1')).toMatchObject({ projectId: project.id, currentStep: 2 });
+  });
+
   it('reports idle status for a never-started lesson', () => {
     const lesson = getLessonById('basic-2');
     expect(lesson).toBeDefined();

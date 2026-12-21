@@ -22,6 +22,7 @@ export { applyEvent, checkCondition, evaluateLesson } from './checker.js';
 export { course0 } from './courses.js';
 
 // ─── Class-based engine ───────────────────────────────────────────────────────
+export { normalizeSavedProgress } from './progress.js';
 export { TutorialEngine } from './engine.js';
 export type {
   AccompanimentCreatedPayload,
@@ -37,6 +38,9 @@ export type {
   Course,
   DrumStepToggledPayload,
   EngineState,
+  GoalContext,
+  LastMismatch,
+  TrackRef,
   EventMatch,
   Exercise,
   ExerciseAnswer,
@@ -72,11 +76,14 @@ export {
   checkGoalOnEvent,
   evaluateEventGoal,
   evaluateProjectPredicate,
+  resolvePredicateTracks,
 } from './goals.js';
 
 // ─── Predicate feedback generator ────────────────────────────────────────────
 export {
   explainPredicate,
+  explainGoal,
+  type StepStatus,
   type PredicateFeedback,
   type PredicateGrade,
 } from './feedback.js';
