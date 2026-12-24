@@ -20,7 +20,7 @@ function notePractice(pitchClasses: number[], summary: string): Pick<TutorialLes
   return {
     requires: [
       { type: 'hasTrackRole', role: melody.trackRole, trackName: melody.trackName },
-      { type: 'minBars', bars: Math.ceil(pitchClasses.length / 4) },
+      { type: 'minBeats', beats: pitchClasses.length },
     ],
     demo: {
       kind: 'notes',

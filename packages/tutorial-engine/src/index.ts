@@ -26,6 +26,7 @@ export { assessStuck, type StuckActivityLog, type StuckAssessment, type StuckCon
 export {
   checkLessonRequires,
   checkRequires,
+  requiredBarsForBeats,
   type PrerequisiteCheckResult,
   type PrerequisiteIssue,
   type StepRequirement,

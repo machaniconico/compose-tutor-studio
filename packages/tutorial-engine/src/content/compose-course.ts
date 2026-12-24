@@ -46,7 +46,7 @@ function notePractice(trackRole: 'learning.bass' | 'learning.melody', pitches: n
   return {
     requires: [
       { type: 'hasTrackRole', role: trackRole, trackName },
-      { type: 'minBars', bars: Math.ceil(pitches.length * durationBeats / 4) },
+      { type: 'minBeats', beats: pitches.length * durationBeats },
     ],
     demo: {
       kind: 'notes',

@@ -1,5 +1,10 @@
 import {
+  MAX_PROJECT_LENGTH_BARS,
+  barToBeatAt,
+  beatToBarPosition,
+  beatsPerBar,
   buildClipIndex,
+  compileMusicalTime,
   isLearningTrack,
   resolveClipContent,
   type LearningTrackRole,
@@ -12,6 +17,7 @@ export type StepRequirement =
   | { type: 'hasTrackRole'; role: LearningTrackRole; trackName?: string }
   | { type: 'hasDrumClip' }
   | { type: 'minBars'; bars: number }
+  | { type: 'minBeats'; beats: number }
   | { type: 'chordTrackMaxCount'; maxCount: number };
 
 export interface PrerequisiteIssue {
@@ -31,6 +37,20 @@ const roleNames: Record<LearningTrackRole, string> = {
   'learning.bass': 'ベース',
   'learning.chords': 'コード',
 };
+
+const beatTolerance = 1e-9;
+
+export function requiredBarsForBeats(project: Project, beats: number): number {
+  if (beats <= 0) return 0;
+  if (!project.timeSignatureMap?.length || !project.tempoMap?.length) {
+    return Math.ceil(beats / beatsPerBar(project.timeSignature));
+  }
+
+  const time = compileMusicalTime(project);
+  const { bar } = beatToBarPosition(time, beats);
+  const bars = Math.max(1, bar);
+  return barToBeatAt(time, bars) + beatTolerance >= beats ? bars : bars + 1;
+}
 
 export function checkRequires(
   requires: readonly StepRequirement[] | undefined,
@@ -69,6 +89,25 @@ export function checkRequires(
           message: `今の曲は${project.lengthBars}小節です。${requirement.bars}小節まで伸ばしましょう。`,
         });
         break;
+      case 'minBeats': {
+        if (project.lengthBeats + beatTolerance < requirement.beats) {
+          const targetBars = Math.max(project.lengthBars + 1, requiredBarsForBeats(project, requirement.beats));
+          if (targetBars > MAX_PROJECT_LENGTH_BARS) {
+            issues.push({
+              requirement,
+              fixKind: 'switchPractice',
+              message: `今の拍子では、上限の${MAX_PROJECT_LENGTH_BARS}小節まで伸ばしても、この練習に必要な長さに届きません。練習用の曲に切り替えましょう。`,
+            });
+          } else {
+            issues.push({
+              requirement,
+              fixKind: 'extendBars',
+              message: `今の曲は${project.lengthBars}小節です。${targetBars}小節まで伸ばしましょう。`,
+            });
+          }
+        }
+        break;
+      }
       case 'chordTrackMaxCount':
         if (project.chordTrack.length > requirement.maxCount) issues.push({
           requirement,

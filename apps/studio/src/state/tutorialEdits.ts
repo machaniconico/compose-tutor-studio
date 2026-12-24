@@ -1,9 +1,9 @@
 import {
-  addTrack, barToBeatAt, compileMusicalTime, createDrumClip, createMidiClip,
-  setProjectLengthBars, type LearningTrackRole, type Project, type Track,
+  addTrack, barToBeatAt, compileDrumStepProjector, compileMusicalTime, createDrumClip, createMidiClip,
+  projectDrumStep, setProjectLengthBars, type LearningTrackRole, type Project, type Track,
 } from '@cts/project-model';
 import {
-  checkRequires, resolvePredicateTracks, type PrerequisiteIssue, type StepDemo,
+  checkRequires, requiredBarsForBeats, resolvePredicateTracks, type PrerequisiteIssue, type StepDemo,
 } from '@cts/tutorial-engine';
 import { buildChordEvent } from './editorActions';
 import { uid } from './ids';
@@ -26,11 +26,14 @@ function replaceTrack(project: Project, track: Track): Project {
 export function repairLessonProject(project: Project, issues: PrerequisiteIssue[]): Project | null {
   let next = project;
   for (const { requirement } of issues) {
-    if (requirement.type === 'minBars' && requirement.bars > next.lengthBars) {
-      const extended = setProjectLengthBars(next, requirement.bars);
-      if (!extended.ok) return null;
-      next = extended.project;
-    }
+    if (requirement.type !== 'minBars' && requirement.type !== 'minBeats') continue;
+    const targetBars = requirement.type === 'minBars'
+      ? requirement.bars
+      : requiredBarsForBeats(next, requirement.beats);
+    if (targetBars <= next.lengthBars) continue;
+    const extended = setProjectLengthBars(next, targetBars);
+    if (!extended.ok) return null;
+    next = extended.project;
   }
   for (const { requirement } of issues) {
     if (checkRequires([requirement], next).ok) continue;
@@ -67,19 +70,40 @@ export function withStepDemo(project: Project, demo: StepDemo): Project | null {
     return { ...project, chordTrack: [...chords, ...project.chordTrack.filter(c => c.startBeat >= end)] };
   }
 
-  // Leave linked, looped and offset material alone. Add a separate clip if needed.
+  if (demo.kind === 'drumPattern' && !demo.steps.length) return null;
   const track = demo.kind === 'notes'
     ? demoTrack(project, demo.trackRole)
     : project.tracks.find(t => t.type === 'drum');
   if (!track) return null;
   const type = demo.kind === 'notes' ? 'midi' : 'drum';
-  const length = demo.kind === 'notes'
-    ? Math.max(...demo.notes.map(n => n.startBeat + n.durationBeats))
-    : project.lengthBeats;
-  if (length > project.lengthBeats) return null;
   const existing = track.clips.find(c => c.type === type && c.startBeat === 0 &&
-    c.lengthBeats >= length && !c.loop && !c.aliasOf && !track.clips.some(other => other.aliasOf === c.id));
-  const clip = { ...(existing ?? (type === 'midi' ? createMidiClip : createDrumClip)(track.id, 0, project.lengthBeats)) };
+    !c.loop && !c.aliasOf && !track.clips.some(other => other.aliasOf === c.id));
+  let length: number;
+  if (demo.kind === 'notes') {
+    length = Math.max(...demo.notes.map(n => n.startBeat + n.durationBeats));
+  } else {
+    let maxStep = 0;
+    for (const { stepIndex } of demo.steps) {
+      if (!Number.isSafeInteger(stepIndex) || stepIndex < 0) return null;
+      maxStep = Math.max(maxStep, stepIndex);
+    }
+    const projector = compileDrumStepProjector(existing?.stepsPerBar ?? 16, 0, compileMusicalTime(project));
+    length = projectDrumStep(projector, maxStep + 1).beat;
+  }
+  if (length > project.lengthBeats) return null;
+  if ((!existing || existing.lengthBeats < length) && track.clips.some(other =>
+    other !== existing && other.startBeat < length && other.startBeat + other.lengthBeats > 0)) return null;
+
+  let clip;
+  if (existing) {
+    clip = { ...existing, lengthBeats: Math.max(existing.lengthBeats, length) };
+  } else {
+    const clipEnd = track.clips.reduce((end, other) => other.startBeat >= length
+      ? Math.min(end, other.startBeat)
+      : end, project.lengthBeats);
+    const createClip = type === 'midi' ? createMidiClip : createDrumClip;
+    clip = createClip(track.id, 0, clipEnd);
+  }
   if (demo.kind === 'notes') {
     const notes = clip.notes ?? [];
     const added = demo.notes.filter(n => !notes.some(old => old.startBeat === n.startBeat && old.pitch === n.pitch));

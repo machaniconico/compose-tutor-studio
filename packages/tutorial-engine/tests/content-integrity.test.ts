@@ -1,4 +1,4 @@
-import { MAX_PROJECT_LENGTH_BARS } from '@cts/project-model';
+import { beatsPerBar, MAX_PROJECT_LENGTH_BARS } from '@cts/project-model';
 import { assert, describe, expect, it } from 'vitest';
 import {
   ALL_COURSES,
@@ -96,6 +96,10 @@ describe('content integrity', () => {
                   expect(requirement.bars).toBeGreaterThan(0);
                   expect(requirement.bars).toBeLessThanOrEqual(MAX_PROJECT_LENGTH_BARS);
                   break;
+                case 'minBeats':
+                  expect(Number.isFinite(requirement.beats), 'minBeats must be finite').toBe(true);
+                  expect(requirement.beats).toBeGreaterThan(0);
+                  break;
                 case 'chordTrackMaxCount':
                   expect(Number.isInteger(requirement.maxCount), 'chordTrackMaxCount must be a whole number').toBe(true);
                   expect(requirement.maxCount).toBeGreaterThanOrEqual(0);
@@ -111,6 +115,16 @@ describe('content integrity', () => {
             const items = demo.kind === 'notes' ? demo.notes : demo.kind === 'chords' ? demo.symbols : demo.steps;
             expect(Array.isArray(items)).toBe(true);
             expect(items.length).toBeGreaterThan(0);
+          });
+        }
+
+        if (demo?.kind === 'notes') {
+          it(`${step.id} requires enough room for its note demo in 3/4`, () => {
+            const endBeat = Math.max(...demo.notes.map(note => note.startBeat + note.durationBeats));
+            expect(requires?.some(requirement =>
+              (requirement.type === 'minBeats' && requirement.beats >= endBeat) ||
+              (requirement.type === 'minBars' && requirement.bars * beatsPerBar([3, 4]) >= endBeat),
+            )).toBe(true);
           });
         }
       }
