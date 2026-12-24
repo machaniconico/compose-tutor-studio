@@ -258,6 +258,7 @@ const productionRootPackageIdentity = Object.freeze({
     'desktop:build:bundle': 'pnpm --dir apps/desktop build:bundle',
     'docs:combine': 'node scripts/generate-combined-spec.mjs',
     'docs:combine:check': 'node scripts/generate-combined-spec.mjs --check',
+    lint: 'pnpm check:network && pnpm check:source-assets && pnpm --workspace-concurrency=2 --filter @cts/studio... exec tsc --noEmit --noFallthroughCasesInSwitch --allowUnreachableCode false --allowUnusedLabels false',
     'check:network': 'node scripts/checkNoHiddenNetwork.mjs',
     'check:release-secrets': 'node scripts/checkReleaseSecrets.mjs',
     'check:source-assets': 'node scripts/checkSourceAssetPolicy.mjs',
@@ -290,6 +291,7 @@ const productionStudioPackageIdentity = Object.freeze({
     e2e: 'playwright test && pnpm e2e:fatal',
     'e2e:fatal': 'pnpm build:e2e && playwright test --config playwright.fatal.config.ts',
     'e2e:ui': 'playwright test --ui',
+    lint: 'tsc --noEmit --noFallthroughCasesInSwitch --allowUnreachableCode false --allowUnusedLabels false',
     preview: 'vite preview',
     test: 'vitest run',
     typecheck: 'tsc --noEmit && tsc -p tsconfig.e2e.json --noEmit',
@@ -511,7 +513,7 @@ const productionViteConfigSha256 =
   'e6fdacc9e6feb03cc704f0cf5afe03e7f4c88922e078407031623ed694852090';
 // vite.config.ts が読み込むビルド入力。config と同じくレビュー済みの内容に固定する。
 const productionLlmProxyPluginSha256 =
-  '81a164f727fd138d8ccaad18f7015873fff274dae1bc57eb60ff688390035cb0';
+  '6ec758ec5df4f700b729c5a447109f1f19d77312f27a710f5e3c2841bd335675';
 const productionLocalAudioWarpThreadSha256 =
   'ec3118ff8f45fcbad112f027468aa7a3cf0fa20da5bcf5bff3be32a0e8c1e80f';
 const productionBuildScriptSha256 =
