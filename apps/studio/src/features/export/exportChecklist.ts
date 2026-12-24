@@ -1,11 +1,13 @@
 // 書き出し前チェックリスト。Project データを静的に評価する純粋関数のみを置く。
 
 import {
+  beatTick,
   MAX_PERSISTED_EFFECTIVE_SCHEDULE_EVENTS,
   preflightScheduleEventBudget,
   validateProject,
   type Clip,
   type EffectConfig,
+  type ExportRange,
   type Project,
   type Track,
 } from '@cts/project-model';
@@ -18,7 +20,8 @@ export type ExportChecklistItemId =
   | 'mutedTracks'
   | 'sections'
   | 'emptyTracks'
-  | 'clipLinks';
+  | 'clipLinks'
+  | 'exportRange';
 
 export type ExportChecklistItem = Readonly<{
   id: ExportChecklistItemId;
@@ -54,9 +57,12 @@ const SOUND_TRACK_TYPES: ReadonlySet<Track['type']> = new Set([
   'audio',
 ]);
 
-/** 書き出し前チェックリストを評価する（常時 EXPORT_CHECKLIST_ITEM_IDS 順）。 */
-export function evaluateExportChecklist(project: Project): ExportChecklistItem[] {
-  return [
+/** 6つの基本項目に、選択中の部分書き出しの注意を必要に応じて追加する。 */
+export function evaluateExportChecklist(
+  project: Project,
+  context: Readonly<{ range?: ExportRange }> = {},
+): ExportChecklistItem[] {
+  const items = [
     checkReverb(project),
     checkVolumeBalance(project),
     checkMutedTracks(project),
@@ -64,6 +70,16 @@ export function evaluateExportChecklist(project: Project): ExportChecklistItem[]
     checkEmptyTracks(project),
     checkClipLinksAndAssets(project),
   ];
+  const { range } = context;
+  if (range && (range.startTick > 0 || range.endTick < beatTick(project.lengthBeats))) {
+    items.push({
+      id: 'exportRange',
+      level: 'warning',
+      title: '書き出す範囲',
+      advice: 'MIDIとWAVはループ範囲だけを書き出します。曲全体を共有するなら「曲全体」を選びましょう。',
+    });
+  }
+  return items;
 }
 
 export function hasExportChecklistWarnings(

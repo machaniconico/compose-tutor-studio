@@ -13,6 +13,7 @@ import {
   RUNTIME_SCHEDULE_DENSITY_WINDOW_BEATS,
   ScheduleEventLimitError,
   type CompiledAudioRoutingPlan,
+  type CompiledAudioRoutingEdge,
   exportRangeOnsetBeforeEnd,
   type ExportRange,
   type Project,
@@ -634,10 +635,14 @@ export function resolveWavRenderProject(
   if (selected.type === 'audio') {
     assertSelectedAudioSourcesAvailable(project, selected.id);
   }
+  return retainWavSources(project, new Set([selected.id]));
+}
+
+function retainWavSources(project: Project, trackIds: ReadonlySet<string>): Project {
   return {
     ...project,
     tracks: project.tracks.map((track) => {
-      if (track.id === selected.id) return track;
+      if (trackIds.has(track.id)) return track;
       return {
         ...track,
         clips: [],
@@ -645,7 +650,7 @@ export function resolveWavRenderProject(
       };
     }),
     audioTakeFolders: project.audioTakeFolders.filter(
-      (folder) => folder.trackId === selected.id,
+      (folder) => trackIds.has(folder.trackId),
     ),
   };
 }
@@ -835,13 +840,89 @@ export function planSelectedTrackWavRender(
   );
 }
 
-async function renderWavWithRouting(
+/** Isolate paths feeding the Bus and send its post-fader output to the WAV Master. */
+function resolveBusWavScope(project: Project, busId: string) {
+  const compiled = compileAudioRouting(project);
+  if (!compiled.ok) {
+    const first = compiled.errors[0];
+    throw new Error(
+      `Audio routing is invalid.${first ? ` ${first.path}: ${first.message}` : ''}`,
+    );
+  }
+  const mix = resolveAudioRoutingMix(project, compiled.plan);
+  if (
+    !project.tracks.some((track) => track.id === busId && track.type === 'bus')
+    || !mix.audibleChannelIds.has(busId)
+  ) {
+    throw new Error('Choose an audible Bus Track to export.');
+  }
+
+  // Walk backwards through the DAG. Keep only active edges entering the Bus
+  // or an ancestor, so parallel dry outputs and unrelated returns cannot leak.
+  const audibleChannelIds = new Set([busId]);
+  const incoming = new Map<string, CompiledAudioRoutingEdge[]>();
+  for (const edge of compiled.plan.edges) {
+    if (
+      edge.destination.type !== 'bus'
+      || !mix.activeEdgeIds.has(audioRoutingEdgeKey(edge))
+    ) continue;
+    const edges = incoming.get(edge.destination.trackId) ?? [];
+    edges.push(edge);
+    incoming.set(edge.destination.trackId, edges);
+  }
+  const edges: CompiledAudioRoutingEdge[] = [];
+  const edgeGains = new Map<string, number>();
+  for (const trackId of [...compiled.plan.topologicalTrackIds].reverse()) {
+    if (!audibleChannelIds.has(trackId)) continue;
+    for (const edge of incoming.get(trackId) ?? []) {
+      audibleChannelIds.add(edge.sourceTrackId);
+      edges.push(edge);
+      const key = audioRoutingEdgeKey(edge);
+      edgeGains.set(key, mix.edgeGains.get(key)!);
+    }
+  }
+  const output: CompiledAudioRoutingEdge = {
+    kind: 'output', sourceTrackId: busId, destination: { type: 'master' },
+  };
+  edges.push(output);
+  edgeGains.set(audioRoutingEdgeKey(output), 1);
+  for (const track of project.tracks) {
+    if (track.type === 'audio' && audibleChannelIds.has(track.id)) {
+      assertSelectedAudioSourcesAvailable(project, track.id);
+    }
+  }
+  return {
+    sourceProject: retainWavSources(project, audibleChannelIds),
+    routingPlan: { ...compiled.plan, edges },
+    routingMix: { audibleChannelIds, activeEdgeIds: new Set(edgeGains.keys()), edgeGains },
+  };
+}
+
+export function planBusTrackWavRender(
+  project: Project,
+  busId: string,
+  options: WavRenderOptions = {},
+): WavRenderPlan {
+  const { sourceProject, routingPlan, routingMix } = resolveBusWavScope(project, busId);
+  return prepareWavRender(project, sourceProject, routingPlan, routingMix, options).plan;
+}
+
+export async function renderBusTrackToWav(
+  project: Project,
+  busId: string,
+  options: WavRenderOptions = {},
+): Promise<WavRenderLease> {
+  const { sourceProject, routingPlan, routingMix } = resolveBusWavScope(project, busId);
+  return renderWavWithRouting(project, sourceProject, routingPlan, routingMix, options);
+}
+
+function prepareWavRender(
   fullProject: Project,
   fullSourceProject: Project,
   routingPlan: CompiledAudioRoutingPlan,
   routingMix: ResolvedAudioRoutingMix,
   options: WavRenderOptions,
-): Promise<WavRenderLease> {
+) {
   const range = options.range;
   // A range render ends the "song" at the range end, so every length-based rule
   // (tail, automation window, budgets) sees the same project as a full export.
@@ -862,6 +943,20 @@ async function renderWavWithRouting(
     sampleRate: options.sampleRate ?? DEFAULT_WAV_FORMAT.sampleRate,
     bitDepth: options.bitDepth ?? DEFAULT_WAV_FORMAT.bitDepth,
   }, options.minFrames);
+  return { project, sourceProject, events, audioClipPlans, plan };
+}
+
+async function renderWavWithRouting(
+  fullProject: Project,
+  fullSourceProject: Project,
+  routingPlan: CompiledAudioRoutingPlan,
+  routingMix: ResolvedAudioRoutingMix,
+  options: WavRenderOptions,
+): Promise<WavRenderLease> {
+  const { project, sourceProject, events, audioClipPlans, plan } = prepareWavRender(
+    fullProject, fullSourceProject, routingPlan, routingMix, options,
+  );
+  const range = options.range;
   assertRoutingGraphNodeBudget(project, routingPlan, 'disabled');
   const { index: musicalTime, tempo } = createProjectMusicalTime(project);
   const audioAssetCache = options.audioAssetCache ?? getAudioAssetPlaybackCache();

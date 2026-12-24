@@ -14,7 +14,7 @@ import {
   stemZipFileName,
   wavFileByteLength,
 } from '../src/features/export/exportStems';
-import { planSelectedTrackWavRender } from '../src/audio/wav';
+import { planBusTrackWavRender, planSelectedTrackWavRender, planWavRender } from '../src/audio/wav';
 import { zipStore } from '../src/features/export/zipStore';
 
 const base = createDefaultProject();
@@ -127,7 +127,7 @@ function routed(patch: Record<string, Partial<Project['tracks'][number]>> = {}):
   const [chords, bass, melody, drums] = base.tracks;
   const master = base.tracks.find((t) => t.type === 'master')!;
   const mk = (id: string, name: string) => ({
-    ...base.tracks[0]!, id, name, type: 'bus' as const, clips: [], mute: false, solo: false,
+    ...master, id, name, type: 'bus' as const, role: 'general' as const,
   });
   const bus = mk('bus', 'Bus');
   const ret = mk('ret', 'Return');
@@ -176,6 +176,131 @@ describe('stem audibility follows the mixer routing', () => {
   });
   it('a muted source is skipped', () => {
     expect(names(routed({ Bass: { mute: true } }))).toEqual(['Chords', 'Melody', 'Drums']);
+  });
+});
+
+describe('optional Bus and Master stems', () => {
+  it('keeps the exact source-only plan when options are omitted or false', () => {
+    const project = routed();
+    const plan = planStemZip(project, {});
+    expect(plan.files.map((file) => file.name)).toEqual([
+      '01_Chords.wav', '02_Bass.wav', '03_Melody.wav', '04_Drums.wav',
+    ]);
+    expect(planStemZip(project, {}, { includeBuses: false, includeMaster: false })).toEqual(plan);
+  });
+
+  it('includes fed Buses through nested outputs and excludes muted, empty and blocked Buses', () => {
+    const original = routed();
+    const bus = original.tracks.find((track) => track.id === 'bus')!;
+    const project: Project = {
+      ...original,
+      tracks: [...original.tracks, { ...bus, id: 'empty' }, { ...bus, id: 'muted', mute: true }],
+      audioRouting: {
+        outputs: [
+          ...original.audioRouting.outputs.map((output) => output.sourceTrackId === 'bus'
+            ? { ...output, destination: { type: 'bus' as const, trackId: 'ret' } }
+            : output.sourceTrackId === original.tracks[1]!.id
+              ? { ...output, destination: { type: 'bus' as const, trackId: 'muted' } }
+              : output),
+          { sourceTrackId: 'empty', destination: { type: 'master' } },
+          { sourceTrackId: 'muted', destination: { type: 'master' } },
+        ],
+        sends: original.audioRouting.sends.map((send) => ({ ...send, gain: 0 })),
+      },
+    };
+    const options = { includeBuses: true };
+    expect(planStemZip(project, {}, options).files.map((file) => file.trackId)).toEqual([
+      original.tracks[0]!.id, original.tracks[2]!.id, original.tracks[3]!.id, 'bus', 'ret',
+    ]);
+    const blocked = {
+      ...project, tracks: project.tracks.map((track) =>
+        track.id === 'ret' ? { ...track, mute: true } : track),
+    };
+    expect(stemTracks(blocked, options).map((track) => track.name)).toEqual(['Melody', 'Drums']);
+  });
+
+  it('plans the Bus from its active upstream sources with the requested WAV range and format', () => {
+    const delay = {
+      id: 'bus-delay', type: 'delay' as const, enabled: true,
+      params: { delayTime: 0.5, feedback: 0.8, mix: 1 },
+    };
+    const active = routed({ Bus: { effects: [delay] } });
+    const mutedSource = routed({ Chords: { mute: true }, Bus: { effects: [delay] } });
+    const options = {
+      sampleRate: 48000, bitDepth: 24,
+      range: { startBeat: 1, endBeat: 4, startTick: 480, endTick: 1920 },
+    } as const;
+    const plan = planBusTrackWavRender(active, 'bus', options);
+    expect(plan).toMatchObject({ sampleRate: 48000, bitDepth: 24, lengthBeats: 4 });
+    expect(plan.frames).toBeGreaterThan(planBusTrackWavRender(mutedSource, 'bus', options).frames);
+    expect(planBusTrackWavRender(active, 'bus', { ...options, minFrames: plan.frames + 1 }).frames)
+      .toBe(plan.frames + 1);
+  });
+
+  it('aligns a Master-only addition and reserves its file name', () => {
+    const project = routed({ Chords: { name: 'Master' } });
+    const format = { sampleRate: 48000, bitDepth: 24 } as const;
+    const sources = planStemZip(project, format);
+    const plan = planStemZip(project, format, { includeMaster: true });
+    expect(plan.frames).toBe(Math.max(
+      sources.frames,
+      planWavRender(project, undefined, undefined, undefined, format).frames,
+    ));
+    expect(plan.files.map((file) => file.name)).toEqual([
+      '00_Master.wav', ...sources.files.map((file) => file.name),
+    ]);
+    expect(plan.files.every((file) => file.byteLength === wavFileByteLength(plan.frames, 24))).toBe(true);
+  });
+
+  it('writes both optional types in order with one render lease and no normalization', async () => {
+    const project = routed();
+    const options = { includeMaster: true, includeBuses: true };
+    const plan = planStemZip(project, {}, options);
+    const rendered: Array<string | null> = [];
+    const onProgress = vi.fn();
+    let leased = false;
+    const acquire = (id: string | null, renderOptions: unknown) => {
+      expect(leased).toBe(false);
+      expect(renderOptions).toMatchObject({ minFrames: plan.frames, normalize: false });
+      leased = true;
+      rendered.push(id);
+      return {
+        blob: new Blob([new Uint8Array(wavFileByteLength(plan.frames, 16))]),
+        release: () => { leased = false; },
+      };
+    };
+    vi.resetModules();
+    vi.doMock('../src/audio/wav', async (original) => ({
+      ...(await original<typeof import('../src/audio/wav')>()),
+      renderProjectToWav: (_p: Project, renderOptions: unknown) => acquire(null, renderOptions),
+      renderBusTrackToWav: (_p: Project, id: string, renderOptions: unknown) => {
+        expect(['bus', 'ret']).toContain(id);
+        return acquire(id, renderOptions);
+      },
+      renderSelectedTrackToWav: (_p: Project, id: string, renderOptions: unknown) => {
+        expect(['bus', 'ret']).not.toContain(id);
+        return acquire(id, renderOptions);
+      },
+    }));
+    try {
+      const exporter = await import('../src/features/export/exportStems');
+      const archive = await exporter.buildStemZip(project, {}, onProgress, options);
+      const view = new DataView(await archive.arrayBuffer());
+      const decoder = new TextDecoder();
+      let offset = 0;
+      for (const file of plan.files) {
+        expect(view.getUint32(offset, true)).toBe(0x04034b50);
+        expect(view.getUint32(offset + 18, true)).toBe(file.byteLength);
+        const nameBytes = view.getUint16(offset + 26, true);
+        expect(decoder.decode(new Uint8Array(view.buffer, offset + 30, nameBytes))).toBe(file.name);
+        offset += 30 + nameBytes + file.byteLength;
+      }
+      expect(rendered).toEqual([null, ...project.tracks.filter((t) => t.type !== 'master').map((t) => t.id)]);
+      expect(onProgress.mock.calls).toEqual(plan.files.map((_, index) => [index + 1, plan.files.length]));
+      expect(leased).toBe(false);
+    } finally {
+      vi.doUnmock('../src/audio/wav');
+    }
   });
 });
 

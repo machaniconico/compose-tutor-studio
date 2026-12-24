@@ -10,6 +10,8 @@ import { subscribeAppEvents } from '../src/state/appEvents';
 const mocks = vi.hoisted(() => ({
   render: vi.fn(async () => ({ lease: true })),
   save: vi.fn(async () => ({ status: 'saved' }) as { status: string }),
+  buildStemZip: vi.fn(async () => new Blob()),
+  download: vi.fn(async () => undefined),
 }));
 
 vi.mock('../src/audio/wav', async (importOriginal) => ({
@@ -17,6 +19,14 @@ vi.mock('../src/audio/wav', async (importOriginal) => ({
   renderProjectToWav: mocks.render,
 }));
 vi.mock('../src/features/export/wavExport', () => ({ saveWavRenderLease: mocks.save }));
+vi.mock('../src/features/export/exportStems', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../src/features/export/exportStems')>()),
+  buildStemZip: mocks.buildStemZip,
+}));
+vi.mock('../src/features/export/download', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../src/features/export/download')>()),
+  downloadBlobAndWaitForHandoff: mocks.download,
+}));
 
 let useStore: typeof import('../src/state/store')['useStore'];
 let ExportMenuContent: typeof import('../src/features/export/ExportMenuContent')['ExportMenuContent'];
@@ -49,23 +59,29 @@ beforeEach(async () => {
   mocks.render.mockClear();
   mocks.save.mockClear();
   mocks.save.mockResolvedValue({ status: 'saved' });
+  mocks.buildStemZip.mockClear();
+  mocks.download.mockClear();
 });
 
 afterEach(() => cleanup());
+
+function renderExportMenu() {
+  return render(
+    <ExportMenuContent
+      onDone={() => undefined}
+      activeOperation={null}
+      beginOperation={() => true}
+      finishOperation={() => undefined}
+    />,
+  );
+}
 
 async function exportWithBitDepth24(): Promise<AppEvent[]> {
   const user = userEvent.setup();
   const seen: AppEvent[] = [];
   const unsubscribe = subscribeAppEvents((event) => seen.push(event));
   try {
-    render(
-      <ExportMenuContent
-        onDone={() => undefined}
-        activeOperation={null}
-        beginOperation={() => true}
-        finishOperation={() => undefined}
-      />,
-    );
+    renderExportMenu();
     await user.selectOptions(screen.getByLabelText('ビット数'), '24');
     await user.click(screen.getByRole('button', { name: 'WAVエクスポート' }));
     await vi.waitFor(() => expect(mocks.save).toHaveBeenCalled());
@@ -87,5 +103,63 @@ describe('export.wav event', () => {
   it('does not fire when saving is cancelled', async () => {
     mocks.save.mockResolvedValue({ status: 'cancelled' });
     expect(await exportWithBitDepth24()).toHaveLength(0);
+  });
+});
+
+describe('export menu sharing controls', () => {
+  it('applies both presets to the controls and subsequent WAV exports', async () => {
+    const user = userEvent.setup();
+    renderExportMenu();
+    const exportWav = screen.getByRole('button', { name: 'WAVエクスポート' });
+    const normalizeInput = screen.getByRole('checkbox', { name: /音量をそろえる/ }) as HTMLInputElement;
+    for (const [label, sampleRate, bitDepth, normalize] of [
+      ['SNS・共有用', 44100, 16, true],
+      ['制作・仕上げ用', 48000, 24, false],
+    ] as const) {
+      const preset = screen.getByRole('button', { name: label });
+      await user.click(preset);
+      expect(preset.getAttribute('aria-pressed')).toBe('true');
+      expect((screen.getByLabelText('サンプルレート') as HTMLSelectElement).value).toBe(String(sampleRate));
+      expect((screen.getByLabelText('ビット数') as HTMLSelectElement).value).toBe(String(bitDepth));
+      expect(normalizeInput.checked).toBe(normalize);
+      await user.click(exportWav);
+      expect(mocks.render).toHaveBeenLastCalledWith(
+        expect.anything(), expect.objectContaining({ sampleRate, bitDepth, normalize }),
+      );
+    }
+  });
+
+  it('passes the independently opt-in Stem ZIP options to the exporter', async () => {
+    const user = userEvent.setup();
+    renderExportMenu();
+    const buses = screen.getByRole('checkbox', { name: 'Bus トラックを含める' }) as HTMLInputElement;
+    const master = screen.getByRole('checkbox', { name: 'Master ミックスを含める' }) as HTMLInputElement;
+    const exportZip = screen.getByRole('button', { name: 'ステムZIP' });
+    expect([buses.checked, master.checked]).toEqual([false, false]);
+    await user.click(exportZip);
+    expect(mocks.buildStemZip).toHaveBeenLastCalledWith(
+      expect.anything(), expect.anything(), { includeBuses: false, includeMaster: false },
+    );
+    await user.click(buses);
+    expect(master.checked).toBe(false);
+    await user.click(master);
+    await user.click(exportZip);
+    expect(mocks.buildStemZip).toHaveBeenLastCalledWith(
+      expect.anything(), expect.anything(), { includeBuses: true, includeMaster: true },
+    );
+  });
+
+  it('warns about sharing a partial loop only while it is selected', async () => {
+    const user = userEvent.setup();
+    expect(useStore.getState().setLoopRange(0, 4)).toBe(true);
+    renderExportMenu();
+    await user.click(screen.getByText('書き出し前チェック', { selector: 'summary span' }));
+    const scope = screen.getByRole('combobox', { name: '書き出す範囲' });
+    const warning = /MIDIとWAVはループ範囲だけを書き出します/;
+    expect(screen.queryByText(warning)).toBeNull();
+    await user.selectOptions(scope, 'loop');
+    expect(screen.getByText(warning)).toBeTruthy();
+    await user.selectOptions(scope, 'song');
+    expect(screen.queryByText(warning)).toBeNull();
   });
 });

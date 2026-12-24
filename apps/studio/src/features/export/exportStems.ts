@@ -1,12 +1,11 @@
-// Stem ZIP export: one WAV per audible Instrument/Drum/Audio Track, packed
-// STORE-only into a deterministic ZIP.
+// Stem ZIP export packs source WAVs and optional Bus/Master WAVs into a
+// deterministic STORE-only archive.
 //
 // Decisions (see docs/02 and docs/05):
 // - A stem exists for every Instrument/Drum/Audio Track that is audible in the
 //   mix, using the mixer's own routing-aware mute/solo resolution
 //   (`resolveAudioRoutingMix`): a soloed Bus keeps the sources feeding it, a
-//   muted Bus silences sources that only feed it. Master and Bus Tracks are
-//   never stems. No mix.wav is included; the Master WAV export covers that.
+//   muted Bus silences sources that only feed it.
 // - Every stem is rendered to the same length: the longest planned render
 //   (tails included) over all stems. Each stem keeps its own tail naturally
 //   instead of being padded with silence, so stems line up in another DAW.
@@ -16,7 +15,11 @@
 //   once); only the encoded WAV bytes accumulate in the ZIP.
 import { compileAudioRouting, type Project, type Track } from '@cts/project-model';
 import {
+  planBusTrackWavRender,
   planSelectedTrackWavRender,
+  planWavRender,
+  renderBusTrackToWav,
+  renderProjectToWav,
   renderSelectedTrackToWav,
   RENDER_CHANNELS,
   type WavFormatOptions,
@@ -89,33 +92,50 @@ export function stemZipFileName(projectName: string): string {
   return `${safeFileStem(projectName)} - stems.zip`;
 }
 
-/** Source Tracks that reach Master through an audible, unmuted path in the mix. */
-export function stemTracks(project: Project): Track[] {
+export type StemExportOptions = Readonly<{ includeBuses?: boolean; includeMaster?: boolean }>;
+
+/** Source Tracks and optional fed Buses on active paths to Master. */
+export function stemTracks(project: Project, options: StemExportOptions = {}): Track[] {
   const compiled = compileAudioRouting(project);
   if (!compiled.ok) {
     throw new StemExportError('ルーティングに問題があるため、ステムを書き出せません。');
   }
   const mix = resolveAudioRoutingMix(project, compiled.plan);
-  const reachesMaster = (sourceId: string): boolean => {
-    const pending = [sourceId];
-    const visited = new Set<string>();
-    while (pending.length > 0) {
-      const id = pending.pop()!;
-      if (visited.has(id)) continue;
-      visited.add(id);
-      for (const edge of compiled.plan.edges) {
-        if (edge.sourceTrackId !== id || !mix.activeEdgeIds.has(audioRoutingEdgeKey(edge))) continue;
-        if (edge.destination.type === 'master') return true;
-        if (mix.audibleChannelIds.has(edge.destination.trackId)) pending.push(edge.destination.trackId);
-      }
+  const outgoing = new Map<string, typeof compiled.plan.edges[number][]>();
+  for (const edge of compiled.plan.edges) {
+    if (!mix.activeEdgeIds.has(audioRoutingEdgeKey(edge))) continue;
+    if (edge.destination.type === 'bus' && !mix.audibleChannelIds.has(edge.destination.trackId)) {
+      continue;
     }
-    return false;
-  };
-  return project.tracks.filter(
+    const edges = outgoing.get(edge.sourceTrackId) ?? [];
+    edges.push(edge);
+    outgoing.set(edge.sourceTrackId, edges);
+  }
+  const reachesMaster = new Set<string>();
+  for (const trackId of [...compiled.plan.topologicalTrackIds].reverse()) {
+    if (outgoing.get(trackId)?.some(({ destination }) =>
+      destination.type === 'master' || reachesMaster.has(destination.trackId),
+    )) reachesMaster.add(trackId);
+  }
+  const sources = project.tracks.filter(
     (track) =>
       (track.type === 'instrument' || track.type === 'drum' || track.type === 'audio') &&
       mix.audibleChannelIds.has(track.id) &&
-      reachesMaster(track.id),
+      reachesMaster.has(track.id),
+  );
+  if (!options.includeBuses) return sources;
+
+  const fedChannels = new Set(sources.map((track) => track.id));
+  for (const trackId of compiled.plan.topologicalTrackIds) {
+    if (!fedChannels.has(trackId)) continue;
+    for (const { destination } of outgoing.get(trackId) ?? []) {
+      if (destination.type === 'bus' && reachesMaster.has(destination.trackId)) {
+        fedChannels.add(destination.trackId);
+      }
+    }
+  }
+  return project.tracks.filter(
+    (track) => fedChannels.has(track.id),
   );
 }
 
@@ -142,28 +162,39 @@ export function wavFileByteLength(frames: number, bitDepth: 16 | 24): number {
 }
 
 export type StemZipPlan = Readonly<{
-  files: ReadonlyArray<Readonly<{ name: string; byteLength: number; trackId: string }>>;
+  files: ReadonlyArray<Readonly<{ name: string; byteLength: number; trackId: string | null }>>;
   frames: number;
 }>;
 
 /** Size every stem and refuse oversized exports before any audio is rendered. */
-export function planStemZip(project: Project, format: WavFormatOptions): StemZipPlan {
-  const tracks = stemTracks(project);
-  if (tracks.length === 0) {
+export function planStemZip(
+  project: Project,
+  format: WavFormatOptions,
+  options: StemExportOptions = {},
+): StemZipPlan {
+  const tracks = stemTracks(project, options);
+  if (tracks.length === 0 && !options.includeMaster) {
     throw new StemExportError('書き出せるトラックがありません。ミュートやソロの設定を確認してください。');
   }
-  const frames = Math.max(
-    ...tracks.map((track) => planSelectedTrackWavRender(project, track.id, format).frames),
-  );
+  const trackFrames = tracks.map((track) => (
+    track.type === 'bus'
+      ? planBusTrackWavRender(project, track.id, format)
+      : planSelectedTrackWavRender(project, track.id, format)
+  ).frames);
+  const masterFrames = options.includeMaster
+    ? planWavRender(project, undefined, undefined, undefined, format).frames
+    : 0;
+  const frames = Math.max(masterFrames, ...trackFrames);
   const names = stemFileNames(tracks.map((track) => track.name));
   const bitDepth = format.bitDepth ?? 16;
   const byteLength = wavFileByteLength(frames, bitDepth);
-  const files = tracks.map((track, index) => ({
+  const files: Array<StemZipPlan['files'][number]> = tracks.map((track, index) => ({
     name: names[index]!,
     byteLength,
     trackId: track.id,
   }));
-  assertStemZipFits(names, byteLength);
+  if (options.includeMaster) files.unshift({ name: '00_Master.wav', byteLength, trackId: null });
+  assertStemZipFits(files.map((file) => file.name), byteLength);
   assertZipStoreFits(files);
   return { files, frames };
 }
@@ -172,17 +203,22 @@ export function planStemZip(project: Project, format: WavFormatOptions): StemZip
 export async function buildStemZip(
   project: Project,
   format: WavFormatOptions,
-  onProgress: (current: number, total: number) => void = () => undefined,
+  progressOrOptions?: ((current: number, total: number) => void) | StemExportOptions,
+  options = typeof progressOrOptions === 'function' ? {} : progressOrOptions,
 ): Promise<Blob> {
-  const { files, frames } = planStemZip(project, format);
-  return zipStore(files, async (file, index) => {
-    onProgress(index + 1, files.length);
+  const { files, frames } = planStemZip(project, format, options);
+  const busIds = new Set(project.tracks.filter((track) => track.type === 'bus').map((track) => track.id));
+  return zipStore(files, async (_file, index) => {
+    if (typeof progressOrOptions === 'function') progressOrOptions(index + 1, files.length);
     // Let the dialog paint before the next offline graph is built.
     await new Promise<void>((resolve) => setTimeout(resolve, 0));
-    const lease = await renderSelectedTrackToWav(project, files[index]!.trackId, {
-      ...format,
-      minFrames: frames,
-    });
+    const { trackId } = files[index]!;
+    const renderOptions = { ...format, minFrames: frames, normalize: false };
+    const lease = trackId === null
+      ? await renderProjectToWav(project, renderOptions)
+      : busIds.has(trackId)
+        ? await renderBusTrackToWav(project, trackId, renderOptions)
+        : await renderSelectedTrackToWav(project, trackId, renderOptions);
     try {
       return await lease.blob.arrayBuffer();
     } finally {

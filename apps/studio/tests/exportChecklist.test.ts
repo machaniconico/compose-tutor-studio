@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { createDefaultProject, createMidiClip } from '@cts/project-model';
+import { createDefaultProject, createMidiClip, resolveExportRange } from '@cts/project-model';
 import {
   countExportChecklistWarnings,
   evaluateExportChecklist,
@@ -8,6 +8,23 @@ import {
 } from '../src/features/export/exportChecklist';
 
 describe('exportChecklist', () => {
+  it('adds a sharing warning only when the loop exports part of the song', () => {
+    const project = createDefaultProject({ title: 'Range', bpm: 120, lengthBars: 4 });
+    const range = (startBeat: number, endBeat: number) => {
+      const result = resolveExportRange({ enabled: true, startBeat, endBeat }, project.lengthBeats);
+      if (!result.ok) throw new Error(result.message);
+      return result.range;
+    };
+    const base = evaluateExportChecklist(project);
+    expect(evaluateExportChecklist(project, { range: range(0, project.lengthBeats) })).toEqual(base);
+    for (const partial of [range(0, 4), range(4, project.lengthBeats)]) {
+      expect(evaluateExportChecklist(project, { range: partial })).toEqual([
+        ...base,
+        expect.objectContaining({ id: 'exportRange', level: 'warning', advice: expect.stringContaining('曲全体') }),
+      ]);
+    }
+  });
+
   it('returns items in fixed order and flags no warnings for a clean project', () => {
     let p = createDefaultProject({ title: 'Clean Song', bpm: 120, lengthBars: 4 });
     // Ensure every sound track has content and sections are named

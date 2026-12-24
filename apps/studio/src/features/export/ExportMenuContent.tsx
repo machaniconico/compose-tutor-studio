@@ -6,6 +6,7 @@ import { MidiExportError, projectToMidi } from '@cts/midi-io';
 import {
   DEFAULT_MAX_PROJECT_JSON_BYTES,
   ScheduleEventLimitError,
+  type ExportRange,
   type Project,
   resolveExportRange,
   serializeProject,
@@ -33,7 +34,7 @@ import {
 } from './download';
 import { ZipStoreLimitError } from './zipStore';
 import { saveWavRenderLease } from './wavExport';
-import { buildStemZip, StemExportError, stemZipFileName } from './exportStems';
+import { buildStemZip, StemExportError, stemZipFileName, type StemExportOptions } from './exportStems';
 import {
   selectedTrackWavAvailability,
   selectedTrackWavFileName,
@@ -172,7 +173,12 @@ function WavLevelsStatus({
   return message ? <p className="export-menu__hint" role="status">{message}</p> : null;
 }
 
-/** Compact sample rate / bit depth / dither row. Writes its choice into `formatRef`. */
+const WAV_PRESETS = [
+  { label: 'SNS・共有用', sampleRate: 44100, bitDepth: 16, normalize: true },
+  { label: '制作・仕上げ用', sampleRate: 48000, bitDepth: 24, normalize: false },
+] as const;
+
+/** Keep the visible WAV controls and the export handlers in sync. */
 function WavFormatControls({
   formatRef,
   normalizeRef,
@@ -190,68 +196,93 @@ function WavFormatControls({
     setFormat(next);
   };
   return (
-    <div className="export-menu__row export-menu__wav-format">
-      <label>
-        サンプルレート
-        <select
-          value={format.sampleRate}
-          disabled={disabled}
-          onChange={(e) => update({ sampleRate: Number(e.target.value) === 48000 ? 48000 : 44100 })}
-        >
-          <option value={44100}>44.1 kHz</option>
-          <option value={48000}>48 kHz</option>
-        </select>
-      </label>
-      <label>
-        ビット数
-        <select
-          value={format.bitDepth}
-          disabled={disabled}
-          onChange={(e) => update({ bitDepth: Number(e.target.value) === 24 ? 24 : 16 })}
-        >
-          <option value={16}>16 bit</option>
-          <option value={24}>24 bit</option>
-        </select>
-      </label>
-      <label title="16bitに丸める時の量子化ノイズをならします。24bitでは使いません。">
-        <input
-          type="checkbox"
-          checked={format.dither && format.bitDepth === 16}
-          disabled={disabled || format.bitDepth !== 16}
-          onChange={(e) => update({ dither: e.target.checked })}
-        />
-        ディザ
-      </label>
-      <label title="曲全体に同じ音量調整をかけて、約 −14 LUFS にそろえます。音割れを防ぐため上げすぎることはなく、その場合は目標より小さい音になります。">
-        <input
-          type="checkbox"
-          checked={normalize}
-          disabled={disabled}
-          onChange={(e) => {
-            normalizeRef.current = e.target.checked;
-            setNormalize(e.target.checked);
-          }}
-        />
-        音量をそろえる(−14 LUFS)
-      </label>
-    </div>
+    <>
+      <div className="export-menu__row" role="group" aria-label="WAVプリセット">
+        {WAV_PRESETS.map((preset) => (
+          <button
+            key={preset.label}
+            type="button"
+            aria-pressed={format.sampleRate === preset.sampleRate
+              && format.bitDepth === preset.bitDepth && normalize === preset.normalize}
+            disabled={disabled}
+            onClick={() => {
+              update({ sampleRate: preset.sampleRate, bitDepth: preset.bitDepth });
+              normalizeRef.current = preset.normalize;
+              setNormalize(preset.normalize);
+            }}
+          >
+            {preset.label}
+          </button>
+        ))}
+      </div>
+      <div className="export-menu__row export-menu__wav-format">
+        <label>
+          サンプルレート
+          <select
+            value={format.sampleRate}
+            disabled={disabled}
+            onChange={(e) => update({ sampleRate: Number(e.target.value) === 48000 ? 48000 : 44100 })}
+          >
+            <option value={44100}>44.1 kHz</option>
+            <option value={48000}>48 kHz</option>
+          </select>
+        </label>
+        <label>
+          ビット数
+          <select
+            value={format.bitDepth}
+            disabled={disabled}
+            onChange={(e) => update({ bitDepth: Number(e.target.value) === 24 ? 24 : 16 })}
+          >
+            <option value={16}>16 bit</option>
+            <option value={24}>24 bit</option>
+          </select>
+        </label>
+        <label title="16bitに丸める時の量子化ノイズをならします。24bitでは使いません。">
+          <input
+            type="checkbox"
+            checked={format.dither && format.bitDepth === 16}
+            disabled={disabled || format.bitDepth !== 16}
+            onChange={(e) => update({ dither: e.target.checked })}
+          />
+          ディザ
+        </label>
+        <label title="曲全体に同じ音量調整をかけて、約 −14 LUFS にそろえます。音割れを防ぐため上げすぎることはなく、その場合は目標より小さい音になります。">
+          <input
+            type="checkbox"
+            checked={normalize}
+            disabled={disabled}
+            onChange={(e) => {
+              normalizeRef.current = e.target.checked;
+              setNormalize(e.target.checked);
+            }}
+          />
+          音量をそろえる(−14 LUFS)
+        </label>
+      </div>
+    </>
   );
 }
+
+type ExportRangeScope = 'song' | 'loop';
 
 /** 「全体」か「ループ範囲だけ」か。ループが無い時は選べず、理由を表示する。 */
 function ExportRangeControl({
   scopeRef,
+  publishScopeRef,
   unavailableReason,
   disabled,
 }: {
-  scopeRef: MutableRefObject<'song' | 'loop'>;
+  scopeRef: MutableRefObject<ExportRangeScope>;
+  publishScopeRef: MutableRefObject<((scope: ExportRangeScope) => void) | null>;
   unavailableReason: string | null;
   disabled: boolean;
 }) {
   const [scope, setScope] = useState(scopeRef.current);
-  const onChange = (next: 'song' | 'loop') => {
+  const onChange = (next: ExportRangeScope) => {
     scopeRef.current = next;
     setScope(next);
+    publishScopeRef.current?.(next);
   };
   return (
     <div className="export-menu__row export-menu__range">
@@ -273,6 +304,43 @@ function ExportRangeControl({
   );
 }
 
+function StemZipControls({
+  optionsRef,
+  disabled,
+}: {
+  optionsRef: MutableRefObject<Required<StemExportOptions>>;
+  disabled: boolean;
+}) {
+  const [options, setOptions] = useState(optionsRef.current);
+  const update = (key: keyof StemExportOptions, checked: boolean) => {
+    const next = { ...options, [key]: checked };
+    optionsRef.current = next;
+    setOptions(next);
+  };
+  return (
+    <div className="export-menu__row export-menu__wav-format" role="group" aria-label="ステムZIPの追加ファイル">
+      <label>
+        <input
+          type="checkbox"
+          checked={options.includeBuses}
+          disabled={disabled}
+          onChange={(e) => update('includeBuses', e.target.checked)}
+        />
+        Bus トラックを含める
+      </label>
+      <label>
+        <input
+          type="checkbox"
+          checked={options.includeMaster}
+          disabled={disabled}
+          onChange={(e) => update('includeMaster', e.target.checked)}
+        />
+        Master ミックスを含める
+      </label>
+    </div>
+  );
+}
+
 /** Export/import controls loaded only after their dialog opens. */
 export function ExportMenuContent({
   onDone,
@@ -290,14 +358,15 @@ export function ExportMenuContent({
   // single source for export handlers; WavFormatControls owns the visible state.
   const wavFormatRef = useRef<Required<WavFormatOptions>>({ ...DEFAULT_WAV_FORMAT });
   const normalizeRef = useRef(false);
+  const stemOptionsRef = useRef({ includeBuses: false, includeMaster: false });
   const publishLevelsRef = useRef<((message: string | null) => void) | null>(null);
 
   const project = useStore((s) => s.project);
   const loopEnabled = useStore((s) => s.transport.loopEnabled);
   const loopStartBeat = useStore((s) => s.transport.loopStartBeat);
   const loopEndBeat = useStore((s) => s.transport.loopEndBeat);
-  // Like the WAV format, the range choice is dialog-local UI state read at click time.
-  const rangeScopeRef = useRef<'song' | 'loop'>('song');
+  const rangeScopeRef = useRef<ExportRangeScope>('song');
+  const publishRangeScopeRef = useRef<((scope: ExportRangeScope) => void) | null>(null);
   const loopRange = resolveExportRange(
     { enabled: loopEnabled, startBeat: loopStartBeat, endBeat: loopEndBeat },
     project.lengthBeats,
@@ -450,7 +519,7 @@ export function ExportMenuContent({
     const operation = 'stem-zip-export' satisfies ExportOperation;
     if (!beginOperation(operation)) return;
     try {
-      const zip = await buildStemZip(project, { ...wavFormatRef.current });
+      const zip = await buildStemZip(project, { ...wavFormatRef.current }, stemOptionsRef.current);
       const fileName = stemZipFileName(project.title);
       if (isNative) {
         const result = await nativeFileGateway.exportZip(
@@ -742,8 +811,10 @@ export function ExportMenuContent({
                   {renderingStems ? 'ステムを書き出し中…' : 'ステムZIP'}
                 </button>
               </div>
+              <StemZipControls optionsRef={stemOptionsRef} disabled={operationBusy} />
               <ExportRangeControl
                 scopeRef={rangeScopeRef}
+                publishScopeRef={publishRangeScopeRef}
                 unavailableReason={loopRange.ok ? null : loopRange.message}
                 disabled={operationBusy}
               />
@@ -760,7 +831,7 @@ export function ExportMenuContent({
                 選択中: {selectedWav.track?.name ?? 'なし'}。楽器・ドラム・オーディオに対応します。
                 保存済みのミュート／ソロは無視し、下流Bus、センド、エフェクト、オートメーション込みで書き出します。
                 個別WAVを加算しても元のミックスを再現するものではありません。
-                ステムZIPは、ミキサーで鳴らないトラックを除き、全ステムを同じ長さ（最長のテール込み）にそろえ、ノーマライズはしません。
+                ステムZIPは曲全体を書き出します。ミキサーで鳴らないトラックは省き、音量をそろえる設定は使わず、全ファイルを同じ長さにそろえます。
                 {selectedWav.reason ? ` ${selectedWav.reason}` : ''}
               </p>
             </section>
@@ -846,14 +917,40 @@ export function ExportMenuContent({
                 </p>
               </section>
 
-            <ExportChecklistSection project={project} />
+            <ExportChecklistSection
+              project={project}
+              loopRange={loopRange.ok ? loopRange.range : undefined}
+              initialScope={rangeScopeRef.current}
+              publishScopeRef={publishRangeScopeRef}
+            />
             <ExportHistorySection publishRef={publishHistoryRef} />
     </div>
   );
 }
 
-function ExportChecklistSection({ project }: { project: Project }) {
-  const checklistItems = useMemo(() => evaluateExportChecklist(project), [project]);
+function ExportChecklistSection({
+  project,
+  loopRange,
+  initialScope,
+  publishScopeRef,
+}: {
+  project: Project;
+  loopRange: ExportRange | undefined;
+  initialScope: ExportRangeScope;
+  publishScopeRef: MutableRefObject<((scope: ExportRangeScope) => void) | null>;
+}) {
+  const [scope, setScope] = useState(initialScope);
+  useEffect(() => {
+    publishScopeRef.current = setScope;
+    return () => {
+      publishScopeRef.current = null;
+    };
+  }, [publishScopeRef]);
+  const range = scope === 'loop' ? loopRange : undefined;
+  const checklistItems = useMemo(
+    () => evaluateExportChecklist(project, range ? { range } : undefined),
+    [project, range],
+  );
   const warningCount = useMemo(
     () => countExportChecklistWarnings(checklistItems),
     [checklistItems],
