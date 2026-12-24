@@ -161,8 +161,7 @@
 
   .lesson-runner__restart:focus-visible,
   .lesson-runner__mismatch button:focus-visible,
-  .lesson-runner__dim-toggle:focus-visible,
-  .lesson-runner__focus-jump:focus-visible {
+  .lesson-runner__dim-toggle:focus-visible {
     outline: 2px solid var(--accent-strong);
     outline-offset: 2px;
   }
@@ -338,6 +337,93 @@
   }
 
   .lesson-help button:focus-visible {
+    outline: 2px solid var(--focus-ring);
+    outline-offset: 2px;
+  }
+}
+
+@layer components {
+  .lesson-runner__focus-jump {
+    white-space: normal;
+    height: auto;
+    font-size: var(--fs-md);
+  }
+
+  .lesson-runner__short,
+  .lesson-runner__focus-jump,
+  .lesson-runner__why-details summary {
+    color: var(--text);
+    font-weight: 700;
+  }
+
+  .lesson-runner__why-details summary {
+    min-height: 44px;
+    padding-block: 10px;
+    line-height: 1.5;
+    cursor: pointer;
+  }
+
+  .lesson-runner__levels,
+  .lesson-review {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-block: 8px;
+  }
+
+  .lesson-runner__levels button {
+    flex: 1 0 44px;
+  }
+
+  .lesson-review {
+    padding: 8px;
+    border: 1px solid var(--border);
+    background: var(--bg-panel-2);
+    line-height: 1.6;
+  }
+
+  .lesson-review > div {
+    flex: 1 1 10em;
+    overflow-wrap: anywhere;
+  }
+
+  .lesson-review span {
+    display: block;
+    color: var(--text-dim);
+    font-size: var(--fs-sm);
+  }
+
+  .lesson-runner__levels button,
+  .lesson-review button {
+    min-width: 44px;
+    min-height: 44px;
+    padding: 8px;
+    font-size: var(--fs-md);
+    color: var(--text);
+    background: var(--bg-panel-2);
+    border: 1px solid var(--border);
+  }
+
+  .lesson-runner__levels button[aria-pressed='true'],
+  .lesson-review button {
+    color: var(--accent-contrast);
+    background: var(--accent);
+    font-weight: 700;
+  }
+
+  .lesson-runner__levels button:hover,
+  .lesson-review button:hover,
+  .lesson-runner__why-details summary:hover {
+    background: var(--surface-hover);
+    color: var(--text);
+    border-color: var(--learn);
+  }
+
+  .lesson-runner__levels button:focus-visible,
+  .lesson-runner__why-details summary:focus-visible,
+  .lesson-review button:focus-visible,
+  .lesson-runner__focus-jump:focus-visible {
     outline: 2px solid var(--focus-ring);
     outline-offset: 2px;
   }

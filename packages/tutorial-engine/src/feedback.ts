@@ -9,7 +9,15 @@ import {
   type SectionType,
 } from '@cts/project-model';
 import { bestNoteTrack, evaluateProjectPredicate, pitchCoverage, resolvePredicateTracks } from './goals.js';
-import type { GoalContext, ProjectPredicate, TrackRef, TutorialLessonStep } from './types.js';
+import type { GoalContext, ProjectPredicate, TheoryLevel, TrackRef, TutorialLessonStep } from './types.js';
+
+export function resolveStepExplanation(step: TutorialLessonStep, level: TheoryLevel): string {
+  return step.explanationByLevel?.[level]?.trim() || step.explanation;
+}
+
+export function resolveStepInstruction(step: TutorialLessonStep, simpleMode: boolean): string {
+  return (simpleMode ? step.shortInstruction?.trim() : undefined) || step.instruction;
+}
 
 export type PredicateGrade = 'success' | 'close' | 'needs_work';
 

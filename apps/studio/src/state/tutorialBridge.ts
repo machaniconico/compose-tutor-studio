@@ -14,6 +14,7 @@
 
 import type { Project } from '@cts/project-model';
 import {
+  ALL_LESSONS,
   TutorialEngine,
   ReviewQueue,
   assessStuck,
@@ -140,31 +141,42 @@ function syncEngineState(action = false, restart = false): void {
     state.status !== snapshot.engineState?.status || !!projectMismatch !== !!snapshot.projectMismatch ||
     prerequisiteCheck?.ok !== snapshot.prerequisiteCheck?.ok;
   if (reset) resetActivity();
-  const now = Date.now();
-  if (action) lastActionAtMs = now;
+  if (action) lastActionAtMs = Date.now();
   const demoPreviewed = !reset && snapshot.demoPreviewed;
-  let stuckAssessment: StuckAssessment | null = null;
-  clearTimeout(idleTimer);
-  if (!projectMismatch && prerequisiteCheck?.ok) {
-    const mode = getUiPreferences().densityMode === 'simple' ? 'beginner' : 'standard';
-    const idleThresholdMs = mode === 'beginner' ? 30_000 : 45_000;
-    stuckAssessment = assessStuck({
-      stepStartedAtMs, lastActionAtMs, mismatchCount, wrongAnswerCount: state.exerciseAttempts,
-      hintsExhausted: state.hintsExhausted, hasDemo: !!state.currentStep?.demo, demoPreviewed,
-    }, now, { mode, idleThresholdMs });
-    const epoch = reconciliationEpoch;
-    if (!stuckAssessment.stuck) {
-      idleTimer = setTimeout(() => {
-        if (epoch === reconciliationEpoch && state.currentStep === engine?.getState().currentStep) {
-          syncEngineState();
-        }
-      }, Math.min(idleThresholdMs, lastActionAtMs + idleThresholdMs - now));
-    }
-  }
+  const stuckAssessment = !projectMismatch && prerequisiteCheck?.ok
+    ? scheduleAssessment(state, demoPreviewed)
+    : null;
   setSnapshot({
     engineState: state, prerequisiteCheck, projectMismatch, stuckAssessment, demoPreviewed,
     hint: reset ? null : snapshot.hint,
   });
+}
+
+function refreshAssessment(): void {
+  const { engineState, demoPreviewed, projectMismatch, prerequisiteCheck } = snapshot;
+  if (!engineState || projectMismatch || !prerequisiteCheck?.ok) return;
+  setSnapshot({ stuckAssessment: scheduleAssessment(engineState, demoPreviewed) });
+}
+
+function scheduleAssessment(state: EngineState, demoPreviewed: boolean): StuckAssessment {
+  clearTimeout(idleTimer);
+  const now = Date.now();
+  const prefs = getUiPreferences();
+  const mode = prefs.densityMode === 'simple' || prefs.theoryLevel === 'beginner' ? 'beginner' : 'standard';
+  const idleThresholdMs = mode === 'beginner' ? 30_000 : 45_000;
+  const stuckAssessment = assessStuck({
+    stepStartedAtMs, lastActionAtMs, mismatchCount, wrongAnswerCount: state.exerciseAttempts,
+    hintsExhausted: state.hintsExhausted, hasDemo: !!state.currentStep?.demo, demoPreviewed,
+  }, now, { mode, idleThresholdMs });
+  const epoch = reconciliationEpoch;
+  if (!stuckAssessment.stuck) {
+    idleTimer = setTimeout(() => {
+      if (epoch === reconciliationEpoch && state.currentStep === engine?.getState().currentStep) {
+        refreshAssessment();
+      }
+    }, Math.min(idleThresholdMs, lastActionAtMs + idleThresholdMs - now));
+  }
+  return stuckAssessment;
 }
 
 function activeStep() {
@@ -286,6 +298,15 @@ export function resumeToast(id: string): void {
 function applyFeedback(result: FeedbackResult, announcement?: string | null): void {
   const message = announcement === undefined ? result.message : announcement;
   if (!result.advanced) return;
+  if (result.completedLesson && engine) {
+    const { skippedCount, assistedCount } = reviewCounts(engine.toProgress());
+    const { lessonId } = engine.getState();
+    const meta = getReviewMeta(lessonId);
+    if (!skippedCount && !assistedCount && !meta?.autoReconciled) {
+      recordReviewResult(true, lessonId);
+      if (meta) deleteReviewMeta(lessonId);
+    }
+  }
   saveProgress();
   syncEngineState();
   if (message) {
@@ -330,22 +351,21 @@ function reconcileStateBackedGoals(projectOnly = false): boolean {
   let announcement: string | null | undefined;
 
   while (engine.getState().status === 'inProgress') {
-    if (!prerequisites(engine.getState())?.ok) break;
+    const state = engine.getState();
+    if (!prerequisites(state)?.ok) break;
+    const stepId = state.currentStep?.id;
     const projectResult = engine.reconcileProject(useStore.getState().project);
-    if (projectResult.advanced) {
-      finalResult = projectResult;
-      announcement = undefined;
-      if (projectResult.completedLesson) break;
-      continue;
-    }
+    const result = projectResult.advanced ? projectResult : projectOnly ? null : reconcileScaleSnapGoal();
+    if (!result?.advanced) break;
 
-    if (projectOnly) break;
-    const scaleSnapResult = reconcileScaleSnapGoal();
-    if (!scaleSnapResult) break;
-    finalResult = scaleSnapResult;
-    announcement =
+    const meta = getReviewMeta(state.lessonId);
+    if (stepId && meta && !meta.autoReconciled && meta.pendingStepIds.includes(stepId)) {
+      setReviewMeta(state.lessonId, { ...meta, autoReconciled: true });
+    }
+    finalResult = result;
+    announcement = projectResult.advanced ? undefined :
       'スケールスナップは現在の設定ですでにオンのため、この手順は完了しました。';
-    if (scaleSnapResult.completedLesson) break;
+    if (result.completedLesson) break;
   }
 
   if (!finalResult) return false;
@@ -404,9 +424,23 @@ export function startLesson(lessonId: string, options: StartLessonOptions = {}):
   const lesson = getLessonById(lessonId);
   if (!lesson) return;
 
+  const previousSaved = loadProgress(lessonId);
+  const resume = !options.restart && previousSaved?.status === 'inProgress' ? previousSaved : undefined;
+  if (!resume) {
+    // A fresh pass replaces saved outcomes, including when reopening a completed lesson.
+    const pending = new Set(getReviewMeta(lessonId)?.pendingStepIds);
+    for (const [stepId, { outcome }] of Object.entries(previousSaved?.stepOutcomes ?? {})) {
+      if (outcome === 'assisted' || outcome === 'skipped') pending.add(stepId);
+    }
+    if (pending.size) {
+      if (!getReviewQueueRecords().some(record => record.lessonId === lessonId && !record.lastCorrect)) {
+        recordReviewResult(false, lessonId);
+      }
+      setReviewMeta(lessonId, { pendingStepIds: [...pending], autoReconciled: false });
+    }
+  }
+
   engine = new TutorialEngine();
-  const saved = options.restart ? null : loadProgress(lessonId);
-  const resume = saved?.status === 'inProgress' ? saved : undefined;
   // Before saved progress v2, reaching the final tempo check only required
   // a BPM in range. Honor that contract when migrating a pending old check.
   const project = useStore.getState().project;
@@ -426,7 +460,7 @@ export function startLesson(lessonId: string, options: StartLessonOptions = {}):
   if (unsubscribeEvents) unsubscribeEvents();
   if (unsubscribeProject) unsubscribeProject();
   unsubscribePreferences?.();
-  unsubscribePreferences = subscribeUiPreferences(() => syncEngineState());
+  unsubscribePreferences = subscribeUiPreferences(refreshAssessment);
   unsubscribeEvents = subscribeAppEvents((event) => {
     handleAppEvent(event, useStore.getState().project);
   });
@@ -592,11 +626,61 @@ export function applyStepDemo(): boolean {
   // Discard the normal post-commit reconciliation, including scale-snap events.
   reconciliationEpoch++;
   const result = engine.markAssisted(step.id);
+  if (result.advanced) queueReviewStep(engine.getState().lessonId, step.id);
   if (!reconcileStateBackedGoals(true)) applyFeedback(result);
   return result.advanced;
 }
 
 const REVIEW_KEY = 'cts.tutorial.reviewQueue';
+
+const REVIEW_META_KEY = 'cts.tutorial.reviewMeta';
+
+type ReviewRetryMeta = { pendingStepIds: string[]; autoReconciled: boolean };
+type ReviewMetaMap = Record<string, ReviewRetryMeta>;
+
+function loadReviewMetaMap(): ReviewMetaMap {
+  try {
+    const parsed: unknown = JSON.parse(getStorage()?.getItem(REVIEW_META_KEY) ?? '{}');
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    return Object.fromEntries(Object.entries(parsed).filter(([, meta]) =>
+      typeof meta?.autoReconciled === 'boolean' && Array.isArray(meta.pendingStepIds) &&
+      meta.pendingStepIds.every((id: unknown) => typeof id === 'string'),
+    ));
+  } catch {
+    return {};
+  }
+}
+
+function saveReviewMetaMap(map: ReviewMetaMap): void {
+  if (areRendererStorageWritesFenced()) return;
+  try {
+    getStorage()?.setItem(REVIEW_META_KEY, JSON.stringify(map));
+  } catch {
+    pushToast('復習する手順を保存できませんでした。', 'error');
+  }
+}
+
+function getReviewMeta(lessonId: string): ReviewRetryMeta | undefined {
+  return loadReviewMetaMap()[lessonId];
+}
+
+function setReviewMeta(lessonId: string, meta: ReviewRetryMeta): void {
+  saveReviewMetaMap({ ...loadReviewMetaMap(), [lessonId]: meta });
+}
+
+function deleteReviewMeta(lessonId: string): void {
+  const map = loadReviewMetaMap();
+  delete map[lessonId];
+  saveReviewMetaMap(map);
+}
+
+function queueReviewStep(lessonId: string, stepId: string): void {
+  const meta = getReviewMeta(lessonId);
+  const pending = new Set(meta?.pendingStepIds);
+  pending.add(stepId);
+  setReviewMeta(lessonId, { pendingStepIds: [...pending], autoReconciled: meta?.autoReconciled ?? false });
+  recordReviewResult(false, lessonId);
+}
 
 export function getReviewQueueRecords(): ReviewRecord[] {
   try {
@@ -610,21 +694,58 @@ export function getReviewQueueRecords(): ReviewRecord[] {
   }
 }
 
-export function skipCurrentStep(): void {
-  if (!engine || !activeStep() || !activeLessonId) return;
-  const result = engine.skipStep();
-  if (!result.advanced) return;
-  // ReviewQueue schedules lessons. The exact skipped steps live in stepOutcomes.
-  if (!areRendererStorageWritesFenced()) {
-    const queue = new ReviewQueue();
-    queue.fromSnapshot(getReviewQueueRecords());
-    queue.recordResult(activeLessonId, false);
-    try {
-      getStorage()?.setItem(REVIEW_KEY, JSON.stringify(queue.toSnapshot()));
-    } catch {
-      pushToast('復習リストを保存できませんでした。', 'error');
+export type ReviewQueueItem = {
+  lessonId: string;
+  lessonTitle: string;
+  skippedCount: number;
+  assistedCount: number;
+  nextReviewAt: string | null;
+  isDue: boolean;
+};
+
+function reviewCounts(progress: SavedProgress | null) {
+  const steps = Object.values(progress?.stepOutcomes ?? {});
+  return {
+    skippedCount: steps.filter(step => step.outcome === 'skipped').length,
+    assistedCount: steps.filter(step => step.outcome === 'assisted').length,
+  };
+}
+
+export function getReviewItems(now = new Date()): ReviewQueueItem[] {
+  const records = new Map(getReviewQueueRecords().map(record => [record.lessonId, record]));
+  const items: ReviewQueueItem[] = [];
+  for (const { id, title } of ALL_LESSONS) {
+    const record = records.get(id);
+    const counts = reviewCounts(loadProgress(id));
+    const nextReviewAt = record?.nextReviewAt ?? null;
+    const isDue = nextReviewAt !== null && Date.parse(nextReviewAt) <= now.getTime();
+    if (counts.skippedCount || counts.assistedCount || record?.lastCorrect === false || isDue) {
+      items.push({ lessonId: id, lessonTitle: title, ...counts, nextReviewAt, isDue });
     }
   }
+  return items;
+}
+
+function recordReviewResult(correct: boolean, lessonId = activeLessonId): void {
+  if (!lessonId || areRendererStorageWritesFenced()) return;
+  const records = getReviewQueueRecords();
+  if (correct && !records.some(record => record.lessonId === lessonId)) return;
+  const queue = new ReviewQueue();
+  queue.fromSnapshot(records);
+  queue.recordResult(lessonId, correct);
+  try {
+    getStorage()?.setItem(REVIEW_KEY, JSON.stringify(queue.toSnapshot()));
+  } catch {
+    pushToast('復習リストを保存できませんでした。', 'error');
+  }
+}
+
+export function skipCurrentStep(): void {
+  const step = activeStep();
+  if (!engine || !step || !activeLessonId) return;
+  const result = engine.skipStep();
+  if (!result.advanced) return;
+  queueReviewStep(activeLessonId, step.id);
   reconciliationEpoch++;
   if (!reconcileStateBackedGoals(true)) applyFeedback(result);
 }

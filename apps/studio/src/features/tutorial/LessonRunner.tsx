@@ -6,6 +6,8 @@
 import {
   explainGoal,
   getLessonById,
+  resolveStepExplanation,
+  resolveStepInstruction,
   type PredicateGrade,
   type TutorialLessonStep,
 } from '@cts/tutorial-engine';
@@ -30,7 +32,9 @@ const GRADE_LABELS: Record<PredicateGrade, string> = {
 export function LessonRunner() {
   const { engineState, prerequisiteCheck, projectMismatch } = useTutorialBridge();
   const project = useStore((s) => s.project);
-  const dimming = useUiPreferences().lessonFocusDimming !== false;
+  const { lessonFocusDimming, densityMode, theoryLevel = 'standard' } = useUiPreferences();
+  const simple = densityMode === 'simple';
+  const dimming = lessonFocusDimming !== false;
   if (!engineState || engineState.status === 'idle') return null;
 
   const lesson = getLessonById(engineState.lessonId);
@@ -55,6 +59,23 @@ export function LessonRunner() {
     >
       最初からやり直す
     </button>
+  );
+  const explanation = step && (
+    <>
+      <div className="lesson-runner__levels" role="group" aria-label="解説のくわしさ">
+        {([['beginner', '入門'], ['standard', '標準'], ['advanced', '発展']] as const).map(([level, label]) => (
+          <button
+            key={level}
+            type="button"
+            aria-pressed={level === theoryLevel}
+            onClick={() => setUiPreferences({ theoryLevel: level })}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+      <p><TermText text={resolveStepExplanation(step, theoryLevel)} /></p>
+    </>
   );
   const focusTarget = step ? resolveStepFocusTarget(step, engineState.stepIndex) : null;
 
@@ -133,14 +154,23 @@ export function LessonRunner() {
 
           <div className="lesson-runner__block">
             <span className="lesson-runner__label">やること</span>
-            <p>{step.instruction}</p>
+            <p className={simple ? 'lesson-runner__short' : undefined}>
+              {resolveStepInstruction(step, simple)}
+            </p>
           </div>
 
           <div className="lesson-runner__block lesson-runner__why">
-            <span className="lesson-runner__label">なぜ？</span>
-            <p>
-              <TermText text={step.explanation} />
-            </p>
+            {simple ? (
+              <details key={step.id} className="lesson-runner__why-details">
+                <summary>なぜ？</summary>
+                {explanation}
+              </details>
+            ) : (
+              <>
+                <span className="lesson-runner__label">なぜ？</span>
+                {explanation}
+              </>
+            )}
           </div>
 
           {focusTarget ? (

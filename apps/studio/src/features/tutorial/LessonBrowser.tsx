@@ -9,10 +9,12 @@ import {
   type TutorialLesson,
 } from '@cts/tutorial-engine';
 import {
+  getReviewItems,
   lessonSavedStep,
   lessonStatus,
   startLesson,
 } from '../../state/tutorialBridge';
+import { useTutorialBridge } from './useTutorialBridge';
 import './learningPolish.css';
 
 const STATUS_LABEL: Record<LessonStatus, string> = {
@@ -23,9 +25,37 @@ const STATUS_LABEL: Record<LessonStatus, string> = {
 
 /** Browse courses and lessons; start/resume on click. */
 export function LessonBrowser() {
+  useTutorialBridge();
+  const reviews = getReviewItems();
   return (
     <div className="lesson-browser">
       <p className="panel-section__title">レッスン一覧</p>
+      {reviews.length > 0 && (
+        <section className="course-card" aria-labelledby="lesson-review-title">
+          <h3 id="lesson-review-title" className="course-card__title">あとで復習する</h3>
+          <ul className="lesson-list">
+            {reviews.map(item => (
+              <li key={item.lessonId} className="lesson-review">
+                <div>
+                  <strong>{item.lessonTitle}</strong>
+                  <span>
+                    {item.skippedCount || item.assistedCount
+                      ? `スキップ ${item.skippedCount}・お手本 ${item.assistedCount}`
+                      : item.isDue ? '復習の時期です' : '復習中'}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  aria-label={`${item.lessonTitle}を復習する`}
+                  onClick={() => startLesson(item.lessonId, { restart: true })}
+                >
+                  復習する
+                </button>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
       {ALL_COURSES.map((course) => {
         const lessons = course.lessonIds
           .map((id) => getLessonById(id))

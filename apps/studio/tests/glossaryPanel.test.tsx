@@ -18,15 +18,15 @@ beforeAll(async () => {
   ({ GLOSSARY } = await import('../src/features/tutorial/glossary'));
 });
 
-/** Open basic-1 on its quiz step (step 3), the first step with an exercise. */
-function openQuizStep() {
+function openLessonStep(lessonId: string, currentStep: number) {
   act(() => {
     bridge.__resetBridgeForTest();
     localStorage.clear();
-    bridge.startLesson('basic-1');
-    const saved = bridge.loadProgress('basic-1');
-    localStorage.setItem('cts.tutorial.basic-1', JSON.stringify({ ...saved, currentStep: 2, stepId: 'basic-1-s3' }));
-    bridge.startLesson('basic-1');
+    bridge.startLesson(lessonId);
+    const saved = bridge.loadProgress(lessonId);
+    const stepId = `${lessonId}-s${currentStep + 1}`;
+    localStorage.setItem(`cts.tutorial.${lessonId}`, JSON.stringify({ ...saved, currentStep, stepId }));
+    bridge.startLesson(lessonId);
   });
 }
 
@@ -73,7 +73,7 @@ describe('Term', () => {
 
 describe('TutorialPanel', () => {
   it('wraps glossary terms in the lesson explanation with a working tooltip', () => {
-    openQuizStep();
+    openLessonStep('basic-4', 4);
     render(<TutorialPanel />);
     const why = document.querySelector('.lesson-runner__why')!;
     const term = within(why as HTMLElement).getByText('コード');
@@ -83,7 +83,7 @@ describe('TutorialPanel', () => {
   });
 
   it('keeps a partly answered exercise while the glossary is open', () => {
-    openQuizStep();
+    openLessonStep('basic-1', 2);
     render(<TutorialPanel />);
     fireEvent.click(screen.getAllByRole('radio')[1]!);
 

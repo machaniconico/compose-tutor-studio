@@ -22,6 +22,7 @@ export type { Project };
 // ─── Course / Lesson ──────────────────────────────────────────────────────────
 
 export type TutorialLessonLevel = 'basic' | 'compose' | 'advanced';
+export type TheoryLevel = 'beginner' | 'standard' | 'advanced';
 
 export interface Course {
   id: string;
@@ -56,8 +57,12 @@ export interface TutorialLessonStep {
   title: string;
   /** Japanese: tells the user what to do in the app */
   instruction: string;
+  /** Japanese: a one-sentence action for simple display mode */
+  shortInstruction?: string;
   /** Japanese: explains the musical "why" */
   explanation: string;
+  /** Japanese: optional explanations tailored to each theory level */
+  explanationByLevel?: Partial<Record<TheoryLevel, string>>;
   goal: StepGoal;
   hints: string[];
   exercise?: Exercise;

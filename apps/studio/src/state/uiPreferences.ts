@@ -1,3 +1,4 @@
+import type { TheoryLevel } from '@cts/tutorial-engine';
 import { useSyncExternalStore } from 'react';
 import { areRendererStorageWritesFenced } from '../platform/rendererStorageFence';
 
@@ -10,6 +11,8 @@ export type UiPreferences = Readonly<{
   theme: UiTheme;
   fontScale: UiFontScale;
   densityMode: UiDensityMode;
+  /** 未設定は標準。 */
+  theoryLevel?: TheoryLevel;
   /** チュートリアルの「集中ハイライト」(非対象の減光)。未設定はオン。 */
   lessonFocusDimming?: boolean;
 }>;
@@ -25,6 +28,10 @@ export const DEFAULT_UI_PREFERENCES: UiPreferences = {
 const VALID_THEMES: readonly UiTheme[] = ['system', 'dark', 'light', 'high-contrast'];
 const VALID_FONT_SCALES: readonly UiFontScale[] = ['standard', 'large', 'xlarge'];
 const VALID_DENSITY_MODES: readonly UiDensityMode[] = ['standard', 'simple'];
+
+function isValidTheoryLevel(value: unknown): value is TheoryLevel {
+  return value === 'beginner' || value === 'standard' || value === 'advanced';
+}
 
 function isValidTheme(value: unknown): value is UiTheme {
   return typeof value === 'string' && VALID_THEMES.includes(value as UiTheme);
@@ -62,6 +69,7 @@ export function parseUiPreferences(raw: string | null): UiPreferences {
       densityMode: isValidDensityMode(record.densityMode)
         ? record.densityMode
         : DEFAULT_UI_PREFERENCES.densityMode,
+      ...(isValidTheoryLevel(record.theoryLevel) ? { theoryLevel: record.theoryLevel } : {}),
       ...(typeof record.lessonFocusDimming === 'boolean'
         ? { lessonFocusDimming: record.lessonFocusDimming }
         : {}),
@@ -138,6 +146,9 @@ export function getUiPreferences(): UiPreferences {
 }
 
 export function setUiPreferences(patch: Partial<UiPreferences>): UiPreferences {
+  const theoryLevel = isValidTheoryLevel(patch.theoryLevel)
+    ? patch.theoryLevel
+    : currentPreferences.theoryLevel;
   const next: UiPreferences = {
     theme: isValidTheme(patch.theme) ? patch.theme : currentPreferences.theme,
     fontScale: isValidFontScale(patch.fontScale)
@@ -146,6 +157,7 @@ export function setUiPreferences(patch: Partial<UiPreferences>): UiPreferences {
     densityMode: isValidDensityMode(patch.densityMode)
       ? patch.densityMode
       : currentPreferences.densityMode,
+    ...(theoryLevel ? { theoryLevel } : {}),
     ...(typeof (patch.lessonFocusDimming ?? currentPreferences.lessonFocusDimming) === 'boolean'
       ? {
           lessonFocusDimming:

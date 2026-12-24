@@ -73,6 +73,7 @@ export type {
   StepDemo,
   StepGoal,
   StepOutcomeKind,
+  TheoryLevel,
   TrackAddedPayload,
   TrackVolumeChangedPayload,
   TransportPlayedPayload,
@@ -93,6 +94,8 @@ export {
 export {
   explainPredicate,
   explainGoal,
+  resolveStepExplanation,
+  resolveStepInstruction,
   type StepStatus,
   type PredicateFeedback,
   type PredicateGrade,
