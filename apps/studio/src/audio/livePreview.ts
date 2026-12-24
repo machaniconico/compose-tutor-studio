@@ -1,4 +1,4 @@
-// Audition (preview) of single notes and chords: ephemeral audio only.
+// Audition (preview) of notes, chords, and drum hits: ephemeral audio only.
 //
 // Preview never touches the project, undo history, or the playback schedule.
 // Voices go through their own bus into the engine's master input, so they work
@@ -6,9 +6,10 @@
 // (the synth then guarantees its note-off), the number of concurrent voices is
 // capped, and a new chord preview cancels the previous one.
 
-import type { ChordEvent, InstrumentConfig, Project } from '@cts/project-model';
+import type { ChordEvent, DrumLane, InstrumentConfig, Project } from '@cts/project-model';
 import { findChordTrack, realizeChordPitches } from '@cts/project-model';
 import { useStore } from '../state/store';
+import { DrumVoiceManager } from './drums';
 import { getAudioEngine } from './engine';
 import { SynthVoiceManager, resolveSynthPatch, type SynthVoiceHandle } from './synth';
 import { SYNTH_OSCILLATOR_STOP_PAD_SECONDS } from './voiceTiming';
@@ -60,12 +61,13 @@ function heldEnvelope(instrument: InstrumentConfig | undefined) {
 
 export type PreviewTarget = { context: BaseAudioContext; master: AudioNode };
 
-/** Owns the preview bus and one voice manager (the track being auditioned). */
+/** Owns the preview bus and its synth and drum voices. */
 export class LivePreview {
   private bus: GainNode | null = null;
   private busContext: BaseAudioContext | null = null;
   private synth: SynthVoiceManager | null = null;
   private synthInstrument: InstrumentConfig | undefined;
+  private drums: DrumVoiceManager | null = null;
   /** Bumped by every cancel/start so a start that awaited audio init can detect it is stale. */
   private epoch = 0;
   /** Held live notes by key id, and ids still waiting for audio init. */
@@ -93,16 +95,10 @@ export class LivePreview {
     const epoch = this.epoch;
     const { context, master } = await this.getTarget();
     if (epoch !== this.epoch || !this.isAllowed()) return;
-    if (!this.bus || this.busContext !== context) {
-      this.disposeSynth();
-      const bus = context.createGain();
-      bus.connect(master);
-      this.bus = bus;
-      this.busContext = context;
-    }
+    const bus = this.ensureBus(context, master);
     if (!this.synth || this.synthInstrument !== instrument) {
       this.disposeSynth();
-      this.synth = new SynthVoiceManager(context, this.bus, instrument, MAX_PREVIEW_VOICES);
+      this.synth = new SynthVoiceManager(context, bus, instrument, MAX_PREVIEW_VOICES);
       this.synthInstrument = instrument;
     }
     const now = context.currentTime;
@@ -110,6 +106,15 @@ export class LivePreview {
     for (const pitch of valid) {
       this.synth.noteOn(pitch, now, fitted.hold, PREVIEW_VELOCITY, { envelope: fitted.envelope });
     }
+  }
+
+  async playDrum(lane: DrumLane): Promise<void> {
+    const epoch = this.epoch;
+    const { context, master } = await this.getTarget();
+    if (epoch !== this.epoch || !this.isAllowed()) return;
+    const bus = this.ensureBus(context, master);
+    this.drums ??= new DrumVoiceManager(context, bus);
+    this.drums.trigger(lane, context.currentTime, PREVIEW_VELOCITY);
   }
 
   /**
@@ -141,16 +146,10 @@ export class LivePreview {
       return;
     }
     const { context, master } = target;
-    if (!this.bus || this.busContext !== context) {
-      this.disposeSynth();
-      const bus = context.createGain();
-      bus.connect(master);
-      this.bus = bus;
-      this.busContext = context;
-    }
+    const bus = this.ensureBus(context, master);
     if (!this.synth || this.synthInstrument !== instrument) {
       this.disposeSynth();
-      this.synth = new SynthVoiceManager(context, this.bus, instrument, MAX_PREVIEW_VOICES);
+      this.synth = new SynthVoiceManager(context, bus, instrument, MAX_PREVIEW_VOICES);
       this.synthInstrument = instrument;
     }
     const held = heldEnvelope(instrument);
@@ -182,12 +181,29 @@ export class LivePreview {
     this.held.clear();
     const ctx = this.busContext;
     if (this.synth && ctx) this.synth.releaseAll(ctx.currentTime);
+    this.disposeDrums();
   }
 
   /** Cancel and tear the graph down (unmount). */
   dispose(): void {
     this.cancel();
     this.disposeSynth();
+    this.disconnectBus();
+  }
+
+  private ensureBus(context: BaseAudioContext, master: AudioNode): GainNode {
+    if (this.bus && this.busContext === context) return this.bus;
+    this.disposeSynth();
+    this.disposeDrums();
+    this.disconnectBus();
+    const bus = context.createGain();
+    bus.connect(master);
+    this.bus = bus;
+    this.busContext = context;
+    return bus;
+  }
+
+  private disconnectBus(): void {
     try {
       this.bus?.disconnect();
     } catch {
@@ -195,6 +211,11 @@ export class LivePreview {
     }
     this.bus = null;
     this.busContext = null;
+  }
+
+  private disposeDrums(): void {
+    this.drums?.dispose();
+    this.drums = null;
   }
 
   private disposeSynth(): void {
@@ -241,10 +262,22 @@ export function instrumentForChords(project: Project): InstrumentConfig | undefi
   return findChordTrack(project)?.instrument;
 }
 
-function run(promise: Promise<void>): void {
+function run(promise: Promise<unknown>): void {
   promise.catch(() => {
     // Audio may be unavailable or blocked; preview is best effort.
   });
+}
+
+/** Start the audio context from the gesture that queues a timed preview. */
+export function preparePreview(): boolean {
+  if (typeof AudioContext !== 'function') return false;
+  run(getAudioEngine().ensureContext());
+  return true;
+}
+
+export function previewDrum(lane: DrumLane): void {
+  if (!canPreview()) return;
+  run(shared().playDrum(lane));
 }
 
 export function previewNote(instrument: InstrumentConfig | undefined, pitch: number): void {

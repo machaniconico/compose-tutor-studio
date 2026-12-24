@@ -6,15 +6,18 @@ import * as livePreview from './livePreview';
 import {
   isProgressionPreviewing, previewChordProgression, stopProgressionPreview, subscribeProgressionPreview,
 } from './progressionPreview';
+import { DRUM_SOURCE_STOP_SECONDS } from './voiceTiming';
 
 function canAuditionDemo(): boolean {
   const { transport, midiRecordingActive } = useStore.getState();
   return transport.phase === 'stopped' && !midiRecordingActive && livePreview.canPreview();
 }
 
-/** Returns the cancellation handle for this audition only. */
-export function startDemoPreview(project: Project, demo: StepDemo, ended: () => void) {
-  if (demo.kind === 'drumPattern' || !canAuditionDemo()) return null;
+/** Returns an audition-specific cancellation handle, or a reason it could not start. */
+export function startDemoPreview(
+  project: Project, demo: StepDemo, ended: () => void,
+): (() => void) | 'audioUnavailable' | null {
+  if (!canAuditionDemo()) return null;
 
   let active = true;
   let cancelPlayback: () => void;
@@ -46,21 +49,34 @@ export function startDemoPreview(project: Project, demo: StepDemo, ended: () => 
       if (isProgressionPreviewing(id)) stopProgressionPreview();
     };
   } else {
-    if (!demo.notes.length) return null;
+    if (demo.kind === 'drumPattern' ? !demo.steps.length : !demo.notes.length) return null;
+    if (demo.kind === 'drumPattern' && !livePreview.preparePreview()) return 'audioUnavailable';
     stopProgressionPreview();
-    const instrument = demoTrack(project, demo.trackRole)?.instrument;
     const bpm = Number.isFinite(project.bpm) && project.bpm > 0 ? project.bpm : 120;
     const beatMs = 60_000 / bpm;
     const timers: ReturnType<typeof setTimeout>[] = [];
-    for (const note of demo.notes) {
-      const play = () => {
-        if (active) livePreview.previewNote(instrument, note.pitch);
-      };
-      if (note.startBeat === 0) play();
-      else timers.push(setTimeout(play, note.startBeat * beatMs));
+    let endMs = 0;
+    if (demo.kind === 'drumPattern') {
+      for (const step of demo.steps) {
+        const delayMs = step.stepIndex * (beatMs / 4);
+        timers.push(setTimeout(() => {
+          if (active) livePreview.previewDrum(step.lane);
+        }, delayMs));
+        endMs = Math.max(endMs, delayMs + DRUM_SOURCE_STOP_SECONDS[step.lane] * 1000);
+      }
+    } else {
+      const instrument = demoTrack(project, demo.trackRole)?.instrument;
+      for (const note of demo.notes) {
+        const delayMs = note.startBeat * beatMs;
+        const play = () => {
+          if (active) livePreview.previewNote(instrument, note.pitch);
+        };
+        if (delayMs === 0) play();
+        else timers.push(setTimeout(play, delayMs));
+        endMs = Math.max(endMs, delayMs + livePreview.NOTE_PREVIEW_SECONDS * 1000);
+      }
     }
-    const last = Math.max(...demo.notes.map(n => n.startBeat));
-    timers.push(setTimeout(finish, last * beatMs + livePreview.NOTE_PREVIEW_SECONDS * 1000));
+    timers.push(setTimeout(finish, endMs));
     cancelPlayback = () => {
       timers.forEach(clearTimeout);
       livePreview.stopPreview();

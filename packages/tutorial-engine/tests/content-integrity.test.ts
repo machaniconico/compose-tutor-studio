@@ -3,7 +3,6 @@ import { assert, describe, expect, it } from 'vitest';
 import {
   ALL_COURSES,
   ALL_LESSONS,
-  BASIC_LESSONS,
   checkRequires,
   explainGoal,
   getLessonById,
@@ -118,7 +117,7 @@ describe('content integrity', () => {
     });
   }
 
-  it.each(BASIC_LESSONS.flatMap((lesson) => lesson.steps))('$id has all basic-course display text', (step) => {
+  it.each(allSteps)('$id has a short instruction and explanations for every level', (step) => {
     expectNonBlank(step.shortInstruction, 'shortInstruction');
     for (const level of theoryLevels) {
       expectNonBlank(step.explanationByLevel?.[level], `explanationByLevel.${level}`);

@@ -591,16 +591,23 @@ export function previewStepDemo(): void {
   const demo = activeStep()?.demo;
   if (!demo) return;
   stopStepDemoPreview();
+  const { project, transport } = useStore.getState();
+  if (transport.phase !== 'stopped') {
+    pushToast('再生中は試聴できません。再生を止めてからお試しください。');
+    return;
+  }
   const epoch = reconciliationEpoch;
-  const cancel = startDemoPreview(useStore.getState().project, demo, () => {
+  const cancel = startDemoPreview(project, demo, () => {
     if (epoch !== reconciliationEpoch || cancelPreview !== cancel) return;
     cancelPreview = null;
     setSnapshot({ demoPreviewing: false });
   });
+  if (cancel === 'audioUnavailable') {
+    pushToast('この環境では音声を再生できないため、ドラムのお手本を試聴できません。');
+    return;
+  }
   if (!cancel) {
-    pushToast(demo.kind === 'drumPattern'
-      ? 'ドラムのお手本はまだ試聴できません。'
-      : '今は試聴できません。録音や保存が終わってからお試しください。');
+    pushToast('今は試聴できません。録音や保存が終わってからお試しください。');
     return;
   }
   cancelPreview = cancel;

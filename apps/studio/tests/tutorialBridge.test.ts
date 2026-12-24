@@ -1,4 +1,4 @@
-import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { installLocalStorage } from './localStorageStub';
 import { getLessonById, type AppEvent } from '@cts/tutorial-engine';
 import { MAX_TRACK_EFFECTS } from '@cts/project-model';
@@ -10,6 +10,7 @@ import {
 // The store + bridge read localStorage at import time, so install the stub
 // before importing them (mirrors store.test.ts).
 let bridge: typeof import('../src/state/tutorialBridge');
+let livePreview: typeof import('../src/audio/livePreview');
 let appEvents: typeof import('../src/state/appEvents');
 let useStore: typeof import('../src/state/store')['useStore'];
 let addChordWithAnalysis: typeof import('../src/state/editorActions')['addChordWithAnalysis'];
@@ -18,6 +19,7 @@ let addTrackEffect: typeof import('../src/state/editorActions')['addTrackEffect'
 beforeAll(async () => {
   installLocalStorage();
   bridge = await import('../src/state/tutorialBridge');
+  livePreview = await import('../src/audio/livePreview');
   appEvents = await import('../src/state/appEvents');
   ({ useStore } = await import('../src/state/store'));
   ({ addChordWithAnalysis, addTrackEffect } = await import('../src/state/editorActions'));
@@ -54,6 +56,78 @@ const chorusSection = {
 async function flushProjectReconciliation(): Promise<void> {
   await new Promise<void>((resolve) => queueMicrotask(resolve));
 }
+
+describe('tutorialBridge demo preview', () => {
+  afterEach(() => {
+    bridge.stopStepDemoPreview();
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  it.each(['cancel', 'transport start', 'blur', 'hidden', 'completion'] as const)(
+    'stops the drum demo on %s', (reason) => {
+      bridge.startLesson('compose-2');
+      const { project, transport } = useStore.getState();
+      const secondHitMs = Math.floor(2 * 60_000 / project.bpm);
+      const visibility = Object.assign(new EventTarget(), { hidden: false });
+      vi.stubGlobal('window', new EventTarget());
+      vi.stubGlobal('document', visibility);
+      vi.useFakeTimers();
+      vi.spyOn(livePreview, 'preparePreview').mockReturnValue(true);
+      const playDrum = vi.spyOn(livePreview, 'previewDrum').mockImplementation(() => {});
+      const stopAudio = vi.spyOn(livePreview, 'stopPreview');
+
+      bridge.previewStepDemo();
+      expect(bridge.getBridgeSnapshot()).toMatchObject({
+        demoPreviewed: true, demoPreviewing: true, toasts: [],
+      });
+      vi.advanceTimersByTime(secondHitMs - 1);
+      expect(playDrum.mock.calls).toEqual([['kick']]);
+
+      try {
+        switch (reason) {
+          case 'cancel': bridge.stopStepDemoPreview(); break;
+          case 'transport start': useStore.setState({ transport: { ...transport, phase: 'starting' } }); break;
+          case 'blur': window.dispatchEvent(new Event('blur')); break;
+          case 'hidden':
+            visibility.hidden = true;
+            visibility.dispatchEvent(new Event('visibilitychange'));
+            break;
+          case 'completion':
+            vi.advanceTimersByTime(1);
+            expect(playDrum.mock.calls).toEqual([['kick'], ['kick']]);
+            expect(bridge.getBridgeSnapshot().demoPreviewing).toBe(true);
+            vi.advanceTimersByTime(350);
+            break;
+        }
+        expect(bridge.getBridgeSnapshot().demoPreviewing).toBe(false);
+        expect(stopAudio).toHaveBeenCalledOnce();
+        vi.advanceTimersByTime(2_000);
+        expect(playDrum).toHaveBeenCalledTimes(reason === 'completion' ? 2 : 1);
+      } finally {
+        if (reason === 'transport start') useStore.setState({ transport });
+      }
+    },
+  );
+
+  it.each(['starting', 'playing'] as const)('shows playback guidance while transport is %s', (phase) => {
+    bridge.startLesson('basic-1');
+    const { transport } = useStore.getState();
+    useStore.setState({ transport: { ...transport, phase } });
+    try {
+      bridge.previewStepDemo();
+
+      const snapshot = bridge.getBridgeSnapshot();
+      expect(snapshot.toasts.map(({ message }) => message)).toEqual([
+        '再生中は試聴できません。再生を止めてからお試しください。',
+      ]);
+      expect(snapshot).toMatchObject({ demoPreviewed: false, demoPreviewing: false });
+    } finally {
+      useStore.setState({ transport });
+    }
+  });
+});
 
 describe('tutorialBridge event flow', () => {
   it('does not advance for an effect candidate rejected at the codec limit', () => {
