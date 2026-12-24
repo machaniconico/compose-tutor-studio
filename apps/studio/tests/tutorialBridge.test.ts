@@ -156,9 +156,9 @@ describe('tutorialBridge event flow', () => {
 
     const melody = useStore.getState().project.tracks.find((track) => track.name === 'Melody');
     const clipId = melody?.clips[0]?.id ?? '';
-    for (let index = 0; index < 7; index += 1) {
+    for (const [index, pitch] of [60, 62, 64, 65, 67, 69, 71].entries()) {
       useStore.getState().addNote(clipId, {
-        pitch: 60 + index,
+        pitch,
         startBeat: index,
         durationBeats: 1,
         velocity: 100,

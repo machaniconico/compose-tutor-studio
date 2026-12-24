@@ -1,7 +1,7 @@
 // BASIC_COURSE — music theory foundation lessons (Japanese UI)
 // 4 lessons × 3-6 steps each
 
-import type { Course, TutorialLesson } from '../types.js';
+import type { Course, TutorialLesson, TutorialLessonStep } from '../types.js';
 
 export const BASIC_COURSE: Course = {
   id: 'basic',
@@ -10,6 +10,36 @@ export const BASIC_COURSE: Course = {
     'ドレミの仕組みからダイアトニックコードまで、作曲に必要な基礎知識を身につけましょう。',
   lessonIds: ['basic-1', 'basic-2', 'basic-3', 'basic-4'],
 };
+
+const melody = { trackName: 'Melody', trackRole: 'learning.melody' } as const;
+const wholeTone = [0, 2];
+const majorScale = [0, 2, 4, 5, 7, 9, 11];
+const cadence = ['C', 'F', 'G', 'C'];
+
+function notePractice(pitchClasses: number[], summary: string): Pick<TutorialLessonStep, 'requires' | 'demo'> {
+  return {
+    requires: [
+      { type: 'hasTrackRole', role: melody.trackRole, trackName: melody.trackName },
+      { type: 'minBars', bars: Math.ceil(pitchClasses.length / 4) },
+    ],
+    demo: {
+      kind: 'notes',
+      trackRole: melody.trackRole,
+      summary,
+      notes: pitchClasses.map((pc, startBeat) => ({ pitch: 60 + pc, startBeat, durationBeats: 1 })),
+    },
+  };
+}
+
+function chordPractice(symbols: string[], maxCount: number): Pick<TutorialLessonStep, 'requires' | 'demo'> {
+  return {
+    requires: [
+      { type: 'minBars', bars: symbols.length },
+      { type: 'chordTrackMaxCount', maxCount },
+    ],
+    demo: { kind: 'chords', symbols, summary: `1小節目から ${symbols.join(' → ')} を置きます。` },
+  };
+}
 
 // ─── Lesson 1: 音名と半音・全音 ──────────────────────────────────────────────
 
@@ -24,6 +54,7 @@ export const BASIC_LESSON_1: TutorialLesson = {
   steps: [
     {
       id: 'basic-1-s1',
+      ...notePractice([0], '中央の C（ド）を1音置きます。'),
       title: 'ピアノロールに音を置いてみよう',
       instruction:
         'ピアノロールエディタを開き、「C」の音（ド）をクリックして1つノートを置いてください。',
@@ -37,6 +68,7 @@ export const BASIC_LESSON_1: TutorialLesson = {
     },
     {
       id: 'basic-1-s2',
+      ...notePractice(wholeTone, 'C（ド）と D（レ）を1拍ずつ置きます。'),
       title: '半音と全音を確認しよう',
       instruction:
         'ピアノロールで「C」と「D」の音を並べて置いてください（同じ長さで）。',
@@ -44,11 +76,11 @@ export const BASIC_LESSON_1: TutorialLesson = {
         '「C（ド）」から「D（レ）」は「全音」（2半音分）の距離です。鍵盤の上で黒鍵1つを間に挟んで隣り合う音が全音です。半音は鍵盤が直接隣り合う距離（例：EとF）です。',
       goal: {
         kind: 'project',
-        predicate: { type: 'noteCountAtLeast', trackName: 'Melody', trackRole: 'learning.melody', value: 2 },
+        predicate: { type: 'pitchClassesPresent', ...melody, pitchClasses: wholeTone, minNotes: 2 },
       },
       hints: [
         'Cの音の右隣（全音先）がDです。間に黒鍵（C#）があるのが見えますか？',
-        'ピアノロールでは上が高い音、下が低い音です。CとDは隣の行です。',
+        'ピアノロールでは上が高い音、下が低い音です。Cの2行上がDです。',
       ],
     },
     {
@@ -86,6 +118,7 @@ export const BASIC_LESSON_2: TutorialLesson = {
   steps: [
     {
       id: 'basic-2-s1',
+      ...notePractice(majorScale, 'Cメジャースケールの7音を1拍ずつ置きます。'),
       title: 'Cメジャースケールを弾いてみよう',
       instruction:
         'ピアノロールに C, D, E, F, G, A, B の7音を順番に置いてください。',
@@ -93,7 +126,7 @@ export const BASIC_LESSON_2: TutorialLesson = {
         'Cメジャースケールはピアノの白鍵だけを使った音の並びです。「全・全・半・全・全・全・半」という間隔で並んでいます。この並び方のルールがすべてのメジャースケールに共通です。',
       goal: {
         kind: 'project',
-        predicate: { type: 'noteCountAtLeast', trackName: 'Melody', trackRole: 'learning.melody', value: 7 },
+        predicate: { type: 'pitchClassesPresent', ...melody, pitchClasses: majorScale, minNotes: 7 },
       },
       hints: [
         'C(ド)→D(レ)→E(ミ)→F(ファ)→G(ソ)→A(ラ)→B(シ) の順に置きましょう。',
@@ -169,6 +202,7 @@ export const BASIC_LESSON_3: TutorialLesson = {
   steps: [
     {
       id: 'basic-3-s1',
+      ...chordPractice(['C'], 0),
       title: 'コードトラックにCのコードを置こう',
       instruction:
         'コードトラックの1小節目に「C」（Cメジャーコード）を追加してください。',
@@ -182,6 +216,7 @@ export const BASIC_LESSON_3: TutorialLesson = {
     },
     {
       id: 'basic-3-s2',
+      ...chordPractice(['C', 'Am', 'F', 'G'], 4),
       title: '4つのコードを置こう',
       instruction:
         'コードトラックに C, Am, F, G の4つのコードを1小節ずつ配置してください。',
@@ -255,6 +290,7 @@ export const BASIC_LESSON_4: TutorialLesson = {
   steps: [
     {
       id: 'basic-4-s1',
+      ...chordPractice(cadence, 4),
       title: 'I-IV-V-I の進行を作ろう',
       instruction:
         'コードトラックに C → F → G → C の順でコードを置いてください。',
@@ -264,7 +300,7 @@ export const BASIC_LESSON_4: TutorialLesson = {
         kind: 'project',
         predicate: {
           type: 'progressionEquals',
-          symbols: ['C', 'F', 'G', 'C'],
+          symbols: cadence,
         },
       },
       hints: [
@@ -329,18 +365,15 @@ export const BASIC_LESSON_4: TutorialLesson = {
     },
     {
       id: 'basic-4-s5',
-      title: 'BPMを確認しよう',
+      title: 'BPMを変えてみよう',
       instruction:
-        'プロジェクトのBPMが60〜180の範囲に設定されているか確認してください。',
+        '上部バーのBPMを少し変えて、曲の速さがどう変わるか聴いてみましょう。',
       explanation:
         'BPM（Beats Per Minute）は曲のテンポです。ポップスは通常90〜140 BPM、バラードは60〜90 BPM が多いです。',
-      goal: {
-        kind: 'project',
-        predicate: { type: 'bpmInRange', min: 60, max: 180 },
-      },
+      goal: { kind: 'event', eventType: 'bpm.changed', count: 1 },
       hints: [
         'トランスポートバーの数字がBPMです。クリックして変更できます。',
-        '初期値は通常120 BPMに設定されています。',
+        'たとえば120なら、110に下げて再生してみましょう。',
       ],
     },
   ],

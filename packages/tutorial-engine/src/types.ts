@@ -6,6 +6,7 @@
 // in the package barrel (index.ts). Engine internals use these names; the public
 // barrel re-exports them with the Tutorial prefix.
 
+import type { StepRequirement } from './requires.js';
 import type {
   DrumLane,
   LearningTrackRole,
@@ -39,6 +40,17 @@ export interface TutorialLesson {
   steps: TutorialLessonStep[];
 }
 
+/** One previewable edit from the song start. Chords occupy one bar per symbol. */
+export type StepDemo =
+  | {
+      kind: 'notes';
+      summary: string;
+      trackRole: LearningTrackRole;
+      notes: { pitch: number; startBeat: number; durationBeats: number }[];
+    }
+  | { kind: 'chords'; summary: string; symbols: string[] }
+  | { kind: 'drumPattern'; summary: string; steps: { lane: DrumLane; stepIndex: number }[] };
+
 export interface TutorialLessonStep {
   id: string;
   title: string;
@@ -49,6 +61,8 @@ export interface TutorialLessonStep {
   goal: StepGoal;
   hints: string[];
   exercise?: Exercise;
+  requires?: StepRequirement[];
+  demo?: StepDemo;
 }
 
 // ─── Project Predicates ───────────────────────────────────────────────────────
@@ -60,6 +74,7 @@ export type ProjectPredicate =
   | { type: 'progressionEquals'; symbols: string[] }
   | { type: 'drumLaneActive'; lane: DrumLane; minSteps: number }
   | (TrackRef & { type: 'noteCountAtLeast'; value: number })
+  | (TrackRef & { type: 'pitchClassesPresent'; pitchClasses: number[]; minNotes?: number })
   | { type: 'hasSection'; sectionType: SectionType }
   | { type: 'bpmInRange'; min: number; max: number }
   | (TrackRef & { type: 'trackVolumeInRange'; min: number; max: number });
@@ -320,6 +335,10 @@ export interface GoalContext {
 }
 
 export interface EngineState extends GoalContext {
+  /** Zero-based index of the last hint shown, or -1 before the first request. */
+  hintIndex: number;
+  totalHints: number;
+  hintsExhausted: boolean;
   lessonId: string;
   stepIndex: number;
   status: LessonStatus;
@@ -335,12 +354,14 @@ export interface FeedbackResult {
 
 // ─── Progress ─────────────────────────────────────────────────────────────────
 
+export type StepOutcomeKind = 'completed' | 'assisted' | 'skipped';
+
 export interface SavedProgress {
   projectId?: string;
   stepId?: string;
   schemaVersion?: number;
   attempts?: Record<string, number>;
-  stepOutcomes?: Record<string, { attempts: number }>;
+  stepOutcomes?: Record<string, { attempts: number; outcome?: StepOutcomeKind }>;
   lessonId: string;
   status: LessonStatus;
   currentStep: number;

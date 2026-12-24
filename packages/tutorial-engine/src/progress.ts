@@ -42,18 +42,25 @@ export function normalizeSavedProgress(value: unknown, lesson?: TutorialLesson):
     progress.eventCounts = {};
     progress.attempts = {};
     progress.stepOutcomes = {};
-    for (const step of steps ?? []) {
+    const entries = steps ?? Object.keys(outcomes).map(id => ({ id, goal: undefined }));
+    for (const step of entries) {
       const key = step.id;
       if (Object.hasOwn(Object.prototype, key) || key === 'prototype') continue;
-      const count = events[key];
-      const tries = attempts[key];
-      const outcome = outcomes[key];
-      if (Object.hasOwn(events, key) && finite(count)) {
-        progress.eventCounts[key] = clamp(count, step.goal.kind === 'event' ? step.goal.count ?? 1 : 0);
+      if (step.goal) {
+        const count = events[key];
+        const tries = attempts[key];
+        if (Object.hasOwn(events, key) && finite(count)) {
+          progress.eventCounts[key] = clamp(count, step.goal.kind === 'event' ? step.goal.count ?? 1 : 0);
+        }
+        if (Object.hasOwn(attempts, key) && finite(tries)) progress.attempts[key] = clamp(tries, 9999);
       }
-      if (Object.hasOwn(attempts, key) && finite(tries)) progress.attempts[key] = clamp(tries, 9999);
+      const outcome = outcomes[key];
       if (Object.hasOwn(outcomes, key) && record(outcome) && finite(outcome.attempts)) {
-        progress.stepOutcomes[key] = { attempts: clamp(outcome.attempts, 9999) };
+        const kind = outcome.outcome;
+        const attempts = clamp(outcome.attempts, 9999);
+        progress.stepOutcomes[key] = kind === 'completed' || kind === 'assisted' || kind === 'skipped'
+          ? { attempts, outcome: kind }
+          : { attempts };
       }
     }
     return progress;

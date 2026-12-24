@@ -28,17 +28,54 @@ export function resolvePredicateTracks(project: Project, ref: TrackRef): Track[]
   );
 }
 
-export function bestNoteTrack(project: Project, ref: TrackRef) {
-  const clipIndex = buildClipIndex(project);
-  let best: { name: string; count: number } | undefined;
+function* noteTracks(project: Project, ref: TrackRef, collectPitches: boolean) {
+  const index = buildClipIndex(project);
   for (const track of resolvePredicateTracks(project, ref)) {
+    const present = new Set<number>();
     let count = 0;
     for (const clip of track.clips) {
-      count += resolveClipContent(project, clip, clipIndex)?.notes?.length ?? 0;
+      const notes = resolveClipContent(project, clip, index)?.notes ?? [];
+      count += notes.length;
+      if (collectPitches) {
+        for (const note of notes) present.add(note.pitch % 12);
+      }
     }
-    if (!best || count > best.count) best = { name: track.name, count };
+    yield { name: track.name, count, present };
+  }
+}
+
+export function bestNoteTrack(project: Project, ref: TrackRef) {
+  let best: { name: string; count: number } | undefined;
+  for (const { name, count } of noteTracks(project, ref, false)) {
+    if (!best || count > best.count) best = { name, count };
   }
   return best;
+}
+
+/** Prefer coverage over raw note count. Never pool notes across tracks. */
+export function pitchCoverage(
+  predicate: Extract<ProjectPredicate, { type: 'pitchClassesPresent' }>,
+  project: Project,
+) {
+  const required = new Set(predicate.pitchClasses);
+  let best: { name: string; count: number; missing: number[]; extra: number[] } | undefined;
+  for (const { name, count, present } of noteTracks(project, predicate, true)) {
+    const missing = [...required].filter(pc => !present.has(pc));
+    if (!best || missing.length < best.missing.length ||
+        (missing.length === best.missing.length && count > best.count)) {
+      const extra = [...present].filter(pc => !required.has(pc));
+      best = { name, count, missing, extra };
+    }
+  }
+  const remaining = Math.max(0, (predicate.minNotes ?? 0) - (best?.count ?? 0));
+  return {
+    track: best?.name,
+    matched: required.size - (best?.missing.length ?? required.size),
+    missing: best?.missing ?? [...required],
+    extra: best?.extra ?? [],
+    remaining,
+    satisfied: best?.missing.length === 0 && remaining === 0,
+  };
 }
 
 export function evaluateProjectPredicate(
@@ -75,6 +112,9 @@ export function evaluateProjectPredicate(
       }
       return false;
     }
+
+    case 'pitchClassesPresent':
+      return pitchCoverage(predicate, project).satisfied;
 
     case 'noteCountAtLeast': {
       const best = bestNoteTrack(project, predicate);

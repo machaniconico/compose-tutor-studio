@@ -22,6 +22,14 @@ export { applyEvent, checkCondition, evaluateLesson } from './checker.js';
 export { course0 } from './courses.js';
 
 // ─── Class-based engine ───────────────────────────────────────────────────────
+export { assessStuck, type StuckActivityLog, type StuckAssessment, type StuckConfig, type StuckReason } from './stuck.js';
+export {
+  checkLessonRequires,
+  checkRequires,
+  type PrerequisiteCheckResult,
+  type PrerequisiteIssue,
+  type StepRequirement,
+} from './requires.js';
 export { normalizeSavedProgress } from './progress.js';
 export { TutorialEngine } from './engine.js';
 export type {
@@ -62,7 +70,9 @@ export type {
   ScaleSnapPayload,
   SectionAddedPayload,
   SongLengthChangedPayload,
+  StepDemo,
   StepGoal,
+  StepOutcomeKind,
   TrackAddedPayload,
   TrackVolumeChangedPayload,
   TransportPlayedPayload,

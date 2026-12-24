@@ -2960,12 +2960,15 @@ export function createStudioStore(
     setBpm: (bpm) => {
       const current = get().project;
       const bounded = Number.isFinite(bpm) ? Math.min(300, Math.max(20, bpm)) : current.bpm;
-      commitProject({
+      const committed = commitProject({
         ...current,
         bpm: bounded,
         tempoMap: current.tempoMap.map((event, index) =>
           index === 0 ? { ...event, bpm: bounded } : event),
       });
+      if (committed && bounded !== current.bpm) {
+        publishAppEvent({ type: 'bpm.changed', payload: { bpm: bounded } });
+      }
     },
     setKey: (key) => {
       if (get().project.key === key) return;

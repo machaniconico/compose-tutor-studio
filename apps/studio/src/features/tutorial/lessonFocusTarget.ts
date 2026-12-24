@@ -70,6 +70,8 @@ function targetsFor(step: TutorialLessonStep): readonly LessonTargetId[] | null 
       return ['chord-lane'];
     case 'drumLaneActive':
       return DRUM_GRID;
+    case 'pitchClassesPresent':
+      return PIANO_ROLL;
     case 'noteCountAtLeast':
       return ASSISTANT_WORDS.test(step.instruction) ? ['right-tab-assistant'] : PIANO_ROLL;
     case 'hasSection':

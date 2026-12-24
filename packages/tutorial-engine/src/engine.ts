@@ -13,6 +13,7 @@ import type {
   GradeResult,
   LastMismatch,
   SavedProgress,
+  StepOutcomeKind,
   TutorialLesson,
   TutorialLessonStep,
 } from './types.js';
@@ -23,11 +24,10 @@ export class TutorialEngine {
   private status: EngineState['status'] = 'idle';
   /** Per-step event counts, keyed by stepId */
   private eventCounts: Map<string, number> = new Map();
-  /** Cycling hint index per step */
-  private hintIndices: Map<string, number> = new Map();
+  private hintIndex = -1;
 
   private attempts = new Map<string, number>();
-  private outcomes = new Map<string, { attempts: number }>();
+  private outcomes = new Map<string, { attempts: number; outcome?: StepOutcomeKind }>();
   private lastMismatch: LastMismatch | null = null;
 
   loadLesson(lesson: TutorialLesson, savedProgress?: unknown): void {
@@ -38,7 +38,7 @@ export class TutorialEngine {
     this.eventCounts = new Map(Object.entries(saved?.eventCounts ?? {}));
     this.attempts = new Map(Object.entries(saved?.attempts ?? {}));
     this.outcomes = new Map(Object.entries(saved?.stepOutcomes ?? {}));
-    this.hintIndices.clear();
+    this.hintIndex = -1;
     this.lastMismatch = null;
   }
 
@@ -48,7 +48,11 @@ export class TutorialEngine {
 
   getState(): EngineState {
     const step = this.lesson?.steps[this.stepIndex] ?? null;
+    const totalHints = step?.hints.length ?? 0;
     return {
+      hintIndex: this.hintIndex,
+      totalHints,
+      hintsExhausted: this.hintIndex + 1 >= totalHints,
       lessonId: this.lesson?.id ?? '',
       stepIndex: this.stepIndex,
       status: this.status,
@@ -157,11 +161,16 @@ export class TutorialEngine {
     const step = this.lesson.steps[this.stepIndex];
     if (!step || step.hints.length === 0) return null;
 
-    const current = this.hintIndices.get(step.id) ?? 0;
-    const hint = step.hints[current] ?? step.hints[0] ?? null;
-    // Cycle to the next hint
-    this.hintIndices.set(step.id, (current + 1) % step.hints.length);
-    return hint;
+    this.hintIndex = Math.min(this.hintIndex + 1, step.hints.length - 1);
+    return step.hints[this.hintIndex] ?? null;
+  }
+
+  markAssisted(stepId?: string): FeedbackResult {
+    return this.advanceStep('assisted', stepId);
+  }
+
+  skipStep(): FeedbackResult {
+    return this.advanceStep('skipped');
   }
 
   // ─── Progress Serialization ────────────────────────────────────────────────
@@ -187,12 +196,14 @@ export class TutorialEngine {
 
   // ─── Private ──────────────────────────────────────────────────────────────
 
-  private advanceStep(): FeedbackResult {
-    if (!this.lesson) return { advanced: false, completedLesson: false };
-
+  private advanceStep(outcome: StepOutcomeKind = 'completed', stepId?: string): FeedbackResult {
+    const step = this.lesson?.steps[this.stepIndex];
+    if (!this.lesson || this.status !== 'inProgress' || !step ||
+        (stepId !== undefined && stepId !== step.id)) {
+      return { advanced: false, completedLesson: false };
+    }
     this.lastMismatch = null;
-    const step = this.lesson.steps[this.stepIndex];
-    if (step) this.outcomes.set(step.id, { attempts: this.attempts.get(step.id) ?? 0 });
+    this.outcomes.set(step.id, { attempts: this.attempts.get(step.id) ?? 0, outcome });
     const isLastStep = this.stepIndex >= this.lesson.steps.length - 1;
 
     if (isLastStep) {
@@ -204,6 +215,7 @@ export class TutorialEngine {
       };
     }
 
+    this.hintIndex = -1;
     this.stepIndex += 1;
     const nextStep = this.lesson.steps[this.stepIndex];
     return {

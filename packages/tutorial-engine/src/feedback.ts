@@ -8,7 +8,7 @@ import {
   type Project,
   type SectionType,
 } from '@cts/project-model';
-import { bestNoteTrack, evaluateProjectPredicate, resolvePredicateTracks } from './goals.js';
+import { bestNoteTrack, evaluateProjectPredicate, pitchCoverage, resolvePredicateTracks } from './goals.js';
 import type { GoalContext, ProjectPredicate, TrackRef, TutorialLessonStep } from './types.js';
 
 export type PredicateGrade = 'success' | 'close' | 'needs_work';
@@ -50,6 +50,9 @@ export function explainPredicate(
   predicate: ProjectPredicate,
   project: Project,
 ): PredicateFeedback {
+  if (predicate.type === 'pitchClassesPresent') {
+    return explainPitchClasses(predicate, project);
+  }
   if (predicate.type === 'noteCountAtLeast') {
     return explainNoteCountAtLeast(predicate, predicate.value, project);
   }
@@ -215,6 +218,38 @@ function explainDrumLaneActive(
     grade: 'needs_work',
     reason: `${laneLabel}の打点がまだ1つも置かれていません。`,
     nextAction: `ドラム画面を開き、${laneLabel}の行を${minSteps}個以上クリックしてみましょう。`,
+  };
+}
+
+const PITCH_NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
+
+function explainPitchClasses(
+  predicate: Extract<ProjectPredicate, { type: 'pitchClassesPresent' }>,
+  project: Project,
+): PredicateFeedback {
+  const { track, matched, missing, extra, remaining, satisfied } = pitchCoverage(predicate, project);
+  const names = (values: number[]) => values.map(pc => PITCH_NAMES[pc]).join('、');
+  const other = extra.length ? `いまは ${names(extra)} が入っています。` : '';
+  if (satisfied) {
+    return {
+      satisfied,
+      grade: 'success',
+      reason: `「${track}」に目標の音がすべてそろいました！${other}`,
+      nextAction: '',
+    };
+  }
+  const target = track ?? predicate.trackName;
+  const reason = track === undefined ? `「${target}」トラックがありません。` : '';
+  const need = missing.length ? `${names(missing)} が足りません。` : `あと${remaining}音必要です。`;
+  const action = missing.length
+    ? `${names(missing)} の行に音を置きましょう。`
+    : `あと${remaining}音追加しましょう。`;
+  return {
+    satisfied,
+    grade: matched > 0 ? 'close' : 'needs_work',
+    reason: reason + other + need,
+    nextAction: (track === undefined ? `「${target}」トラックを追加して、` : '') +
+      `ピアノロールで「${target}」を選び、${action}`,
   };
 }
 

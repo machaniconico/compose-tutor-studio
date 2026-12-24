@@ -16,9 +16,9 @@ function unmark(element: Element): void {
 }
 
 export function LessonFocusSync() {
-  const { engineState, projectMismatch } = useTutorialBridge();
+  const { engineState, projectMismatch, prerequisiteCheck } = useTutorialBridge();
   const dimming = useUiPreferences().lessonFocusDimming !== false;
-  const step = !projectMismatch && engineState?.status === 'inProgress' ? engineState.currentStep : null;
+  const step = prerequisiteCheck?.ok && !projectMismatch && engineState?.status === 'inProgress' ? engineState.currentStep : null;
   const focus = step ? resolveStepFocusTarget(step, engineState!.stepIndex) : null;
   const active = step !== null;
   const targetKey = focus?.targetIds.join(' ') ?? '';

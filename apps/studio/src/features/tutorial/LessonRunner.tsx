@@ -1,6 +1,6 @@
 // Lesson runner — drives a single active lesson. Shows the current step's
-// title / instruction (何をするか) / explanation (なぜか), a hint button cycling
-// engine hints, a progress bar (step x/y), the exercise UI for exercise steps,
+// title / instruction (何をするか) / explanation (なぜか), controls for
+// hints and practice, a progress bar (step x/y), the exercise UI for exercise steps,
 // and a 中断 button that returns to the browser keeping progress.
 
 import {
@@ -12,11 +12,12 @@ import {
 import { useStore } from '../../state/store';
 import { setUiPreferences, useUiPreferences } from '../../state/uiPreferences';
 import { focusLessonTarget, resolveStepFocusTarget } from './lessonFocusTarget';
-import { continueOnCurrentProject, requestHint, startLesson, stopLesson } from '../../state/tutorialBridge';
+import { continueOnCurrentProject, startLesson, stopLesson } from '../../state/tutorialBridge';
 import { useTutorialBridge } from './useTutorialBridge';
 import { ExerciseView } from './ExerciseView';
 import { TermText } from '../common/Term';
-import { IconTip } from '../common/Icons';
+import { LessonRescueBar } from './LessonRescueBar';
+import { LessonPrerequisiteDialog } from './LessonPrerequisiteDialog';
 import { getCourseCompletion, getLessonCourseContext } from './lessonFlow';
 
 const GRADE_LABELS: Record<PredicateGrade, string> = {
@@ -27,7 +28,7 @@ const GRADE_LABELS: Record<PredicateGrade, string> = {
 
 /** Render the active lesson, or null when none is running. */
 export function LessonRunner() {
-  const { engineState, hint, projectMismatch } = useTutorialBridge();
+  const { engineState, prerequisiteCheck, projectMismatch } = useTutorialBridge();
   const project = useStore((s) => s.project);
   const dimming = useUiPreferences().lessonFocusDimming !== false;
   if (!engineState || engineState.status === 'idle') return null;
@@ -72,7 +73,7 @@ export function LessonRunner() {
         <div className="lesson-runner__progress-fill" style={{ width: `${progressPct}%` }} />
       </div>
 
-      {!completed && !projectMismatch ? (
+      {!completed && !projectMismatch && prerequisiteCheck?.ok ? (
         <button
           type="button"
           className="lesson-runner__dim-toggle"
@@ -124,6 +125,8 @@ export function LessonRunner() {
             </button>
           </div>
         </div>
+      ) : prerequisiteCheck && !prerequisiteCheck.ok ? (
+        <LessonPrerequisiteDialog check={prerequisiteCheck} />
       ) : step ? (
         <div className="lesson-runner__step">
           <p className="lesson-runner__step-title">{step.title}</p>
@@ -169,18 +172,7 @@ export function LessonRunner() {
             <ExerciseView key={step.id} exercise={step.exercise} />
           ) : null}
 
-          {step.hints.length > 0 ? (
-            <div className="lesson-runner__hints">
-              <button
-                type="button"
-                className="lesson-runner__hint-btn"
-                onClick={() => requestHint()}
-              >
-                ヒントを見る
-              </button>
-              {hint ? <p className="lesson-runner__hint"><IconTip /> {hint}</p> : null}
-            </div>
-          ) : null}
+          <LessonRescueBar key={`rescue-${step.id}`} />
         </div>
       ) : null}
       {!projectMismatch && restart}

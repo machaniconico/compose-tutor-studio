@@ -162,15 +162,15 @@ describe('TutorialEngine', () => {
     expect(result.feedback).toContain('演習ではありません');
   });
 
-  // ─── Hint cycling ──────────────────────────────────────────────────────────
+  // ─── Hints ──────────────────────────────────────────────────────────
 
-  it('returns first hint then second hint then cycles back', () => {
+  it('returns first hint then second hint then stays on the final hint', () => {
     const h1 = engine.requestHint();
     expect(h1).toBe('ヒント1');
     const h2 = engine.requestHint();
     expect(h2).toBe('ヒント2');
     const h3 = engine.requestHint();
-    expect(h3).toBe('ヒント1');
+    expect(h3).toBe('ヒント2');
   });
 
   it('returns null when step has no hints', () => {
