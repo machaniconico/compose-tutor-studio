@@ -89,10 +89,18 @@ function CoachPanel({ onOpenLesson }: AssistantPanelProps) {
   const setActiveView = useStore((s) => s.setActiveView);
   const selectTrack = useStore((s) => s.selectTrack);
   const selectClip = useStore((s) => s.selectClip);
+  const selectNotes = useStore((s) => s.selectNotes);
   // project 参照が変わったときだけ再解析(純粋関数なのでメモ化して無駄な再計算を避ける)。
   const suggestions = useMemo(() => analyzeProjectForCoaching(project), [project]);
 
   const runCoachAction = (action: CoachAction) => {
+    if (action.kind === 'inspect-chord-source') {
+      selectTrack(action.trackId);
+      selectClip(action.clipId);
+      selectNotes([]);
+      setActiveView('pianoRoll');
+      return;
+    }
     if (action.kind === 'switch-view') {
       if (action.trackName) {
         const track = findLearningTrack(project, action.trackName);

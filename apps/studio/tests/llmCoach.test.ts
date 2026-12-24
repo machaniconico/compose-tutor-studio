@@ -1,3 +1,5 @@
+import { buildUserPrompt } from '../llmProxyPlugin.mjs';
+import { createDefaultProject } from '../src/state/defaultProject';
 import { describe, expect, it } from 'vitest';
 import { createEmptyProject } from '@cts/project-model';
 import {
@@ -45,5 +47,42 @@ describe('llmCoach', () => {
       expect(res.provider).toBe('mock');
       expect(res.reply).toContain('メロディのコツ');
     }
+  });
+});
+
+describe('Advisor context', () => {
+  const context = { activeView: 'pianoRoll', pianoRollMode: 'roll', pianoRollTool: 'pencil' } as const;
+
+  it('keeps legacy payloads unchanged and limits context to musical metadata', () => {
+    const project = createDefaultProject();
+    project.sections[0]!.name = 'private section';
+    project.tracks[0]!.name = 'private track';
+    expect(buildLlmCoachPayload(project, 'test')).not.toHaveProperty('activeView');
+    const payload = buildLlmCoachPayload(project, 'test', context);
+    expect(payload).toMatchObject({
+      activeView: 'pianoRoll', activeTool: '鉛筆',
+      trackSummary: ['drums: 0', 'bass: 0', 'melody: 0'],
+    });
+    expect(payload.sections?.[0]).toContain('開始 1小節目');
+    expect(JSON.stringify(payload)).not.toContain('private');
+    expect(buildLlmCoachPayload(project, '', { ...context, pianoRollMode: 'score' }).activeTool).toBe('五線譜ビュー');
+    const prompt = buildUserPrompt(payload);
+    for (const text of ['pianoRoll', '鉛筆', '開始 1小節目', 'bass: 0']) expect(prompt).toContain(text);
+  });
+
+  it('bounds context and strips extra lines and control characters in the shared prompt', () => {
+    const prompt = buildUserPrompt({
+      activeTool: '鉛筆\n\u0000続き', activeView: 'x'.repeat(1000),
+      sections: [...Array(16).fill('verse'), 'overflow'], trackSummary: [null, 42, 'bass: 0'],
+    });
+    expect(prompt).toContain('鉛筆  続き');
+    expect(prompt).not.toContain('x'.repeat(81));
+    expect(prompt).not.toContain('overflow');
+    expect(prompt).toContain('bass: 0');
+  });
+
+  it('explains the active tool and the next missing part offline', () => {
+    const result = runMockLlmCoach(createDefaultProject(), '次は？', context);
+    expect(result).toMatchObject({ ok: true, reply: expect.stringMatching(/ピアノロール.*鉛筆[\s\S]*つぎの一歩：.*ドラム/) });
   });
 });

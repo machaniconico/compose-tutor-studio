@@ -73,7 +73,7 @@ import {
 } from '../platform/nativeAppLifecycle';
 import { hasLiveMixChanged } from '../audio/mixState';
 import { checkSplitParity } from '../audio/clipSplitParity';
-import { fenceRendererStorageWrites } from '../platform/rendererStorageFence';
+import { areRendererStorageWritesFenced, fenceRendererStorageWrites } from '../platform/rendererStorageFence';
 import { nativeLifecycleGate } from '../platform/nativeLifecycleGate';
 import { settleNativeCloseHandoff } from '../platform/nativeCloseHandoff';
 import {
@@ -108,6 +108,24 @@ export type EditorView =
   | 'comping';
 
 export type PianoRollDisplayMode = 'roll' | 'score';
+
+export type PianoRollTool = 'smart' | 'pencil' | 'eraser' | 'select';
+const PIANO_ROLL_TOOL_STORAGE_KEY = 'cts.pianoRollTool';
+
+function loadPianoRollTool(): PianoRollTool {
+  try {
+    const saved =
+      typeof localStorage !== 'undefined'
+        ? localStorage.getItem(PIANO_ROLL_TOOL_STORAGE_KEY)
+        : null;
+    if (saved === 'smart' || saved === 'pencil' || saved === 'eraser' || saved === 'select') {
+      return saved;
+    }
+  } catch {
+    // Ignore storage errors in sandboxed contexts.
+  }
+  return 'smart';
+}
 
 export type TransportPhase = 'stopped' | 'starting' | 'playing';
 
@@ -201,6 +219,7 @@ export type EditorState = {
   zoomX: number;
   /** 表示専用: ピアノロールタブ内の「ロール / 楽譜」切替。保存しない。 */
   pianoRollMode: PianoRollDisplayMode;
+  pianoRollTool: PianoRollTool;
   /** 表示専用: ミキサーの周波数メーターを開いているか。保存しない。 */
   spectrumOpen: boolean;
   /** 増えるたびにミキサーを展開する(機能検索などからの依頼)。保存しない。 */
@@ -442,6 +461,7 @@ export type StoreState = {
   toggleGhostNotes: () => void;
   toggleNoteRoleColors: () => void;
   setZoomX: (zoomX: number) => void;
+  setPianoRollTool: (tool: PianoRollTool) => void;
   setPianoRollMode: (mode: PianoRollDisplayMode) => void;
   setSpectrumOpen: (open: boolean) => void;
   requestExpandMixer: () => void;
@@ -966,6 +986,7 @@ function makeEditor(project: Project): EditorState {
     noteRoleColors: false,
     zoomX: 1,
     pianoRollMode: 'roll',
+    pianoRollTool: loadPianoRollTool(),
     spectrumOpen: false,
     mixerExpandedRequest: 0,
   };
@@ -3438,6 +3459,16 @@ export function createStudioStore(
     toggleNoteRoleColors: () =>
       set((s) => ({ editor: { ...s.editor, noteRoleColors: !s.editor.noteRoleColors } })),
     setZoomX: (zoomX) => set((s) => ({ editor: { ...s.editor, zoomX } })),
+    setPianoRollTool: (tool) => {
+      set((s) => ({ editor: { ...s.editor, pianoRollTool: tool } }));
+      try {
+        if (!areRendererStorageWritesFenced() && typeof localStorage !== 'undefined') {
+          localStorage.setItem(PIANO_ROLL_TOOL_STORAGE_KEY, tool);
+        }
+      } catch {
+        // The editor remains usable when storage is unavailable.
+      }
+    },
     setPianoRollMode: (mode) =>
       set((s) => ({ editor: { ...s.editor, pianoRollMode: mode } })),
     setSpectrumOpen: (open) => set((s) => ({ editor: { ...s.editor, spectrumOpen: open } })),

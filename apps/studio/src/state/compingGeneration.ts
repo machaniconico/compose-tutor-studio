@@ -36,7 +36,7 @@ import {
   type NoteEvent,
   type Project,
 } from '@cts/project-model';
-import { compareVoicings, type CompingPattern } from '@cts/theory-engine';
+import { compareVoicings, compingVoicingNotes, countCompingVoicingNotes, type CompingPattern } from '@cts/theory-engine';
 import { buildScheduleEvents } from '../audio/events';
 import { canonicalSynthPresetName } from '../audio/presets';
 import { publishAppEvent } from './appEvents';
@@ -51,20 +51,14 @@ const VELOCITY = 90;
 const REGISTER_SPAN = 24;
 const BUSY_REASON = 'ほかの操作が終わってから試してください。';
 
-const PATTERN_TIMING: Record<CompingPattern, { step: number; length: number }> = {
-  whole: { step: Number.POSITIVE_INFINITY, length: Number.POSITIVE_INFINITY },
-  eighths: { step: PPQ / 2, length: PPQ / 2 },
-  arpUp: { step: PPQ, length: PPQ },
-  arpUpDown: { step: PPQ, length: PPQ },
-  stab: { step: PPQ, length: PPQ / 4 },
-};
-
 export const COMPING_PATTERN_OPTIONS: ReadonlyArray<{ value: CompingPattern; label: string; hint: string }> = [
   { value: 'whole', label: '全音符', hint: 'コードの長さいっぱい、和音を伸ばします。' },
   { value: 'eighths', label: '8分刻み', hint: '和音を8分音符で刻みます。' },
   { value: 'arpUp', label: 'アルペジオ(上行)', hint: '低い音から高い音へ、1拍に1音ずつ弾きます。' },
   { value: 'arpUpDown', label: 'アルペジオ(往復)', hint: '上がって下がるを繰り返し、1拍に1音ずつ弾きます。' },
   { value: 'stab', label: 'スタブ', hint: '拍の頭で和音を短く弾きます。' },
+  { value: 'brokenChord', label: 'バラード風の分散和音', hint: '和音の音を1つずつ、短く2回、長く1回のリズムで弾きます。' },
+  { value: 'syncopated', label: 'ポップ風のずらし弾き', hint: '和音を1拍目、2拍目の裏、4拍目で弾き、弾む感じを出します。' },
 ];
 
 export const COMPING_REGISTER_OPTIONS: ReadonlyArray<{ value: number; label: string }> = [
@@ -234,8 +228,6 @@ export function generateCompingInProject(project: Project, request: CompingReque
 
   const floor = register;
   const ceiling = Math.min(127, floor + REGISTER_SPAN);
-  const { step, length } = PATTERN_TIMING[pattern];
-  const arpeggio = pattern === 'arpUp' || pattern === 'arpUpDown';
   const chords = [...project.chordTrack]
     .filter((chord) => Number.isFinite(chord?.startBeat) && Number.isFinite(chord?.durationBeats))
     .sort((a, b) => a.startBeat - b.startBeat);
@@ -256,25 +248,20 @@ export function generateCompingInProject(project: Project, request: CompingReque
       return refuse('この音域では伴奏の音が 0〜127 に収まりません。音域を変えてみてください。');
     }
     previous = pitches;
-    const sequence = pattern === 'arpUpDown' ? [...pitches, ...pitches.slice(1, -1).reverse()] : pitches;
     for (const segment of segments) {
       soundingBars.add(segment.bar);
       const ticks = segment.end - segment.start;
-      const stepTicks = Math.min(step, ticks);
-      if (notes.length + Math.ceil(ticks / stepTicks) * (arpeggio ? 1 : pitches.length) > MAX_EVENTS_PER_CLIP) {
+      if (notes.length + countCompingVoicingNotes(pattern, ticks, pitches.length) > MAX_EVENTS_PER_CLIP) {
         return refuse(`伴奏の音が ${MAX_EVENTS_PER_CLIP} 個を超えます。範囲を短くするか、音の数が少ないパターンにしてください。`);
       }
-      for (let tick = segment.start, i = 0; tick < segment.end; tick += stepTicks, i += 1) {
-        const durationTicks = Math.min(length, segment.end - tick);
-        for (const pitch of arpeggio ? [sequence[i % sequence.length]!] : pitches) {
-          notes.push({
-            id: uid('note'),
-            pitch,
-            startBeat: (tick - rangeStart * PPQ) / PPQ,
-            durationBeats: durationTicks / PPQ,
-            velocity: VELOCITY,
-          });
-        }
+      for (const { pitch, offset, duration } of compingVoicingNotes(pattern, pitches, ticks)) {
+        notes.push({
+          id: uid('note'),
+          pitch,
+          startBeat: (segment.start + offset - rangeStart * PPQ) / PPQ,
+          durationBeats: duration / PPQ,
+          velocity: VELOCITY,
+        });
       }
     }
   }

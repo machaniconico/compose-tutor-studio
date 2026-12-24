@@ -16,10 +16,17 @@ const PRESET_QUESTIONS = [
   '次の4小節につながるコード進行を3案、理由つきで教えて',
   '今のメロディをもっと印象的にするコツを教えて',
   'このコード進行に合うベースとドラムの工夫を教えて',
+  '今使っているツールの次に何をすると曲が良くなるか教えて',
 ] as const;
 
 export function LlmCoachPanel() {
   const project = useStore((s) => s.project);
+  const activeView = useStore(s => s.editor.activeView);
+  const pianoRollMode = useStore(s => s.editor.pianoRollMode);
+  const pianoRollTool = useStore(s => s.editor.pianoRollTool);
+  const scaleSnap = useStore(s => s.editor.scaleSnap);
+  const context = useMemo(() => ({ activeView, pianoRollMode, pianoRollTool, scaleSnap }),
+    [activeView, pianoRollMode, pianoRollTool, scaleSnap]);
   const [open, setOpen] = useState(false);
   const [status, setStatus] = useState<LlmProxyStatus | null>(null);
   const [provider, setProvider] = useState<LlmProviderId>('mock');
@@ -36,9 +43,13 @@ export function LlmCoachPanel() {
 
   const meta = LLM_PROVIDER_BY_ID[provider];
   const payload = useMemo(
-    () => buildLlmCoachPayload(project, question),
-    [project, question],
+    () => buildLlmCoachPayload(project, question, context),
+    [project, question, context],
   );
+
+  useEffect(() => {
+    setConsent(false);
+  }, [payload, provider]);
 
   const onToggleOpen = (nextOpen: boolean) => {
     setOpen(nextOpen);
@@ -89,7 +100,7 @@ export function LlmCoachPanel() {
     if (!canSubmit) return;
     setError(null);
     if (isOfflineMock) {
-      const result = runMockLlmCoach(project, question);
+      const result = runMockLlmCoach(project, question, context);
       if (result.ok) {
         setReply(result.reply);
         setReplyMeta(`${meta.label} (${result.model})`);
@@ -223,6 +234,8 @@ export function LlmCoachPanel() {
               key={q}
               type="button"
               className="llm-coach__preset-btn"
+              aria-label={q}
+              title={q}
               onClick={() => setQuestion(q)}
             >
               {q.slice(0, 14)}…
@@ -244,7 +257,7 @@ export function LlmCoachPanel() {
         {!isOfflineMock ? (
           <div className="llm-coach__consent-box">
             <p className="llm-coach__notice">
-              AI Coachに送信されるのは、現在のキー、BPM、コード進行、MIDIノート情報、あなたの質問です。音声ファイルは送信されません。送信内容を確認してから続行してください。
+              AI Coachに送信されるのは、現在のキー、BPM、コード進行、MIDIノート情報、表示中の画面とツール、曲の構成、各パートの音数、あなたの質問です。音声ファイルは送信されません。送信内容を確認してから続行してください。
             </p>
             <button
               type="button"

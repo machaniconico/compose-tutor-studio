@@ -13,6 +13,8 @@ export type UiPreferences = Readonly<{
   densityMode: UiDensityMode;
   /** 未設定は標準。 */
   theoryLevel?: TheoryLevel;
+  /** 未設定なら操作ガイドを表示する。 */
+  toolGuidePopup?: boolean;
   /** チュートリアルの「集中ハイライト」(非対象の減光)。未設定はオン。 */
   lessonFocusDimming?: boolean;
 }>;
@@ -70,6 +72,7 @@ export function parseUiPreferences(raw: string | null): UiPreferences {
         ? record.densityMode
         : DEFAULT_UI_PREFERENCES.densityMode,
       ...(isValidTheoryLevel(record.theoryLevel) ? { theoryLevel: record.theoryLevel } : {}),
+      ...(typeof record.toolGuidePopup === 'boolean' ? { toolGuidePopup: record.toolGuidePopup } : {}),
       ...(typeof record.lessonFocusDimming === 'boolean'
         ? { lessonFocusDimming: record.lessonFocusDimming }
         : {}),
@@ -149,7 +152,10 @@ export function setUiPreferences(patch: Partial<UiPreferences>): UiPreferences {
   const theoryLevel = isValidTheoryLevel(patch.theoryLevel)
     ? patch.theoryLevel
     : currentPreferences.theoryLevel;
+  const toolGuidePopup = typeof patch.toolGuidePopup === 'boolean'
+    ? patch.toolGuidePopup : currentPreferences.toolGuidePopup;
   const next: UiPreferences = {
+    ...(toolGuidePopup !== undefined ? { toolGuidePopup } : {}),
     theme: isValidTheme(patch.theme) ? patch.theme : currentPreferences.theme,
     fontScale: isValidFontScale(patch.fontScale)
       ? patch.fontScale

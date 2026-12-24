@@ -20,6 +20,36 @@ test.afterEach(() => {
   expect(pageErrors).toEqual([]);
 });
 
+test('guides the learner to stop transport before auditioning a demo', async ({ page }) => {
+  await page.getByRole('button', { name: basicLesson, exact: false }).click();
+  await page.getByRole('button', { name: 'Melody トラックを選択', exact: true }).click();
+  await page.getByRole('group', { name: /^ピアノロール入力位置/ }).press('Enter');
+  await expect(page.getByText('半音と全音を確認しよう', { exact: true })).toBeVisible();
+
+  const play = page.getByRole('button', { name: '再生', exact: true });
+  const stop = page.getByRole('button', { name: '一時停止', exact: true });
+  const rescue = page.getByRole('region', { name: 'ステップのヒントと練習' });
+  const preview = rescue.getByRole('button', { name: 'お手本を聴く', exact: true });
+  const stopPreview = rescue.getByRole('button', { name: '試聴を止める', exact: true });
+  const notice = page.getByRole('status').filter({
+    hasText: '再生中は試聴できません。再生を止めてからお試しください。',
+  });
+
+  await play.click();
+  await expect(stop).toBeVisible();
+  await preview.click();
+  await expect(notice).toBeVisible();
+  await expect(stopPreview).toHaveCount(0);
+  await notice.getByRole('button', { name: '閉じる', exact: true }).click();
+
+  await stop.click();
+  await expect(play).toBeVisible();
+  await preview.click();
+  await expect(stopPreview).toBeVisible();
+  await expect(notice).toHaveCount(0);
+  await expect(page.locator('.toast[role="alert"]')).toHaveCount(0);
+});
+
 test('switches theory levels and folds the explanation in simple mode', async ({ page }) => {
   // At this width the density toggle is visible in the transport bar.
   await page.setViewportSize({ width: 900, height: 800 });

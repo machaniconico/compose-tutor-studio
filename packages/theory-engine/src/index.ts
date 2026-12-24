@@ -126,6 +126,6 @@ export * from './voicing';
 export * from './transpose';
 export * from './note-role';
 export * from './chord-detect';
-export { compingNoteCount, compingPattern, type CompingPattern } from './comping';
+export { compingNoteCount, compingPattern, compingVoicingNotes, countCompingVoicingNotes, type CompingPattern } from './comping';
 export * from './drum-patterns';
 export * from './accompaniment';

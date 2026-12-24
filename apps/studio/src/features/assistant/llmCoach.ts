@@ -2,6 +2,14 @@ import { findLearningTrack, type Project } from '@cts/project-model';
 import { midiToNoteName } from '@cts/theory-engine';
 import { analyzeProjectForCoaching, melodyNotesOnProjectTimeline } from '../../state/coach';
 
+import { countParts, resolveActiveToolGuide, resolveNextStepAdvice, type ToolContext } from '../common/toolGuideCatalog';
+
+type CoachContext = Pick<ToolContext, 'activeView'> & Partial<Omit<ToolContext, 'activeView'>>;
+
+function contextGuide(context: CoachContext) {
+  return resolveActiveToolGuide({ pianoRollMode: 'roll', pianoRollTool: 'smart', scaleSnap: false, ...context });
+}
+
 export type LlmProviderId =
   | 'mock'
   | 'claude-cli'
@@ -148,6 +156,10 @@ export type LlmCoachPayload = Readonly<{
   chordProgression: readonly { bar: number; symbol: string }[];
   melodyNotes: readonly { note: string; startBeat: number; durationBeats: number }[];
   question: string;
+  activeView?: string;
+  activeTool?: string;
+  sections?: readonly string[];
+  trackSummary?: readonly string[];
 }>;
 
 export type LlmCoachRequest = Readonly<{
@@ -179,7 +191,7 @@ export type LlmProxyStatus = Readonly<{
  * 送信前プレビュー用の安全ペイロードを生成する。
  * 音声ファイル・ローカルパス・個人情報は一切含めない（docs/09_risk_legal_notes.md 準拠）。
  */
-export function buildLlmCoachPayload(project: Project, question: string): LlmCoachPayload {
+export function buildLlmCoachPayload(project: Project, question: string, context?: CoachContext): LlmCoachPayload {
   const [num, den] = project.timeSignature;
   const beatsPerBar = num > 0 && den > 0 ? (num * 4) / den : 4;
   const chordProgression = [...project.chordTrack]
@@ -208,17 +220,30 @@ export function buildLlmCoachPayload(project: Project, question: string): LlmCoa
     chordProgression,
     melodyNotes,
     question: question.trim(),
+    ...(context && {
+      activeView: context.activeView,
+      activeTool: contextGuide(context).toolLabel,
+      sections: project.sections.slice(0, 16).map(section =>
+        `${section.type} (開始 ${section.startBar + 1}小節目、${section.lengthBars}小節)`),
+      trackSummary: Object.entries(countParts(project)).map(([part, count]) => `${part}: ${count}`),
+    }),
   };
 }
 
 /** 外部通信を使わないオフライン既定レスポンス。 */
-export function runMockLlmCoach(project: Project, question: string): LlmCoachResponse {
+export function runMockLlmCoach(project: Project, question: string, context?: CoachContext): LlmCoachResponse {
   const suggestions = analyzeProjectForCoaching(project);
   const lines: string[] = [
     `【オフライン作曲コーチ】ご質問「${question.trim() || '現在の曲のアドバイス'}」への提案です（キー: ${project.key} ${project.scale} / BPM ${project.bpm}）。`,
     '',
   ];
-  if (suggestions.length === 0) {
+  if (context) {
+    const tool = contextGuide(context);
+    const view = context.activeView === 'pianoRoll' && tool.id !== 'score' ? 'ピアノロールの' : '';
+    lines.push(`いまは${view}「${tool.toolLabel}」です。${tool.howToUse}`,
+      `つぎの一歩：${resolveNextStepAdvice(project, context.activeView).summary}`, '');
+  }
+  if (!context && suggestions.length === 0) {
     lines.push('・まずはコードトラックに 4 小節のコード進行を置き、そのコードトーン（構成音）からメロディを始めるとまとまりやすくなります。');
   } else {
     for (const item of suggestions.slice(0, 4)) {

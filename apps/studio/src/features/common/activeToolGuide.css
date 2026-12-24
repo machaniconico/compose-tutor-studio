@@ -1,0 +1,152 @@
+@layer components {
+  /* Keep the raised card in its own space above the mixer, even at minimum size. */
+  .active-tool-guide {
+    flex: none;
+    min-height: 0;
+    max-height: 56%;
+    margin: var(--sp-2);
+    padding: var(--sp-2) var(--sp-3);
+    overflow: auto;
+    background: var(--bg-elevated);
+    color: var(--text);
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius);
+    box-shadow: 0 var(--sp-1) var(--sp-3) color-mix(in srgb, var(--bg-canvas) 60%, transparent);
+    font-size: max(12px, var(--fs-sm));
+    line-height: var(--leading-body);
+    line-break: strict;
+    overflow-wrap: anywhere;
+  }
+
+  .active-tool-guide header,
+  .active-tool-guide section > div {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--sp-1);
+  }
+
+  .active-tool-guide strong {
+    margin-right: auto;
+    letter-spacing: 0.04em;
+    color: var(--focus-ring);
+  }
+
+  .active-tool-guide h3,
+  .active-tool-guide p {
+    margin: 0 0 var(--sp-1);
+  }
+
+  .active-tool-guide h3 {
+    margin: 0 auto 0 0;
+    font-size: var(--fs-lg);
+  }
+
+  .active-tool-guide section + section {
+    padding-top: var(--sp-1);
+    border-top: 1px solid var(--border-strong);
+  }
+
+  .status-hint-bar__guide,
+  .active-tool-guide button {
+    min-height: 24px;
+    padding: 0 var(--sp-1);
+    white-space: normal;
+    color: var(--text);
+  }
+
+  .status-hint-bar__guide {
+    flex: none;
+    font-size: max(12px, var(--fs-xs));
+  }
+
+  .status-hint-bar__guide[aria-pressed='true'],
+  .active-tool-guide section button:first-child {
+    border-color: var(--accent);
+    font-weight: 700;
+  }
+
+  .status-hint-bar__guide:focus-visible,
+  .active-tool-guide button:focus-visible {
+    outline: 2px solid var(--focus-ring);
+    outline-offset: -2px;
+  }
+
+  body:has([aria-modal='true'], dialog[open]) .active-tool-guide {
+    visibility: hidden;
+  }
+
+  @media (min-width: 901px) {
+    /* When the inspector folds away, use a shallow row instead of covering the roll. */
+    .app-shell.is-right-collapsed:has(.active-tool-guide) {
+      grid-template-rows: auto minmax(0, 1fr) auto auto auto;
+      grid-template-areas:
+        'transport transport transport'
+        'tracks center inspector'
+        'guide guide guide'
+        'mixer mixer mixer'
+        'status status status';
+    }
+
+    .is-right-collapsed .panel-slot--right:has(.active-tool-guide) {
+      display: contents;
+    }
+
+    .is-right-collapsed .panel-rail--right {
+      grid-area: inspector;
+    }
+
+    .is-right-collapsed .active-tool-guide {
+      grid-area: guide;
+      display: grid;
+      grid-template-columns: 9em 1fr 1fr;
+      align-items: start;
+      gap: var(--sp-3);
+      max-height: 14vh;
+      margin-block: var(--sp-1);
+    }
+
+    .is-right-collapsed .active-tool-guide section {
+      border: 0;
+      margin: 0;
+      padding: 0;
+    }
+  }
+
+  @media (max-width: 1120px) {
+    .status-hint-bar__keys {
+      display: none;
+    }
+  }
+
+  @media (max-width: 900px) {
+    .app-shell {
+      grid-template-areas: 'transport' 'tracks' 'center' 'guide' 'inspector' 'mixer' 'status';
+    }
+
+    .active-tool-guide {
+      grid-area: guide;
+      max-height: none;
+    }
+
+    .status-hint-bar {
+      display: flex;
+    }
+  }
+
+  @media (any-pointer: coarse) {
+    .status-hint-bar,
+    .status-hint-bar__guide,
+    .active-tool-guide button {
+      min-height: 44px;
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .active-tool-guide button,
+    .status-hint-bar__guide {
+      transition: none;
+      transform: none;
+    }
+  }
+}

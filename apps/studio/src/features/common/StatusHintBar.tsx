@@ -47,7 +47,8 @@ export function StatusHintBar({ workspaceControl }: { workspaceControl?: ReactNo
   const selectedNoteCount = useStore((s) => s.editor.selectedNoteIds.length);
   const keyName = useStore((s) => s.project.key);
   const scaleName = useStore((s) => s.project.scale);
-  const isSimple = useUiPreferences().densityMode === 'simple';
+  const { densityMode, toolGuidePopup = true } = useUiPreferences();
+  const isSimple = densityMode === 'simple';
 
   const hint = hintForEditorView(activeView, {
     scaleSnap,
@@ -63,6 +64,15 @@ export function StatusHintBar({ workspaceControl }: { workspaceControl?: ReactNo
         Space: 再生 / Ctrl+S: 保存 / Ctrl+K: 検索 / ?: 一覧
       </span>
       {workspaceControl}
+      <button
+        type="button"
+        className="status-hint-bar__guide"
+        aria-label="操作ガイド"
+        aria-pressed={toolGuidePopup}
+        onClick={() => setUiPreferences({ toolGuidePopup: !toolGuidePopup })}
+      >
+        操作ガイド {toolGuidePopup ? 'ON' : 'OFF'}
+      </button>
       <button
         type="button"
         className="status-hint-bar__density"

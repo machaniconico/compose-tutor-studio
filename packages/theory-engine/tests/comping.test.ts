@@ -1,12 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import { compingNoteCount, compingPattern, createPrng, pick, randomInt, voiceChord, type CompingPattern } from '../src';
+import { MAX_COMPING_NOTES } from '../src/comping';
 
 const progression = ['C', 'Am', 'F', 'G'].map((symbol, i) => ({
   symbol, startBeat: i * 4, durationBeats: 4,
 }));
 const options = { register: 60, voiceLeading: true };
 const voicings = [[60, 64, 67], [60, 64, 69], [60, 65, 69], [59, 62, 67]];
-const patterns: CompingPattern[] = ['whole', 'eighths', 'arpUp', 'arpUpDown', 'stab'];
+const patterns: CompingPattern[] = ['whole', 'eighths', 'arpUp', 'arpUpDown', 'stab', 'brokenChord', 'syncopated'];
 const PPQ = 480;
 
 describe('compingNoteCount', () => {
@@ -40,18 +41,32 @@ describe('compingPattern', () => {
     { pattern: 'arpUp', offsets: [0, 1, 2, 3], length: 1, pitchIndices: [0, 1, 2, 0] },
     { pattern: 'arpUpDown', offsets: [0, 1, 2, 3], length: 1, pitchIndices: [0, 1, 2, 1] },
     { pattern: 'stab', offsets: [0, 1, 2, 3], length: 0.25 },
+    { pattern: 'brokenChord', offsets: [0, 0.5, 1, 2, 2.5, 3], length: [0.5, 0.5, 1, 0.5, 0.5, 1], pitchIndices: [0, 1, 2, 0, 1, 2] },
+    { pattern: 'syncopated', offsets: [0, 1.5, 3], length: [1, 0.5, 1] },
   ] as const)('produces the expected $pattern notes for C → Am → F → G', (test) => {
     const expected = progression.flatMap((chord, i) => test.offsets.flatMap((offset, j) => {
       const voiced = voicings[i]!;
       const pitchIndex = 'pitchIndices' in test ? test.pitchIndices?.[j] : undefined;
       const pitches = pitchIndex === undefined ? voiced : [voiced[pitchIndex]!];
+      const durationBeats = typeof test.length === 'number' ? test.length : test.length[j]!;
       return pitches.map((pitch) => ({
-        pitch, startBeat: chord.startBeat + offset, durationBeats: test.length, velocity: 90,
+        pitch, startBeat: chord.startBeat + offset, durationBeats, velocity: 90,
       }));
     }));
     const notes = compingPattern(progression, test.pattern, options);
     expect(notes).toEqual(expected);
     expect(compingPattern(progression, test.pattern, options)).toEqual(notes);
+  });
+
+  it.each([
+    { pattern: 'brokenChord', durationBeats: 66_666.5, count: MAX_COMPING_NOTES },
+    { pattern: 'syncopated', durationBeats: 44_444, count: MAX_COMPING_NOTES - 1 },
+  ] as const)('enforces the total note cap for $pattern', ({ pattern, durationBeats, count }) => {
+    const long = { symbol: 'C', startBeat: 0, durationBeats };
+    const tail = { symbol: 'C', startBeat: durationBeats, durationBeats: 1 / PPQ };
+    expect(compingNoteCount(long, pattern)).toBe(count);
+    expect(compingPattern([long], pattern, options)).toHaveLength(count);
+    expect(() => compingPattern([long, tail], pattern, options)).toThrow(RangeError);
   });
 
   it('uses the requested register without voice leading and leaves the input untouched', () => {
@@ -68,7 +83,9 @@ describe('compingPattern', () => {
       { symbol: 'C', startBeat: 1.25 / PPQ, durationBeats: 2 / PPQ },
       { symbol: 'F', startBeat: 4.25 / PPQ, durationBeats: 1 / PPQ },
     ], pattern, options);
-    expect(notes.map((note) => note.pitch)).toEqual(pattern.startsWith('arp') ? [60] : [60, 64, 67]);
+    expect(notes.map((note) => note.pitch)).toEqual(
+      pattern.startsWith('arp') || pattern === 'brokenChord' ? [60] : [60, 64, 67],
+    );
     for (const note of notes) {
       expect(note.startBeat).toBe(2 / PPQ);
       expect(note.durationBeats).toBe(1 / PPQ);
@@ -98,6 +115,7 @@ describe('compingPattern', () => {
       const opts = { register: i % 128, voiceLeading: int(0, 1) === 1 };
       for (const pattern of patterns) {
         const notes = compingPattern(chords, pattern, opts);
+        expect(notes).toHaveLength(chords.reduce((sum, chord) => sum + compingNoteCount(chord, pattern), 0));
         expect(compingPattern(chords, pattern, opts)).toEqual(notes);
         for (const note of notes) {
           const startTick = Math.round(note.startBeat * PPQ);

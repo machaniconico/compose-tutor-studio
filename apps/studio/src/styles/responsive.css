@@ -2,6 +2,47 @@
 /* ------------------------------------------------------------------ */
 /* Responsive + accessibility safeguards                               */
 /* ------------------------------------------------------------------ */
+@media (max-height: 720px), (max-width: 1120px) {
+  .chord-lane {
+    padding-block: var(--sp-1);
+  }
+
+  .chord-lane__header {
+    align-items: center;
+    gap: var(--sp-1);
+    margin-bottom: var(--sp-1);
+  }
+
+  .chord-lane__shortcut {
+    flex: 1 1 min-content;
+    min-width: min-content;
+  }
+
+  .chord-lane__grid {
+    height: max(calc(var(--sp-6) + var(--sp-3)), calc((var(--fs-sm) + var(--fs-xs)) * var(--leading-body)));
+  }
+
+  /* When the mixer is open, scroll the editor body before shrinking the note grid. */
+  .editor-body > .pr {
+    min-height: min-content;
+  }
+
+  .pr__toolbar {
+    gap: var(--sp-1);
+    padding-bottom: var(--sp-1);
+  }
+
+  .pr__toolbar > button,
+  .pr__toolbar > .pr__zoom > button:not(.pr__icon-btn),
+  .pr__toolbar > .pr__popover-anchor > button {
+    padding-inline: var(--sp-2);
+  }
+
+  .pr__scroll {
+    min-height: calc(3 * var(--sp-6));
+  }
+}
+
 @media (max-width: 900px) {
   html,
   body,

@@ -209,24 +209,6 @@ type DrawDragState = {
 
 type DragState = NoteDragState | MarqueeDragState | DrawDragState;
 
-type PianoRollTool = 'smart' | 'pencil' | 'eraser' | 'select';
-const PIANO_ROLL_TOOL_STORAGE_KEY = 'cts.pianoRollTool';
-
-function loadPianoRollTool(): PianoRollTool {
-  try {
-    const saved =
-      typeof localStorage !== 'undefined'
-        ? localStorage.getItem(PIANO_ROLL_TOOL_STORAGE_KEY)
-        : null;
-    if (saved === 'smart' || saved === 'pencil' || saved === 'eraser' || saved === 'select') {
-      return saved;
-    }
-  } catch {
-    // Ignore storage errors in sandboxed contexts.
-  }
-  return 'smart';
-}
-
 type NoteGesturePreview = {
   mode: 'replace' | 'duplicate';
   notes: NoteEvent[];
@@ -486,17 +468,8 @@ export function PianoRoll() {
   const rowHeight = Math.max(12, Math.min(34, baseRowHeight + verticalZoomDelta));
   const noteInset = coarsePointer ? 0 : 1;
 
-  const [tool, setToolState] = useState<PianoRollTool>(() => loadPianoRollTool());
-  const setTool = useCallback((next: PianoRollTool) => {
-    setToolState(next);
-    try {
-      if (typeof localStorage !== 'undefined') {
-        localStorage.setItem(PIANO_ROLL_TOOL_STORAGE_KEY, next);
-      }
-    } catch {
-      // Ignore storage errors.
-    }
-  }, []);
+  const tool = editor.pianoRollTool;
+  const setTool = useStore((s) => s.setPianoRollTool);
   const [followPlayhead, setFollowPlayhead] = useState(true);
   const [gridSnap, setGridSnap] = useState(1);
   const [marquee, setMarquee] = useState<{ x: number; y: number; w: number; h: number } | null>(

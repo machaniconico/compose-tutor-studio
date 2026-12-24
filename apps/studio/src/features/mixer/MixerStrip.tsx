@@ -417,21 +417,6 @@ export function MixerStrip(props: MixerStripProps = {}) {
       ) : null}
       <div className="mixer-strip__toggle-rail">
         <button
-          ref={toggleRef}
-          type="button"
-          className="mixer-strip__toggle"
-          aria-controls={contentId}
-          aria-expanded={expanded}
-          data-lesson-opens={!expanded ? 'mixer' : undefined}
-          aria-label={expanded ? 'ミキサーをたたむ' : 'ミキサーを開く'}
-          onClick={() => {
-            manuallyToggled.current = true;
-            setExpanded((current) => !current);
-          }}
-        >
-          <span aria-hidden="true">{expanded ? 'たたむ ▾' : 'ミキサーを開く ▴'}</span>
-        </button>
-        <button
           type="button"
           className={`mini-btn mixer-strip__spectrum-toggle${spectrumOpen ? ' is-active' : ''}`}
           aria-pressed={spectrumOpen}
@@ -448,6 +433,21 @@ export function MixerStrip(props: MixerStripProps = {}) {
           }}
         >
           周波数メーター
+        </button>
+        <button
+          ref={toggleRef}
+          type="button"
+          className="mixer-strip__toggle"
+          aria-controls={contentId}
+          aria-expanded={expanded}
+          data-lesson-opens={!expanded ? 'mixer' : undefined}
+          aria-label={expanded ? 'ミキサーをたたむ' : 'ミキサーを開く'}
+          onClick={() => {
+            manuallyToggled.current = true;
+            setExpanded((current) => !current);
+          }}
+        >
+          <span aria-hidden="true">{expanded ? 'たたむ ▾' : 'ミキサーを開く ▴'}</span>
         </button>
       </div>
 
@@ -872,6 +872,7 @@ function RoutingControls(props: {
 function LevelMeter(props: { level: MeterLevel; trackName: string }) {
   const { level, trackName } = props;
   const [latchedClip, setLatchedClip] = useState(false);
+  const clipWarning = latchedClip || level.clipping;
   const rmsPercent = Math.min(100, Math.max(0, level.rms * 100));
   const peakPercent = Math.min(100, Math.max(0, level.peak * 100));
   const fillColor = level.clipping ? '#dc2626' : '#22c55e';
@@ -885,9 +886,10 @@ function LevelMeter(props: { level: MeterLevel; trackName: string }) {
     <div className="mix-ch__meter-col">
       <button
         type="button"
-        className={`mix-ch__clip-lamp${latchedClip || level.clipping ? ' is-clipped' : ''}`}
-        title={latchedClip || level.clipping ? 'クリップ警告（クリックで解除）' : 'クリップ状態'}
+        className={`mix-ch__clip-lamp${clipWarning ? ' is-clipped' : ''}`}
+        title={clipWarning ? 'クリップ警告（クリックで解除）' : 'クリップ状態'}
         aria-label={`${trackName} クリップ警告を解除`}
+        disabled={!clipWarning}
         onClick={() => setLatchedClip(false)}
       />
       <div

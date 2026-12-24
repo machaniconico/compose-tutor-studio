@@ -176,12 +176,6 @@
   background-color: color-mix(in srgb, var(--grid-beat) 20%, transparent);
 }
 
-@media (max-width: 1199px) {
-  .pr__fit-btn {
-    display: none;
-  }
-}
-
 .pr__note-name {
   margin-left: 3px;
   font: 600 var(--fs-xs)/1 var(--mono);

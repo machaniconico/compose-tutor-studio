@@ -39,6 +39,12 @@ export type CoachAction =
       label: string;
     }>
   | Readonly<{
+      kind: 'inspect-chord-source';
+      trackId: string;
+      clipId: string;
+      label: string;
+    }>
+  | Readonly<{
       kind: 'generate-bass';
       label: string;
     }>
@@ -157,18 +163,47 @@ function tonicRootName(key: string): string {
 export function analyzeProjectForCoaching(project: Project): CoachSuggestion[] {
   const clipIndex = buildClipIndex(project);
   const out: CoachSuggestion[] = [];
-  out.push(...coachProgression(project));
+  out.push(...coachProgression(project, clipIndex));
   out.push(...coachMelody(project, clipIndex));
   out.push(...coachArrangement(project, clipIndex));
   return out;
 }
 
 /** コード進行に関する提案。 */
-function coachProgression(project: Project): CoachSuggestion[] {
+function coachProgression(project: Project, clipIndex: ClipIndex): CoachSuggestion[] {
   const out: CoachSuggestion[] = [];
   const symbols = progressionSymbols(project);
 
   if (symbols.length === 0) {
+    const sourceTrack = project.tracks.find(track =>
+      track.type === 'instrument' && noteCountOf(project, track, clipIndex) >= 2);
+    if (sourceTrack) {
+      // Detection opens on the selected clip's range, so choose the clip with the most notes.
+      let sourceClipId: string | undefined;
+      let mostNotes = 0;
+      for (const clip of sourceTrack.clips) {
+        if (clip.type !== 'midi') continue;
+        const count = resolveClipContent(project, clip, clipIndex)?.notes?.length ?? 0;
+        if (count <= mostNotes) continue;
+        sourceClipId = clip.id;
+        mostNotes = count;
+      }
+      if (sourceClipId) {
+        out.push({
+          id: 'prog-detect',
+          category: 'progression',
+          severity: 'tip',
+          title: 'いまある音からコードを探してみましょう',
+          detail: '音が入ったクリップを開き、コードトラックの「コード検出」を押すと、合いそうなコードの候補を調べられます。',
+          action: {
+            kind: 'inspect-chord-source',
+            trackId: sourceTrack.id,
+            clipId: sourceClipId,
+            label: 'コードを調べるクリップを開く',
+          },
+        });
+      }
+    }
     out.push({
       id: 'prog-empty',
       category: 'progression',
@@ -413,15 +448,17 @@ function coachArrangement(project: Project, clipIndex: ClipIndex): CoachSuggesti
     });
   }
 
-  // セクション構成。
-  if (project.sections.length <= 1) {
+  const readyForSections = project.sections.length === 0 && project.lengthBars >= 8
+    && (project.chordTrack.length > 0 || project.tracks.some(track => noteCountOf(project, track, clipIndex) > 0));
+  if (readyForSections || project.sections.length === 1) {
     out.push({
       id: 'arr-sections',
       category: 'arrangement',
       severity: 'tip',
       title: 'セクションで曲の流れを設計しましょう',
-      detail:
-        'いまはセクションがほとんど分かれていません。Intro→A→サビ のようにラベルを分けると、盛り上がりの設計がしやすく、聴き手にも展開が伝わります。',
+      detail: readyForSections
+        ? 'アレンジ画面でイントロ・Aメロ・サビの区切りを作ってみましょう。どこから始めて、どこで盛り上げるかを決めやすくなります。'
+        : 'いまはセクションがほとんど分かれていません。Intro→A→サビ のようにラベルを分けると、盛り上がりの設計がしやすく、聴き手にも展開が伝わります。',
       action: {
         kind: 'switch-view',
         view: 'arranger',

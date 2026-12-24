@@ -1,4 +1,6 @@
-import { createDefaultProject, createMidiClip, setProjectLengthBars, validateProject, type Project } from '@cts/project-model';
+import {
+  addTimeSignatureMapEvent, createDefaultProject, createMidiClip, setProjectLengthBars, validateProject, type Project,
+} from '@cts/project-model';
 import { checkRequires, getLessonById } from '@cts/tutorial-engine';
 import { assert, describe, expect, it } from 'vitest';
 import { repairLessonProject, withStepDemo } from '../src/state/tutorialEdits';
@@ -9,8 +11,8 @@ function getStep(lessonId: string, stepId: string) {
   return { ...step, demo: step.demo };
 }
 
-function bassProject(timeSignature: [number, number] = [4, 4]): Project {
-  const project = createDefaultProject({ lengthBars: 4, timeSignature });
+function bassProject(timeSignature: [number, number] = [4, 4], lengthBars = 4): Project {
+  const project = createDefaultProject({ lengthBars, timeSignature });
   return {
     ...project,
     tracks: project.tracks.map(track => track.type === 'instrument'
@@ -70,9 +72,9 @@ describe('repairLessonProject and withStepDemo', () => {
   });
 
   it.each([
-    { stepsPerBar: 16, expectedLength: 3.375 },
-    { stepsPerBar: 12, expectedLength: 4.5 },
-  ])('extends a short 6/4 drum clip with $stepsPerBar steps per bar', ({ stepsPerBar, expectedLength }) => {
+    { stepsPerBar: 16, expectedLength: 3.375, expectedSteps: [0, 8] },
+    { stepsPerBar: 12, expectedLength: 3.5, expectedSteps: [0, 6] },
+  ])('extends a short 6/4 drum clip with $stepsPerBar steps per bar', ({ stepsPerBar, expectedLength, expectedSteps }) => {
     const original = createDefaultProject({ lengthBars: 1, timeSignature: [6, 4] });
     const drums = original.tracks.find(track => track.type === 'drum');
     const originalClip = drums?.clips[0];
@@ -89,8 +91,46 @@ describe('repairLessonProject and withStepDemo', () => {
     assert(updated);
     const clip = updated.tracks.find(track => track.type === 'drum')?.clips[0];
     expect(clip).toMatchObject({ id: originalClip.id, startBeat: 0, lengthBeats: expectedLength, stepsPerBar });
-    expect(clip?.drumEvents?.map(event => event.stepIndex)).toEqual([0, 8]);
+    expect(clip?.drumEvents?.map(event => event.stepIndex)).toEqual(expectedSteps);
     expect(validateProject(updated)).toMatchObject({ ok: true });
+  });
+
+  it('applies note, chord and drum demos across a change from 3/4 to 4/4', () => {
+    const project = bassProject([3, 4], 5);
+    const tracks = project.tracks.map(track => track.type === 'drum'
+      ? { ...track, clips: [{ ...track.clips[0]!, stepsPerBar: 12, lengthBeats: 3 }] }
+      : track);
+    const changed = addTimeSignatureMapEvent({ ...project, tracks }, { beat: 3, numerator: 4, denominator: 4 });
+    assert(changed.ok);
+    const notes = withStepDemo(changed.project, getStep('compose-3', 'compose-3-s1').demo);
+    assert(notes);
+    expect(validateProject(notes)).toMatchObject({ ok: true });
+    expect(notes.tracks.find(track => track.role === 'learning.bass')?.clips[0]?.notes)
+      .toMatchObject([{ startBeat: 0, durationBeats: 4 }]);
+
+    const chords = withStepDemo(notes, getStep('compose-1', 'compose-1-s2').demo);
+    assert(chords);
+    expect(validateProject(chords)).toMatchObject({ ok: true });
+    expect(chords.chordTrack.map(({ startBeat, durationBeats }) => [startBeat, durationBeats]))
+      .toEqual([[0, 3], [3, 4], [7, 4], [11, 4]]);
+
+    const { demo } = getStep('compose-2', 'compose-2-s1');
+    assert(demo.kind === 'drumPattern');
+    const drums = withStepDemo(chords, {
+      ...demo,
+      steps: [
+        ...demo.steps,
+        { lane: 'kick', stepIndex: 30 },
+        { lane: 'kick', stepIndex: 31 },
+        { lane: 'snare', stepIndex: 31 },
+      ],
+    });
+    assert(drums);
+    expect(validateProject(drums)).toMatchObject({ ok: true });
+    const clip = drums.tracks.find(track => track.type === 'drum')?.clips[0];
+    expect(clip?.lengthBeats).toBe(7);
+    expect(clip?.drumEvents?.map(({ lane, stepIndex }) => [lane, stepIndex]))
+      .toEqual([['kick', 0], ['kick', 6], ['kick', 23], ['snare', 23]]);
   });
 
   it('rejects an empty drum demo or a step at the end of the song', () => {

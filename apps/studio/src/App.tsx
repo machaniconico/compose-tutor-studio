@@ -18,6 +18,7 @@ import {
 import { MixerStrip } from './features/mixer/MixerStrip';
 import { ToastStack } from './features/tutorial/ToastStack';
 import { StatusHintBar } from './features/common/StatusHintBar';
+import { ActiveToolGuidePopup } from './features/common/ActiveToolGuidePopup';
 import {
   OnboardingOverlay,
   shouldShowOnboarding,
@@ -697,6 +698,12 @@ export function App() {
           onTabChange={setRightTab}
           tutorialTabRef={tutorialTabRef}
         />
+        {!guideOpen && (
+          <ActiveToolGuidePopup onOpenAssistant={() => {
+            expandRight();
+            setRightTab('assistant');
+          }} />
+        )}
         {panelLayout.rightCollapsed ? (
           <div className="panel-rail panel-rail--right">
             <button

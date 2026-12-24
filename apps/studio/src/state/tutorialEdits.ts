@@ -79,15 +79,32 @@ export function withStepDemo(project: Project, demo: StepDemo): Project | null {
   const existing = track.clips.find(c => c.type === type && c.startBeat === 0 &&
     !c.loop && !c.aliasOf && !track.clips.some(other => other.aliasOf === c.id));
   let length: number;
+  const drumSteps: Extract<StepDemo, { kind: 'drumPattern' }>['steps'] = [];
   if (demo.kind === 'notes') {
     length = Math.max(...demo.notes.map(n => n.startBeat + n.durationBeats));
   } else {
+    const stepsPerBar = existing?.stepsPerBar ?? 16;
+    const seen = new Set<string>();
     let maxStep = 0;
-    for (const { stepIndex } of demo.steps) {
+    for (const step of demo.steps) {
+      const { stepIndex } = step;
       if (!Number.isSafeInteger(stepIndex) || stepIndex < 0) return null;
-      maxStep = Math.max(maxStep, stepIndex);
+      if (stepsPerBar === 16) {
+        drumSteps.push(step);
+        maxStep = Math.max(maxStep, stepIndex);
+        continue;
+      }
+      const bar = Math.floor(stepIndex / 16);
+      const barEnd = (bar + 1) * stepsPerBar - 1;
+      const scaled = Math.min(barEnd, Math.round((stepIndex * stepsPerBar) / 16));
+      if (!Number.isSafeInteger(scaled)) return null;
+      const key = `${step.lane}:${scaled}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      drumSteps.push({ ...step, stepIndex: scaled });
+      maxStep = Math.max(maxStep, scaled);
     }
-    const projector = compileDrumStepProjector(existing?.stepsPerBar ?? 16, 0, compileMusicalTime(project));
+    const projector = compileDrumStepProjector(stepsPerBar, 0, compileMusicalTime(project));
     length = projectDrumStep(projector, maxStep + 1).beat;
   }
   if (length > project.lengthBeats) return null;
@@ -112,7 +129,7 @@ export function withStepDemo(project: Project, demo: StepDemo): Project | null {
       .sort((a, b) => a.startBeat - b.startBeat);
   } else {
     const events = clip.drumEvents ?? [];
-    const added = demo.steps.filter(s => !events.some(old => old.stepIndex === s.stepIndex && old.lane === s.lane));
+    const added = drumSteps.filter(s => !events.some(old => old.stepIndex === s.stepIndex && old.lane === s.lane));
     if (!added.length) return null;
     clip.drumEvents = [...events, ...added.map(s => ({ ...s, id: uid('drum'), velocity: 100 }))];
   }

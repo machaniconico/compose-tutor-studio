@@ -45,7 +45,25 @@ function hasCommand(bin) {
   }
 }
 
-function buildUserPrompt(payload) {
+function contextText(value) {
+  return typeof value === 'string'
+    ? value.slice(0, 80).replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, ' ').trim()
+    : '';
+}
+
+function contextList(values) {
+  return Array.isArray(values)
+    ? values.slice(0, 16).map(contextText).filter(Boolean).join(', ') || 'なし'
+    : '';
+}
+
+export function buildUserPrompt(payload) {
+  const context = [
+    ['画面', contextText(payload.activeView)],
+    ['操作ツール', contextText(payload.activeTool)],
+    ['セクション', contextList(payload.sections)],
+    ['パート別の音数', contextList(payload.trackSummary)],
+  ].filter(([, value]) => value).map(([label, value]) => `${label}: ${value}`);
   const chords = Array.isArray(payload.chordProgression) && payload.chordProgression.length > 0
     ? payload.chordProgression.map((c) => `${c.bar}小節目:${c.symbol}`).join(', ')
     : '（未設定）';
@@ -58,6 +76,7 @@ function buildUserPrompt(payload) {
     `BPM: ${payload.bpm} / 拍子: ${Array.isArray(payload.timeSignature) ? payload.timeSignature.join('/') : '4/4'} / 長さ: ${payload.lengthBeats}拍`,
     `コード進行: ${chords}`,
     `メロディ抜粋: ${notes}`,
+    ...context,
     '',
     `[質問]`,
     payload.question || 'この曲を良くするための具体的なアドバイスをください。',
