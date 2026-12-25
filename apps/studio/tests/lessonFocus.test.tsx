@@ -272,10 +272,7 @@ describe('Focus Mode with EditorArea', () => {
     act(() => { jump = focusLessonTarget(ids); });
     expect(document.activeElement).toBe(tab);
     await act(async () => {
-      await Promise.all([
-        import('../src/features/tempoMap/SongLengthPanel'),
-        import('../src/features/tempoMap/TempoMapEditor'),
-      ]);
+      await import('../src/features/editor/timelineEditors');
     });
     expect(await jump).toBe(true);
     expect(document.activeElement?.closest('[data-lesson-target="song-length"]')).toBeTruthy();

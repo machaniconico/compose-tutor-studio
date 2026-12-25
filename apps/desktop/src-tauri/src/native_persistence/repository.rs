@@ -847,6 +847,7 @@ struct TempoMapEventDto {
     id: String,
     beat: f64,
     bpm: f64,
+    #[allow(dead_code)]
     curve: Option<String>,
 }
 
@@ -916,6 +917,7 @@ struct AutomationPointDto {
     beat: f64,
     value: f64,
     interpolation: String,
+    #[allow(dead_code)]
     curve: Option<f64>,
 }
 
@@ -8430,7 +8432,10 @@ fn validate_project(value: &Value) -> Result<(), GenerationIssue> {
                     .as_deref()
                     .is_some_and(|value| !valid_project_string(value, MAX_STRING_CHARS, true))
                 || clip.notes.as_ref().is_some_and(|_| clip.kind != "midi")
-                || clip.control_points.as_ref().is_some_and(|_| clip.kind != "midi")
+                || clip
+                    .control_points
+                    .as_ref()
+                    .is_some_and(|_| clip.kind != "midi")
                 || clip
                     .drum_events
                     .as_ref()

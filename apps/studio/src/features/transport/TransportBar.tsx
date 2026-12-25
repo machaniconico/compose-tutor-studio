@@ -41,11 +41,14 @@ import { pushToast } from '../../state/tutorialBridgeStore';
 import { LazyAudioTrackRecordingDialog } from '../audioTrack/LazyAudioTrackRecordingDialog';
 import { Dialog } from '../common/Dialog';
 import { KEY_OPTIONS } from './keyOptions';
-import { TransposeSongDialog } from './TransposeSongDialog';
+import { DeferredFeature } from '../common/DeferredFeature';
 import { TransportPopover } from './TransportPopover';
 import { NoSoundDiagnosticPopover } from './NoSoundDiagnosticPopover';
 import { IconMetronome, IconRedo, IconSkipBack, IconUndo } from '../common/Icons';
 import './transportHierarchy.css';
+
+const loadTransposeSongDialog = () =>
+  import('./TransposeSongDialog').then((module) => ({ default: module.TransposeSongDialog }));
 
 const KEYS = KEY_OPTIONS;
 
@@ -887,6 +890,7 @@ export function TransportBar({ onOpenGuide, guideButtonRef, onOpenQuickSearch }:
   const [emergencyExportBusy, setEmergencyExportBusy] = useState(false);
   const [recordingOpen, setRecordingOpen] = useState(false);
   const [transposeOpen, setTransposeOpen] = useState(false);
+  const closeTransposeDialog = () => setTransposeOpen(false);
   const [positionMode, setPositionMode] = useState<'bars' | 'clock'>('bars');
   const masterTrackId = effectiveMasterTrackId(project);
   const [loopRangeDraft, setLoopRangeDraft] = useState<{
@@ -1328,7 +1332,19 @@ export function TransportBar({ onOpenGuide, guideButtonRef, onOpenQuickSearch }:
         </div>
         </div>
       </header>
-      {transposeOpen ? <TransposeSongDialog project={project} onClose={() => setTransposeOpen(false)} /> : null}
+      {transposeOpen ? (
+        <DeferredFeature
+          load={loadTransposeSongDialog}
+          componentProps={{ project, onClose: closeTransposeDialog }}
+          loadingLabel="移調画面を読み込んでいます…"
+          errorLabel="移調画面を読み込めませんでした。"
+          wrapFallback={(content) => (
+            <Dialog title="曲全体を移調" onClose={closeTransposeDialog}>
+              {content}
+            </Dialog>
+          )}
+        />
+      ) : null}
       {recordingOpen ? (
         <LazyAudioTrackRecordingDialog
           trackName={armedAudioTrack?.name ?? 'マイク録音'}

@@ -24,11 +24,7 @@ import {
   shouldShowOnboarding,
   type OnboardingBusyAction,
 } from './features/onboarding/OnboardingOverlay';
-import {
-  buildStarterProject,
-  getStarterTemplate,
-  type StarterTemplateId,
-} from './features/onboarding/starterTemplates';
+import type { StarterTemplateId } from './features/onboarding/starterTemplates';
 import { LessonFocusSync } from './features/tutorial/LessonFocusSync';
 import { areRendererStorageWritesFenced } from './platform/rendererStorageFence';
 import {
@@ -194,6 +190,9 @@ export async function startTemplateProject(
       return { ok: false, retryProjectId };
     }
   } else {
+    const { buildStarterProject, getStarterTemplate } = await import(
+      './features/onboarding/starterTemplates'
+    );
     const project = buildStarterProject(getStarterTemplate(templateId));
     const created = await current.replaceProject(project);
     const activated = useStore.getState().project.id === project.id;

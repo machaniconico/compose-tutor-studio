@@ -7,7 +7,8 @@ import { useStore, type EditorView } from '../../state/store';
 import { renameStudioTrack, trackCommandErrorMessage } from '../../state/trackActions';
 import { pushToast } from '../../state/tutorialBridgeStore';
 import { useAutomationGesture } from '../automation/useAutomationGesture';
-import { AddTrackDialog } from './AddTrackDialog';
+import { DeferredFeature } from '../common/DeferredFeature';
+import { Dialog } from '../common/Dialog';
 import { PcKeyboardPlayer } from '../input/PcKeyboardPlayer';
 import { MidiKeyboardControl } from './MidiKeyboardControl';
 import { audioTrackAssetSummary } from '../audioTrack/audioAssetPresentation';
@@ -21,6 +22,9 @@ import {
 } from './trackPresentation';
 import { trackSilenceLabel, trackSilenceReason } from './trackAudibility';
 import './trackAudibility.css';
+
+const loadAddTrackDialog = () =>
+  import('./AddTrackDialog').then((module) => ({ default: module.AddTrackDialog }));
 
 // 楽器・ドラムの編集画面を開いているときだけ、選んだトラックに合わせて切り替える。
 const TRACK_FOLLOW_VIEWS: readonly EditorView[] = ['pianoRoll', 'drums', 'comping'];
@@ -37,6 +41,7 @@ function resolveFollowView(
 /** Left column listing tracks with volume plus sound-track mute/solo controls. */
 export function TrackList() {
   const [addOpen, setAddOpen] = useState(false);
+  const closeAddDialog = () => setAddOpen(false);
   const [renamingTrackId, setRenamingTrackId] = useState<string | null>(null);
   const project = useStore((s) => s.project);
   const tracks = project.tracks;
@@ -189,9 +194,16 @@ export function TrackList() {
         <span key={followNotice.seq}>{followNotice.text}</span>
       </span>
       {addOpen ? (
-        <AddTrackDialog
-          onClose={() => setAddOpen(false)}
-          onCreated={focusTrackSelectionControl}
+        <DeferredFeature
+          load={loadAddTrackDialog}
+          componentProps={{ onClose: closeAddDialog, onCreated: focusTrackSelectionControl }}
+          loadingLabel="トラック追加画面を読み込んでいます…"
+          errorLabel="トラック追加画面を読み込めませんでした。"
+          wrapFallback={(content) => (
+            <Dialog title="トラックを追加" onClose={closeAddDialog}>
+              {content}
+            </Dialog>
+          )}
         />
       ) : null}
     </nav>

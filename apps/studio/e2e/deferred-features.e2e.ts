@@ -1,5 +1,68 @@
 import { expect, test } from '@playwright/test';
 
+const deferredDialogs = [
+  {
+    chunk: 'AddTrackDialog',
+    trigger: '＋ 追加',
+    title: 'トラックを追加',
+    loading: 'トラック追加画面を読み込んでいます',
+    error: 'トラック追加画面を読み込めませんでした',
+  },
+  {
+    chunk: 'TransposeSongDialog',
+    trigger: '曲全体を移調',
+    title: '曲全体を移調',
+    loading: '移調画面を読み込んでいます',
+    error: '移調画面を読み込めませんでした',
+  },
+];
+
+for (const { chunk, trigger, title, loading, error } of deferredDialogs) {
+  test(`${chunk} stays modal and dismissible while loading and after failure`, async ({ page }) => {
+    let releaseChunk: (() => void) | undefined;
+    const chunkGate = new Promise<void>((resolve) => {
+      releaseChunk = resolve;
+    });
+    await page.route(`**/assets/${chunk}-*.js`, async (route) => {
+      await chunkGate;
+      await route.abort('failed');
+    });
+
+    try {
+      await page.goto('/');
+      await page.getByRole('dialog', { name: 'ようこそ' })
+        .getByRole('button', { name: 'あとで', exact: true }).click();
+
+      const open = page.getByRole('button', { name: trigger, exact: true });
+      const background = page.getByRole('button', { name: '再生', exact: true, includeHidden: true });
+      const dialog = page.getByRole('dialog', { name: title, exact: true });
+      const close = dialog.getByRole('button', { name: '閉じる' });
+
+      await open.click();
+      await expect(dialog.getByRole('status')).toContainText(loading);
+      await expect(dialog).toHaveAttribute('aria-modal', 'true');
+      await expect(close).toBeFocused();
+      expect(await background.evaluate((button) => button.closest('[inert]') !== null)).toBe(true);
+      await page.keyboard.press('Escape');
+      await expect(dialog).toBeHidden();
+      await expect(open).toBeFocused();
+
+      await open.click();
+      await expect(dialog.getByRole('status')).toContainText(loading);
+      releaseChunk?.();
+      await expect(dialog.getByRole('alert')).toContainText(error);
+      await expect(dialog).toHaveAttribute('aria-modal', 'true');
+      expect(await background.evaluate((button) => button.closest('[inert]') !== null)).toBe(true);
+      await close.click();
+      await expect(dialog).toBeHidden();
+      await expect(open).toBeFocused();
+      expect(await background.evaluate((button) => button.closest('[inert]') !== null)).toBe(false);
+    } finally {
+      releaseChunk?.();
+    }
+  });
+}
+
 test('keeps a usable dialog when a deferred feature chunk cannot load', async ({ page }) => {
   const chunkPattern = '**/assets/ProjectMenuContent-*.js';
   let releaseChunk: (() => void) | undefined;

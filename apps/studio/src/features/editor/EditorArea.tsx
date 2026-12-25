@@ -20,15 +20,15 @@ const loadDrumGrid: DeferredFeatureLoader<EmptyProps> = () =>
 const loadArranger: DeferredFeatureLoader<EmptyProps> = () =>
   import('../arranger/Arranger').then((module) => ({ default: module.Arranger }));
 const loadAutomationLaneEditor: DeferredFeatureLoader<EmptyProps> = () =>
-  import('../automation/AutomationLaneEditor').then((module) => ({
+  import('./timelineEditors').then((module) => ({
     default: module.AutomationLaneEditor,
   }));
 const loadTempoMapEditor: DeferredFeatureLoader<EmptyProps> = () =>
-  import('../tempoMap/TempoMapEditor').then((module) => ({
+  import('./timelineEditors').then((module) => ({
     default: module.TempoMapEditor,
   }));
 const loadSongLengthPanel: DeferredFeatureLoader<EmptyProps> = () =>
-  import('../tempoMap/SongLengthPanel').then((module) => ({
+  import('./timelineEditors').then((module) => ({
     default: module.SongLengthPanel,
   }));
 const loadTakeCompEditor: DeferredFeatureLoader<EmptyProps> = () =>
