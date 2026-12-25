@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { describe, expect, it } from 'vitest';
-import { createEmptyProject, createMidiClip, type Project } from '@cts/project-model';
+import { createEmptyProject, createMidiClip, createNoteEvent, findChordTrack, type Project } from '@cts/project-model';
+import { parseMidiFile, parseVocalLyrics, projectToVocalMidi } from '@cts/midi-io';
 import {
   buildMeasureLayout,
   escapeXml,
@@ -17,6 +18,70 @@ const FORBIDDEN =
   /[\u0000-\u0008\u000B\u000C\u000E-\u001F￾￿]|[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
 
 type Signature = readonly [beat: number, numerator: number, denominator: number];
+
+type PitchLyric = [pitch: number, lyric: string];
+
+/** Pair each lyric with the first Note On at its tick in the exported vocal track. */
+function midiPitchLyrics(bytes: Uint8Array): PitchLyric[] {
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const vocalTrack = 22 + view.getUint32(18); // Skip the header and conductor track.
+  const end = vocalTrack + 8 + view.getUint32(vocalTrack + 4);
+  let offset = vocalTrack + 8;
+  const pairs: PitchLyric[] = [];
+  const decoder = new TextDecoder();
+  const readVarLen = () => {
+    let byte: number;
+    let value = 0;
+    do {
+      byte = bytes[offset++]!;
+      value = value * 128 + (byte & 0x7f);
+    } while (byte & 0x80);
+    return value;
+  };
+  let lyric: string | undefined;
+  while (offset < end) {
+    const delta = readVarLen();
+    if (delta > 0) expect(lyric).toBeUndefined();
+    const status = bytes[offset++]!;
+    if (status === 0xff) {
+      const type = bytes[offset++]!;
+      const length = readVarLen();
+      if (type === 0x05) {
+        expect(lyric).toBeUndefined();
+        lyric = decoder.decode(bytes.subarray(offset, offset + length));
+      }
+      offset += length;
+      continue;
+    }
+    const kind = status & 0xf0;
+    if (kind === 0x90 && bytes[offset + 1]! > 0 && lyric !== undefined) {
+      pairs.push([bytes[offset]!, lyric]);
+      lyric = undefined;
+    }
+    offset += kind === 0xc0 || kind === 0xd0 ? 1 : 2;
+  }
+  expect(lyric).toBeUndefined();
+  return pairs;
+}
+
+function midiLyrics(bytes: Uint8Array): string[] {
+  return midiPitchLyrics(bytes).map(([, lyric]) => lyric);
+}
+
+function scorePitchLyrics(doc: Document): PitchLyric[] {
+  const semitones: Readonly<Record<string, number>> = { C: 0, D: 2, E: 4, F: 5, G: 7, A: 9, B: 11 };
+  return Array.from(doc.querySelectorAll('note > lyric > text'), (text) => {
+    const pitch = text.closest('note')!.querySelector('pitch')!;
+    const step = pitch.querySelector('step')!.textContent!;
+    const octave = Number(pitch.querySelector('octave')!.textContent);
+    const alter = Number(pitch.querySelector('alter')?.textContent ?? 0);
+    return [(octave + 1) * 12 + semitones[step]! + alter, text.textContent!];
+  });
+}
+
+function scoreLyrics(doc: Document): Array<string | null> {
+  return Array.from(doc.querySelectorAll('lyric text'), (text) => text.textContent);
+}
 
 function makeProject(opts: {
   notes?: ReadonlyArray<readonly [pitch: number, startBeat: number, durationBeats: number]>;
@@ -321,5 +386,126 @@ describe('exportProjectToMusicXml: 拍子変更', () => {
     expect(measureLengths).toEqual(Array(8).fill(16));
     expect(notes.filter((n) => n.measure === 7).map((n) => `${n.rest ? 'r' : n.step}@${n.start}+${n.duration}`))
       .toEqual(['C@0+4', 'r@4+12']);
+  });
+});
+
+describe('MusicXML vocal lyrics', () => {
+  it('keeps pitch and lyric pairs when swing reverses the sounding order (B2-a)', () => {
+    const { project, trackId } = makeProject({ notes: [[60, 0.25, 0.1], [62, 0.38, 0.5]] });
+    project.swing = 60;
+    const options = { lyrics: ['a', 'b'] };
+    const { doc } = parseScore(exportProjectToMusicXml(project, trackId, options));
+    const scorePairs = scorePitchLyrics(doc);
+    const midiPairs = midiPitchLyrics(projectToVocalMidi(project, trackId, options));
+
+    expect(scorePairs).toEqual([[60, 'a'], [62, 'b']]);
+    expect(midiPairs).toEqual([[62, 'b'], [60, 'a']]);
+    expect(midiPairs.sort(([a], [b]) => a - b)).toEqual(scorePairs);
+  });
+
+  it('drops a note swung past its clip end before assigning lyrics (B2-b)', () => {
+    const { project, trackId } = makeProject({ notes: [[60, 0.25, 0.1]] });
+    project.swing = 60;
+    const track = project.tracks.find((track) => track.id === trackId)!;
+    track.clips[0]!.lengthBeats = 0.35;
+    const second = createMidiClip(trackId, 1, 1);
+    second.notes = [createNoteEvent(62, 0, 1, 100)];
+    track.clips.push(second);
+    const options = { lyrics: ['a', 'b'] };
+    const { doc, notes } = parseScore(exportProjectToMusicXml(project, trackId, options));
+    const midi = projectToVocalMidi(project, trackId, options);
+    const scorePairs = scorePitchLyrics(doc);
+
+    expect(notes.filter((note) => !note.rest)).toHaveLength(1);
+    expect(parseMidiFile(midi).tracks.flatMap((track) => track.notes)).toHaveLength(1);
+    expect(scorePairs).toEqual([[62, 'a']]);
+    expect(midiPitchLyrics(midi)).toEqual(scorePairs);
+  });
+
+  it.each([0, 60])('shares a sixteenth onset across small offsets with swing %i', (swing) => {
+    const { project, trackId } = makeProject({ notes: [[60, 0, 1], [64, 0.1, 0.9], [62, 1, 1]] });
+    project.swing = swing;
+    project.hiHatChoke = false;
+    const options = { lyrics: ['あ', 'い', 'う'] };
+    const { doc } = parseScore(exportProjectToMusicXml(project, trackId, options));
+
+    expect(scoreLyrics(doc)).toEqual(['あ', 'い']);
+    expect(midiLyrics(projectToVocalMidi(project, trackId, options))).toEqual(scoreLyrics(doc));
+  });
+
+  it('clamps the last onset and excludes attacks beyond the last complete score measure', () => {
+    const { project, trackId } = makeProject({
+      lengthBeats: 8, signatures: [[0, 4, 4], [4, 3, 4]],
+      notes: [[60, 6.75, 0.25], [64, 6.95, 0.05], [62, 7, 1]],
+    });
+    project.lengthBeats = 6;
+    project.hiHatChoke = false;
+    project.swing = 0;
+    const options = { lyrics: ['あ', 'い', 'う'] };
+    const { doc } = parseScore(exportProjectToMusicXml(project, trackId, options));
+
+    expect(scoreLyrics(doc)).toEqual(['あ']);
+    expect(midiLyrics(projectToVocalMidi(project, trackId, options))).toEqual(scoreLyrics(doc));
+  });
+
+  it.each([1, 0.5])('matches MIDI lyrics at chord onsets when the second note lasts %s beats', (duration) => {
+    const { project, trackId } = makeProject({ notes: [[60, 0, 1], [64, 0, duration], [62, 1, 1]] });
+    const options = { lyrics: parseVocalLyrics('あ い う') };
+    const lyrics = midiLyrics(projectToVocalMidi(project, trackId, options));
+    const { doc } = parseScore(exportProjectToMusicXml(project, trackId, options));
+
+    expect(lyrics).toEqual(['あ', 'い']);
+    expect(scoreLyrics(doc)).toEqual(lyrics);
+  });
+
+  it('assigns lyrics across loop repetitions and shortens the final note at the clip end', () => {
+    const { project, trackId } = makeProject({ lengthBeats: 4, notes: [[60, 0, 1]] });
+    const clip = project.tracks.find((track) => track.id === trackId)!.clips[0]!;
+    clip.startBeat = 0.5;
+    clip.lengthBeats = 2.5;
+    clip.loop = true;
+    const options = { lyrics: ['あ', 'い', 'う', '余り'] };
+    const { doc, notes } = parseScore(exportProjectToMusicXml(project, trackId, options));
+
+    expect(notes.filter((note) => !note.rest).map(({ step, start, duration }) => [step, start, duration]))
+      .toEqual([['C', 2, 4], ['C', 6, 4], ['C', 10, 2]]);
+    expect(scoreLyrics(doc)).toEqual(['あ', 'い', 'う']);
+    expect(midiLyrics(projectToVocalMidi(project, trackId, options))).toEqual(scoreLyrics(doc));
+  });
+
+  it('matches vocal MIDI on a chord instrument with automatic accompaniment and no clip notes', () => {
+    const { project } = makeProject({ notes: [[60, 0, 1]] });
+    const track = findChordTrack(project)!;
+    track.clips = [];
+    project.chordTrack = [{
+      id: 'c-major', startBeat: 0, durationBeats: 1, symbol: 'C', root: 'C', quality: 'major', notes: [0, 4, 7],
+    }];
+    const options = { lyrics: ['あ'] };
+    const bytes = projectToVocalMidi(project, track.id, options);
+    const { doc, notes } = parseScore(exportProjectToMusicXml(project, track.id, options));
+
+    expect(notes.filter((note) => !note.rest)).toEqual([]);
+    expect(parseMidiFile(bytes).tracks.flatMap((item) => item.notes)).toEqual([]);
+    expect(scoreLyrics(doc)).toEqual([]);
+    expect(midiLyrics(bytes)).toEqual(scoreLyrics(doc));
+  });
+
+  it('keeps the original score byte-for-byte without lyrics', () => {
+    const { project, trackId } = makeProject({ notes: [[60, 0, 1]] });
+    const original = exportProjectToMusicXml(project, trackId);
+    expect(original).not.toContain('<lyric');
+    expect(exportProjectToMusicXml(project, trackId, {})).toBe(original);
+    expect(exportProjectToMusicXml(project, trackId, { lyrics: [] })).toBe(original);
+    expect(exportProjectToMusicXml(project)).toBe(original);
+  });
+
+  it('escapes text after notations once per chord, skipping tied continuations and rests', () => {
+    const { project, trackId } = makeProject({ notes: [[60, 3, 3.25], [64, 3, 3.25], [67, 7, 1]] });
+    const xml = exportProjectToMusicXml(project, trackId, { lyrics: ['あ<&>', 'い', '余り'] });
+    expect(xml).toContain('</notations><lyric number="1"><syllabic>single</syllabic><text>あ&lt;&amp;&gt;</text></lyric></note>');
+    const { doc } = parseScore(xml);
+    expect(Array.from(doc.querySelectorAll('lyric text'), (t) => t.textContent)).toEqual(['あ<&>', 'い']);
+    expect(doc.querySelector('chord ~ lyric, tie[type="stop"] ~ lyric, rest ~ lyric')).toBeNull();
+    expect(xml.replace(/<lyric .*?<\/lyric>/g, '')).toBe(exportProjectToMusicXml(project, trackId));
   });
 });

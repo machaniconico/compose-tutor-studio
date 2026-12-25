@@ -13,6 +13,8 @@ export {
 } from './smf.js';
 export type { MidiMessage } from './smf.js';
 
+export { parseVocalLyrics, projectToVocalMidi } from './vocal.js';
+
 export {
   projectToMidi,
   projectToMidiResult,

@@ -37,6 +37,19 @@ export type MidiMessage = {
   bytes: number[];
 };
 
+/** Note Off, setup/meta events, then Note On at the same tick. */
+export function midiEventOrder(message: MidiMessage): number {
+  const status = (message.bytes[0] ?? 0) & 0xf0;
+  if (status === 0x80 || (status === 0x90 && message.bytes[2] === 0)) return 0;
+  return status === 0x90 ? 2 : 1;
+}
+
+export function sortedMidiMessages(messages: readonly MidiMessage[]): MidiMessage[] {
+  return [...messages].sort(
+    (a, b) => a.tick - b.tick || midiEventOrder(a) - midiEventOrder(b),
+  );
+}
+
 /**
  * Build an MTrk chunk from a list of absolute-tick MIDI messages.
  * - Sorts by tick, with note-off before note-on at the same tick so repeated
@@ -46,15 +59,7 @@ export type MidiMessage = {
  * - Wraps with "MTrk" + 4-byte big-endian length.
  */
 export function buildTrackChunk(messages: MidiMessage[]): Uint8Array {
-  const noteOrder = (message: MidiMessage): number => {
-    const status = (message.bytes[0] ?? 0) & 0xf0;
-    if (status === 0x80 || (status === 0x90 && message.bytes[2] === 0)) return 0;
-    if (status === 0x90) return 2;
-    return 1;
-  };
-  const sorted = [...messages].sort(
-    (a, b) => a.tick - b.tick || noteOrder(a) - noteOrder(b),
-  );
+  const sorted = sortedMidiMessages(messages);
 
   const trackData: number[] = [];
   let prevTick = 0;

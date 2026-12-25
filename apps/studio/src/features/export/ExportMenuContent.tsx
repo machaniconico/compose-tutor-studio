@@ -2,7 +2,8 @@
 // import. Surfaces progress + errors as toasts and emits export app events.
 
 import { useEffect, useMemo, useRef, useState, type MutableRefObject, type ReactNode } from 'react';
-import { MidiExportError, projectToMidi } from '@cts/midi-io';
+import { exportProjectToMusicXml } from './exportMusicXml';
+import { MidiExportError, parseVocalLyrics, projectToMidi, projectToVocalMidi } from '@cts/midi-io';
 import {
   DEFAULT_MAX_PROJECT_JSON_BYTES,
   ScheduleEventLimitError,
@@ -391,16 +392,38 @@ export function ExportMenuContent({
     publishHistoryRef.current?.(entries);
   };
 
-  const exportMidi = async () => {
+  const lyricsId = 'export-vocal-lyrics-input';
+  const lyricsRef = useRef<HTMLInputElement>(null);
+  const instruments = project.tracks.filter((t) => t.type === 'instrument');
+  const vocalTrack = instruments.find((t) => t.id === selectedTrackId) ?? instruments[0];
+  const vocalOptions = () => ({ lyrics: parseVocalLyrics(lyricsRef.current?.value ?? '') });
+
+  const exportVocalXml = () => {
+    const operation = 'musicxml-export';
+    if (isNative || !vocalTrack || !beginOperation(operation)) return;
+    try {
+      const xml = exportProjectToMusicXml(project, vocalTrack.id, vocalOptions());
+      const fileName = `${stem}-vocal.musicxml`;
+      downloadBlob(new Blob([xml], { type: 'application/vnd.recordare.musicxml+xml' }), fileName);
+      pushExportHistory(recordExportHistory({ kind: 'musicxml', fileName, projectId: project.id }));
+      pushToast('MusicXML（楽譜ファイル）を書き出しました。', 'success');
+    } catch {
+      pushToast('MusicXMLを書き出せませんでした。もう一度お試しください。', 'error');
+    } finally {
+      finishOperation(operation);
+    }
+  };
+
+  const exportMidi = async (vocal = false) => {
+    if (vocal && !vocalTrack) return;
     const operation = 'midi-export' satisfies ExportOperation;
     if (!beginOperation(operation)) return;
     try {
       const exportRange = currentRange();
-      const bytes = projectToMidi(
-        project,
-        exportRange ? { range: exportRange } : undefined,
-      );
-      const fileName = `${stem}.mid`;
+      const bytes = vocal && vocalTrack
+        ? projectToVocalMidi(project, vocalTrack.id, vocalOptions())
+        : projectToMidi(project, exportRange ? { range: exportRange } : undefined);
+      const fileName = vocal ? `${stem}-vocal.mid` : `${stem}.mid`;
       if (isNative) {
         const result = await nativeFileGateway.exportMidi(bytes, fileName);
         if (result.status === 'cancelled') return;
@@ -839,6 +862,36 @@ export function ExportMenuContent({
                 個別WAVを加算しても元のミックスを再現するものではありません。
                 ステムZIPにも「書き出す範囲」の選択が適用されます。ミキサーで鳴らないトラックは省き、音量をそろえる設定は使わず、全ファイルを同じ長さにそろえます。
                 {selectedWav.reason ? ` ${selectedWav.reason}` : ''}
+              </p>
+            </section>
+
+            <section className="export-menu__group">
+              <p className="panel-section__title">外部歌声合成ソフト用（標準規格）</p>
+              <p className="export-menu__hint">
+                {vocalTrack ? `対象（全曲）: ${vocalTrack.name}` : '楽器トラックを追加してください。'}
+              </p>
+              <div className="export-menu__row">
+                <label htmlFor={lyricsId}>歌詞（スペース区切り・省略可）</label>
+                <input id={lyricsId} ref={lyricsRef} type="text" placeholder="ら ら ら"
+                  disabled={operationBusy || !vocalTrack} />
+              </div>
+              <div className="export-menu__row">
+                <button type="button" disabled={operationBusy || !vocalTrack}
+                  onClick={() => void exportMidi(true)}>
+                  歌声用 MIDI (.mid)
+                </button>
+                <button type="button" disabled={isNative || operationBusy || !vocalTrack}
+                  aria-describedby={isNative ? 'export-vocal-xml-unavailable' : undefined} onClick={exportVocalXml}>
+                  歌声用 MusicXML (.musicxml)
+                </button>
+              </div>
+              {isNative && (
+                <p id="export-vocal-xml-unavailable" className="export-menu__hint">
+                  デスクトップ版の MusicXML 保存は準備中です。歌声用 MIDI (.mid) をご利用ください。
+                </p>
+              )}
+              <p className="export-menu__hint">
+                標準規格（SMF / MusicXML）で書き出します。お手持ちの外部歌声合成ソフトで書き出したボーカル WAV は、オーディオトラックから取り込めます。
               </p>
             </section>
 

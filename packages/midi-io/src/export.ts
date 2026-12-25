@@ -53,6 +53,8 @@ import {
   PPQ,
   MAX_MIDI_VAR_LEN,
   writeVarLen,
+  midiEventOrder,
+  sortedMidiMessages,
   buildHeaderChunk,
   buildTrackChunk,
   concatChunks,
@@ -290,16 +292,10 @@ function resolveExportOptions(options: MidiExportOptions | undefined): {
 
 // --- Meta event builders ---
 
-/** Track name meta event (FF 03). */
-function trackNameMeta(name: string): number[] {
-  const encoded = utf8Bytes(name);
-  return [0xff, 0x03, ...writeVarLen(encoded.length), ...encoded];
-}
-
-/** Marker meta event (FF 06) — used for chord symbols on the tempo track. */
-function markerMeta(text: string): number[] {
+/** Track name (03), lyric (05), or chord marker (06). */
+export function textMeta(type: 0x03 | 0x05 | 0x06, text: string): number[] {
   const encoded = utf8Bytes(text);
-  return [0xff, 0x06, ...writeVarLen(encoded.length), ...encoded];
+  return [0xff, type, ...writeVarLen(encoded.length), ...encoded];
 }
 
 /** MIDI Port meta event (FF 21) used to isolate repeated channel numbers. */
@@ -1300,6 +1296,7 @@ function appendClipNotes(
   budget: MidiExportBudget,
   resolvedProject: Project | null,
   collector: ResolvedNoteCollector | null,
+  vocalOnsets?: VocalOnset[],
 ): void {
   const notes = clip.notes ?? [];
   if (notes.length === 0) return;
@@ -1375,6 +1372,7 @@ function appendClipNotes(
   visitMidiClipNoteOccurrences(clip, occurrenceCount, (occurrence) => {
     const ticks = occurrenceTicks(occurrence);
     if (!ticks) return;
+    vocalOnsets?.push({ rawStartBeat: clip.startBeat + occurrence.localStartBeat, tick: ticks.startTick });
     const { note } = occurrence;
 
     const pitch = midiDataByte(note.pitch, `note ${note.id} pitch`);
@@ -1599,43 +1597,21 @@ function assertNoAmbiguousNoteOverlap(
   messages: readonly MidiMessage[],
   track: Track,
 ): void {
-  const boundaries: Array<{
-    tick: number;
-    channel: number;
-    pitch: number;
-    noteOn: boolean;
-  }> = [];
-  for (const message of messages) {
-    const statusByte = message.bytes[0] ?? 0;
-    const status = statusByte & 0xf0;
-    const velocity = message.bytes[2] ?? 0;
-    const noteOn = status === 0x90 && velocity > 0;
-    const noteOff = status === 0x80 || (status === 0x90 && velocity === 0);
-    if (!noteOn && !noteOff) continue;
-    boundaries.push({
-      tick: message.tick,
-      channel: statusByte & 0x0f,
-      pitch: message.bytes[1] ?? 0,
-      noteOn,
-    });
-  }
-
-  // Match buildTrackChunk: Note Off precedes Note On at the same tick, so
-  // exactly adjacent repetitions remain representable.
-  boundaries.sort(
-    (left, right) => left.tick - right.tick || Number(left.noteOn) - Number(right.noteOn),
-  );
+  // Use the same Note Off / Note On ordering as the serialized track.
   const active = new Set<number>();
-  for (const boundary of boundaries) {
-    const key = boundary.channel * 128 + boundary.pitch;
-    if (!boundary.noteOn) {
+  for (const message of sortedMidiMessages(messages)) {
+    const order = midiEventOrder(message);
+    if (order === 1) continue;
+    const pitch = message.bytes[1] ?? 0;
+    const key = (message.bytes[0]! & 0x0f) * 128 + pitch;
+    if (order === 0) {
       active.delete(key);
       continue;
     }
     if (active.has(key)) {
       exportFailure(
         'overlapping-note',
-        `track ${track.id} has overlapping MIDI pitch ${boundary.pitch}; shorten or merge same-pitch notes before exporting`,
+        `track ${track.id} has overlapping MIDI pitch ${pitch}; shorten or merge same-pitch notes before exporting`,
       );
     }
     active.add(key);
@@ -1731,17 +1707,12 @@ function clipMessagesToRange(
   messages: readonly MidiMessage[],
   range: MidiTickRange,
 ): MidiMessage[] {
-  const rank = (message: MidiMessage): number => {
-    const status = (message.bytes[0] ?? 0) & 0xf0;
-    if (status === 0x80 || (status === 0x90 && message.bytes[2] === 0)) return 0;
-    return status === 0x90 ? 2 : 1;
-  };
-  const sorted = [...messages].sort((a, b) => a.tick - b.tick || rank(a) - rank(b));
+  const sorted = sortedMidiMessages(messages);
   const out: MidiMessage[] = [];
   const open = new Map<number, MidiMessage>();
   for (const message of sorted) {
     const statusByte = message.bytes[0] ?? 0;
-    const kind = rank(message);
+    const kind = midiEventOrder(message);
     if (kind === 1) {
       if (message.tick >= range.end) continue;
       out.push({ tick: Math.max(0, message.tick - range.start), bytes: message.bytes });
@@ -1783,6 +1754,15 @@ function clipMapMessagesToRange(
   return [...(inEffect ? [{ tick: 0, bytes: inEffect.bytes }] : []), ...inside];
 }
 
+export type VocalOnset = { rawStartBeat: number; tick: number };
+
+type SingleInstrumentExport = {
+  trackId: string;
+  addLyrics: (
+    messages: MidiMessage[], budget: MidiExportBudget, onsets: VocalOnset[], time: MusicalTimeIndex,
+  ) => void;
+};
+
 /** Build one MTrk for an instrument/drum track, including CC7/CC10 at start. */
 function buildInstrumentTrack(
   project: Project,
@@ -1796,6 +1776,7 @@ function buildInstrumentTrack(
   realizedChordNotes: readonly RealizedChordNote[] = [],
   includeProgram = false,
   range?: MidiTickRange,
+  vocal?: SingleInstrumentExport,
 ): Uint8Array {
   if (!Number.isSafeInteger(channel) || channel < 0 || channel > 15) {
     exportFailure('invalid-project', `track ${track.id} cannot be assigned a MIDI channel`);
@@ -1806,7 +1787,7 @@ function buildInstrumentTrack(
   budget.reserve(5);
   const msgs: MidiMessage[] = [
     { tick: 0, bytes: midiPortMeta(port) },
-    { tick: 0, bytes: trackNameMeta(track.name) },
+    { tick: 0, bytes: textMeta(0x03, track.name) },
     { tick: 0, bytes: [0xb0 | channel, 7, volumeCc] },
     { tick: 0, bytes: [0xb0 | channel, 10, panCc] },
   ];
@@ -1822,6 +1803,7 @@ function buildInstrumentTrack(
   // Legacy mode (swing 0, choke off) keeps main's v10 bytes exactly.
   const resolvedProject = isGrooveResolvedMode(project) ? project : null;
   const resolvedDrums: DrumScheduleOccurrence[] = [];
+  const vocalOnsets: VocalOnset[] | undefined = vocal ? [] : undefined;
   const resolvedNotes: ResolvedNoteCollector | null = resolvedProject ? [] : null;
   for (const clip of track.clips) {
     const effectiveClip = resolveClipContent(project, clip, clipIndex);
@@ -1840,7 +1822,7 @@ function buildInstrumentTrack(
           : null,
       );
     } else if (effectiveClip.type === 'midi') {
-      appendClipNotes(effectiveClip, channel, ppq, msgs, budget, resolvedProject, resolvedNotes);
+      appendClipNotes(effectiveClip, channel, ppq, msgs, budget, resolvedProject, resolvedNotes, vocalOnsets);
       appendClipControlPoints(effectiveClip, channel, ppq, msgs, budget);
     }
   }
@@ -1850,6 +1832,7 @@ function buildInstrumentTrack(
   appendRealizedChordNotes(realizedChordNotes, channel, ppq, msgs, budget, resolvedProject, resolvedNotes);
   if (resolvedNotes) flushResolvedNotes(resolvedNotes, channel, ppq, msgs);
   assertNoAmbiguousNoteOverlap(msgs, track);
+  if (vocalOnsets) vocal?.addLyrics(msgs, budget, vocalOnsets, musicalTime);
   return buildTrackChunk(range ? clipMessagesToRange(msgs, range) : msgs);
 }
 
@@ -1874,6 +1857,15 @@ export function projectToMidiResult(
   project: Project,
   options?: MidiExportOptions,
 ): MidiExportResult {
+  return serializeMidi(project, options);
+}
+
+/** Internal entry point shared by the regular and single-instrument exporters. */
+export function serializeMidi(
+  project: Project,
+  options?: MidiExportOptions,
+  vocal?: SingleInstrumentExport,
+): MidiExportResult {
   try {
     const resolved = resolveExportOptions(options);
     const budget = new MidiExportBudget(resolved.maxEvents);
@@ -1887,7 +1879,7 @@ export function projectToMidiResult(
       });
     }
     const bytes = projectToMidiWithinBudget(
-      project, ppq, budget, resolved.includeProgramAndKey, toMidiTickRange(resolved.range, ppq),
+      project, ppq, budget, resolved.includeProgramAndKey, toMidiTickRange(resolved.range, ppq), vocal,
     );
     return { ok: true, bytes, eventCount: budget.eventCount, effectivePpq: ppq };
   } catch (error) {
@@ -1908,13 +1900,14 @@ function projectToMidiWithinBudget(
   budget: MidiExportBudget,
   includeProgramAndKey: boolean,
   range?: MidiTickRange,
+  vocal?: SingleInstrumentExport,
 ): Uint8Array {
   if (typeof project !== 'object' || project === null) {
     exportFailure('invalid-project', 'project must be an object');
   }
   validateExportProjectShape(project);
   assertResolvedScheduleBudget(project);
-  const realizedChords = realizeChordTrack(project);
+  const realizedChords = vocal ? null : realizeChordTrack(project);
   const clipIndex = buildClipIndex(project);
   const tempoMap = projectTempoMap(project);
   const timeSignatureMap = projectTimeSignatureMap(project);
@@ -1932,7 +1925,7 @@ function projectToMidiWithinBudget(
   // Track name + every map event + markers + buildTrackChunk's end-of-track.
   budget.reserve(2 + tempoMap.length + timeSignatureMap.length + project.chordTrack.length);
   const metaMessages: MidiMessage[] = [
-    { tick: 0, bytes: trackNameMeta(project.title) },
+    { tick: 0, bytes: textMeta(0x03, project.title) },
   ];
   if (includeProgramAndKey) {
     if (!isKnownKeyAndScale(project.key, project.scale)) {
@@ -1949,7 +1942,7 @@ function projectToMidiWithinBudget(
   let chordInEffect: MidiMessage | undefined;
   for (const chord of project.chordTrack) {
     const tick = beatToTick(chord.startBeat, ppq, `chord ${chord.id} start`);
-    const bytes = markerMeta(chord.symbol);
+    const bytes = textMeta(0x06, chord.symbol);
     if (range && tick < range.start) {
       // The chord still sounding at the range start is announced at tick 0.
       const endTick = beatToTick(chord.startBeat + chord.durationBeats, ppq, `chord ${chord.id} end`);
@@ -1976,6 +1969,7 @@ function projectToMidiWithinBudget(
 
   for (const track of project.tracks) {
     if (track.type !== 'instrument' && track.type !== 'drum') continue;
+    if (vocal && track.id !== vocal.trackId) continue;
     const { channel, port } = track.type === 'drum'
       ? allocDrumDestination()
       : allocMelodicDestination();
@@ -1993,6 +1987,7 @@ function projectToMidiWithinBudget(
         realizedNotes,
         includeProgramAndKey,
         range,
+        vocal,
       ),
     );
   }

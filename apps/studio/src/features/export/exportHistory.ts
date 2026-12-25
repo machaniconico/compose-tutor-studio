@@ -5,7 +5,7 @@ import { DEFAULT_WAV_FORMAT, type WavFormatOptions } from '../../audio/wav';
 export const EXPORT_HISTORY_STORAGE_KEY = 'cts.exportHistory';
 export const EXPORT_HISTORY_LIMIT = 50;
 
-export type ExportHistoryKind = 'midi' | 'wav' | 'project' | 'portable';
+export type ExportHistoryKind = 'midi' | 'musicxml' | 'wav' | 'project' | 'portable';
 export type ExportHistoryRange = 'full' | 'loop';
 
 export type ExportHistoryEntry = {
@@ -27,6 +27,7 @@ export type ExportHistoryInput = Omit<ExportHistoryEntry, 'exportedAt'> & {
 
 const KIND_LABELS: Record<ExportHistoryKind, string> = {
   midi: 'MIDI',
+  musicxml: 'MusicXML',
   wav: 'WAV',
   project: 'プロジェクト',
   portable: 'ポータブル',
@@ -34,6 +35,7 @@ const KIND_LABELS: Record<ExportHistoryKind, string> = {
 
 const KIND_ICONS: Record<ExportHistoryKind, string> = {
   midi: '♪',
+  musicxml: '♫',
   wav: '波',
   project: '箱',
   portable: '鞄',
@@ -172,6 +174,7 @@ function isExportHistoryEntry(value: unknown): value is ExportHistoryEntry {
   const candidate = value as Record<string, unknown>;
   return (
     (candidate.kind === 'midi'
+      || candidate.kind === 'musicxml'
       || candidate.kind === 'wav'
       || candidate.kind === 'project'
       || candidate.kind === 'portable')

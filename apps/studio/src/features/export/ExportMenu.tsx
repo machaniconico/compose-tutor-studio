@@ -9,6 +9,7 @@ import type { Wave5ConversionOffer } from './wave5Import';
 
 export type ExportOperation =
   | 'midi-export'
+  | 'musicxml-export'
   | 'wav-export'
   | 'track-wav-export'
   | 'stem-zip-export'

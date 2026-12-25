@@ -1,8 +1,10 @@
 import {
   buildClipIndex,
   compileMusicalTime,
+  MAX_PROJECT_TOTAL_ITEMS,
   resolveClipContent,
-  type NoteEvent,
+  resolveGrooveNoteSpan,
+  visitMidiClipNoteOccurrences,
   type Project,
 } from '@cts/project-model';
 
@@ -177,7 +179,7 @@ function assignVoices(segments: Segment[], voiceOfNote: Map<number, number>): Se
   return voices;
 }
 
-function noteXml(segment: Segment, piece: NoteValuePiece, inChord: boolean, voice: number): string {
+function noteXml(segment: Segment, piece: NoteValuePiece, inChord: boolean, voice: number, lyric?: string): string {
   const spelled = midiPitchToMusicXml(segment.pitch);
   const alterTag = spelled.alter !== 0 ? `<alter>${spelled.alter}</alter>` : '';
   const chordTag = inChord ? '<chord/>' : '';
@@ -187,8 +189,11 @@ function noteXml(segment: Segment, piece: NoteValuePiece, inChord: boolean, voic
   const notations = ties.length > 0
     ? `<notations>${ties.map((type) => `<tied type="${type}"/>`).join('')}</notations>`
     : '';
+  const lyricTag = lyric && !segment.tieStop
+    ? `<lyric number="1"><syllabic>single</syllabic><text>${escapeXml(lyric)}</text></lyric>`
+    : '';
   const dotTags = '<dot/>'.repeat(piece.dots);
-  return `      <note>${chordTag}<pitch><step>${spelled.step}</step>${alterTag}<octave>${spelled.octave}</octave></pitch><duration>${piece.durDiv}</duration>${tieTags}<voice>${voice}</voice><type>${piece.type}</type>${dotTags}${notations}</note>`;
+  return `      <note>${chordTag}<pitch><step>${spelled.step}</step>${alterTag}<octave>${spelled.octave}</octave></pitch><duration>${piece.durDiv}</duration>${tieTags}<voice>${voice}</voice><type>${piece.type}</type>${dotTags}${notations}${lyricTag}</note>`;
 }
 
 /**
@@ -198,6 +203,7 @@ function noteXml(segment: Segment, piece: NoteValuePiece, inChord: boolean, voic
 export function exportProjectToMusicXml(
   project: Project,
   trackId?: string,
+  options?: { lyrics?: readonly string[] },
 ): string {
   const track = trackId
     ? project.tracks.find((t) => t.id === trackId && t.type === 'instrument')
@@ -205,17 +211,25 @@ export function exportProjectToMusicXml(
 
   const clipIndex = buildClipIndex(project);
   const notes: Array<{ startBeat: number; durationBeats: number; pitch: number }> = [];
+  const filterSwungNotes = Boolean(options?.lyrics?.length) && project.swing > 0;
+  let remainingOccurrences = MAX_PROJECT_TOTAL_ITEMS;
   if (track) {
     for (const rawClip of track.clips) {
       const clip = resolveClipContent(project, rawClip, clipIndex);
-      if (!clip || clip.type !== 'midi' || !clip.notes) continue;
-      for (const note of clip.notes as readonly NoteEvent[]) {
+      if (!clip || clip.type !== 'midi') continue;
+      const clipEndBeat = clip.startBeat + clip.lengthBeats;
+      remainingOccurrences -= visitMidiClipNoteOccurrences(clip, remainingOccurrences, ({
+        note, localStartBeat, durationBeats,
+      }) => {
+        const startBeat = clip.startBeat + localStartBeat;
+        // Use the same onset eligibility as vocal MIDI while keeping the written grid.
+        if (filterSwungNotes && !resolveGrooveNoteSpan(project, startBeat, durationBeats, clipEndBeat)) return;
         notes.push({
-          startBeat: clip.startBeat + note.startBeat,
-          durationBeats: note.durationBeats,
+          startBeat,
+          durationBeats,
           pitch: note.pitch,
         });
-      }
+      });
     }
   }
   notes.sort((a, b) => a.startBeat - b.startBeat || a.pitch - b.pitch);
@@ -280,8 +294,11 @@ export function exportProjectToMusicXml(
       piece,
       i > 0,
       voice,
+      lyricsByNote.get(segment.note),
     )));
   };
+  const lyricsByNote = new Map<number, string>();
+  let lyricIndex = 0;
   const voiceOfNote = new Map<number, number>();
 
   measures.forEach((segments, m) => {
@@ -308,6 +325,18 @@ export function exportProjectToMusicXml(
     }
 
     const voices = assignVoices(segments, voiceOfNote);
+    // Voices are written separately. Assign one syllable per onset before writing them.
+    if (options?.lyrics?.length) {
+      const attacks = segments.filter((segment) => !segment.tieStop)
+        .sort((a, b) => a.startDiv - b.startDiv || a.note - b.note);
+      let previousOnset = -1;
+      for (const attack of attacks) {
+        if (attack.startDiv === previousOnset) continue;
+        previousOnset = attack.startDiv;
+        const lyric = options.lyrics[lyricIndex++];
+        if (lyric) lyricsByNote.set(attack.note, lyric);
+      }
+    }
     let written = 0;
     voices.forEach((chords, index) => {
       if (chords.length === 0) return;
