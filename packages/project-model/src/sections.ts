@@ -4,6 +4,7 @@
 // Each returns a new Project (no in-place mutation) or the unchanged Project
 // with a beginner-friendly Japanese reason.
 
+import { evaluateAutomationCurve } from './automation-mutations';
 import { duplicateAudioClip } from './audio-clips';
 import type { Clock } from './clock';
 import { nowIso, systemClock } from './clock';
@@ -27,7 +28,11 @@ import type {
   TempoMapEvent,
   TimeSignatureMapEvent,
 } from './types';
-import { MAX_PROJECT_LENGTH_BARS, validateProject } from './validation';
+import {
+  MAX_AUTOMATION_POINTS_PER_LANE,
+  MAX_PROJECT_LENGTH_BARS,
+  validateProject,
+} from './validation';
 
 export type SectionEditFailure =
   | 'missingSection'
@@ -452,21 +457,18 @@ function remapTimeSignatureMap(
   );
 }
 
-function evaluateAutomationAt(points: readonly AutomationPoint[], beat: number): number | null {
-  if (points.length === 0) return null;
-  if (beat <= points[0]!.beat) return points[0]!.value;
-  let prev = points[0]!;
-  for (let i = 1; i < points.length; i += 1) {
-    const next = points[i]!;
-    if (beat < next.beat) {
-      if (prev.interpolation === 'hold' || next.beat === prev.beat) return prev.value;
-      const t = (beat - prev.beat) / (next.beat - prev.beat);
-      return prev.value + (next.value - prev.value) * t;
-    }
-    prev = next;
-  }
-  return prev.value;
+function evaluateAutomationSegment(from: AutomationPoint, to: AutomationPoint, beat: number): number {
+  return evaluateAutomationCurve(from.value, to.value, (beat - from.beat) / (to.beat - from.beat), from.curve);
 }
+
+type ClippedAutomationCurve = {
+  from: AutomationPoint;
+  to: AutomationPoint;
+  startBeat: number;
+  endBeat: number;
+  shift: number;
+  needsEndPoint: boolean;
+};
 
 function remapAutomationLanes(
   lanes: readonly AutomationLane[],
@@ -479,50 +481,57 @@ function remapAutomationLanes(
     if (lane.points.length === 0) return lane;
     const keptOriginalIds = new Set<string>();
     const raw: AutomationPoint[] = [];
+    const clippedCurves: ClippedAutomationCurve[] = [];
 
     regions.forEach((region, regionIndex) => {
       if (region.inEnd <= region.inStart) return;
       const shift = region.outStart - region.inStart;
-      const isLastRegion = regionIndex === regions.length - 1;
+      const nextRegion = regions[regionIndex + 1];
       const inStartTick = beatTick(region.inStart);
       const inEndTick = beatTick(region.inEnd);
-      const regionPoints = lane.points.filter((pt) => {
-        const ptTick = beatTick(pt.beat);
-        if (ptTick < inStartTick) return false;
-        if (ptTick < inEndTick) return true;
-        return isLastRegion && ptTick === beatTick(oldLengthBeats) && ptTick === inEndTick;
-      });
+      const includesEnd = !nextRegion && inEndTick === beatTick(oldLengthBeats);
+      const continuesAtEnd = nextRegion !== undefined && beatTick(nextRegion.inStart) === inEndTick;
+      const firstIndex = lane.points.findIndex(point => beatTick(point.beat) >= inStartTick);
+      if (firstIndex < 0) return;
 
-      const hasPointAtStart =
-        regionPoints.length > 0 && beatTick(regionPoints[0]!.beat) === inStartTick;
-      if (!hasPointAtStart && regionIndex > 0) {
-        // Check if a linear segment crossed inStart so the incoming section keeps its boundary value.
-        let prevPoint: AutomationPoint | undefined;
-        let nextPoint: AutomationPoint | undefined;
-        for (const pt of lane.points) {
-          if (beatTick(pt.beat) < inStartTick) prevPoint = pt;
-          else if (beatTick(pt.beat) > inStartTick && !nextPoint) nextPoint = pt;
-        }
-        if (prevPoint && nextPoint && prevPoint.interpolation === 'linear') {
-          const val = evaluateAutomationAt(lane.points, region.inStart);
-          if (val !== null) {
-            raw.push({
-              id: allocateUniqueId('autopt', usedIds),
-              beat: Math.max(0, Math.min(newLengthBeats, region.outStart)),
-              value: val,
-              interpolation: 'linear',
-            });
+      for (let index = Math.max(0, firstIndex - 1); index < lane.points.length; index += 1) {
+        const from = lane.points[index]!;
+        const fromTick = beatTick(from.beat);
+        if (fromTick > inEndTick || (fromTick === inEndTick && !includesEnd)) break;
+        const to = lane.points[index + 1];
+        const toTick = to ? beatTick(to.beat) : Infinity;
+        const clippedAtStart = fromTick < inStartTick;
+        const isCurved = from.interpolation === 'linear' && Math.abs(from.curve ?? 0) >= 1e-6;
+        if (clippedAtStart && (!to || toTick <= inStartTick || from.interpolation !== 'linear'
+          || (regionIndex === 0 && !isCurved))) continue;
+
+        const startBeat = clippedAtStart ? region.inStart : from.beat;
+        const clippedAtEnd = toTick > inEndTick
+          || (toTick === inEndTick && !includesEnd && !continuesAtEnd);
+        // Reapplying the exponent to a cropped interval changes its interior.
+        const flattenCurve = isCurved && (clippedAtStart || clippedAtEnd);
+        if (to && flattenCurve) {
+          const needsEndPoint = clippedAtEnd && !continuesAtEnd;
+          let endBeat = Math.min(to.beat, region.inEnd);
+          if (needsEndPoint && nextRegion) {
+            // The incoming region owns the splice beat. Close the outgoing
+            // curve a tick before it, or halfway through a shorter slice.
+            endBeat = Math.max(startBeat + (endBeat - startBeat) / 2, endBeat - 1 / PPQ);
+          }
+          if (endBeat > startBeat) {
+            clippedCurves.push({ from, to, startBeat, endBeat, shift, needsEndPoint });
           }
         }
-      }
 
-      for (const pt of regionPoints) {
-        const reuseId = !region.isCopy && !keptOriginalIds.has(pt.id);
-        if (reuseId) keptOriginalIds.add(pt.id);
+        const { curve, ...point } = from;
+        const reuseId = !clippedAtStart && !region.isCopy && !keptOriginalIds.has(point.id);
+        if (reuseId) keptOriginalIds.add(point.id);
         raw.push({
-          ...pt,
-          id: reuseId ? pt.id : allocateUniqueId('autopt', usedIds),
-          beat: Math.max(0, Math.min(newLengthBeats, pt.beat + shift)),
+          ...point,
+          id: reuseId ? point.id : allocateUniqueId('autopt', usedIds),
+          beat: Math.max(0, Math.min(newLengthBeats, startBeat + shift)),
+          value: clippedAtStart ? evaluateAutomationSegment(from, to!, startBeat) : point.value,
+          ...((!to || !flattenCurve) && curve !== undefined ? { curve } : {}),
         });
       }
     });
@@ -538,6 +547,34 @@ function remapAutomationLanes(
       normalized.push(pt);
     }
 
+    if (clippedCurves.length === 0) return { ...lane, points: normalized };
+    let budget = MAX_AUTOMATION_POINTS_PER_LANE - normalized.length;
+    const occupiedBeats = new Set(normalized.map(point => point.beat));
+    const addSample = (segment: ClippedAutomationCurve, beat: number) => {
+      const mappedBeat = Math.max(0, Math.min(newLengthBeats, beat + segment.shift));
+      if (occupiedBeats.has(mappedBeat)) return;
+      normalized.push({
+        id: allocateUniqueId('autopt', usedIds),
+        beat: mappedBeat,
+        value: evaluateAutomationSegment(segment.from, segment.to, beat),
+        interpolation: 'linear',
+      });
+      occupiedBeats.add(mappedBeat);
+      budget -= 1;
+    };
+    // Reserve the outgoing values at splices before distributing interior samples.
+    for (const segment of clippedCurves) {
+      if (segment.needsEndPoint && budget > 0) addSample(segment, segment.endBeat);
+    }
+    clippedCurves.forEach((segment, index) => {
+      const interiorCount = Math.min(15, Math.ceil(budget / (clippedCurves.length - index)));
+      for (let step = 1; step <= interiorCount; step += 1) {
+        const beat = segment.startBeat
+          + (segment.endBeat - segment.startBeat) * step / (interiorCount + 1);
+        addSample(segment, beat);
+      }
+    });
+    normalized.sort((a, b) => a.beat - b.beat);
     return { ...lane, points: normalized };
   });
 }

@@ -1,9 +1,11 @@
 import {
   MAX_FILTER_CUTOFF_OCTAVES,
+  evaluateAutomationCurve,
   type AutomationInterpolation,
   type AutomationPoint,
   type AutomationTarget,
 } from '@cts/project-model';
+import { automationCurveSteps } from '../../audio/automation';
 
 export const AUTOMATION_LANE_HEIGHT = 240;
 export const AUTOMATION_LANE_MIN_WIDTH = 720;
@@ -306,18 +308,24 @@ export function buildAutomationCurveSegments(
     });
   }
 
+  const curveSteps = automationCurveSteps(sorted);
   for (let index = 0; index < sorted.length - 1; index += 1) {
     const point = sorted[index];
     const next = sorted[index + 1];
     if (!point || !next) continue;
     if (point.interpolation === 'linear') {
-      segments.push({
-        fromBeat: point.beat,
-        fromValue: point.value,
-        toBeat: next.beat,
-        toValue: next.value,
-        interpolation: 'linear',
-      });
+      const steps = Math.abs(point.curve ?? 0) >= 1e-6 ? curveSteps : 1;
+      let fromBeat = point.beat;
+      let fromValue = point.value;
+      for (let step = 1; step <= steps; step += 1) {
+        const t = step / steps;
+        const toBeat = step === steps ? next.beat : point.beat + (next.beat - point.beat) * t;
+        const toValue = step === steps ? next.value
+          : evaluateAutomationCurve(point.value, next.value, t, point.curve);
+        segments.push({ fromBeat, fromValue, toBeat, toValue, interpolation: 'linear' });
+        fromBeat = toBeat;
+        fromValue = toValue;
+      }
       continue;
     }
     segments.push({
@@ -537,7 +545,9 @@ export function formatAutomationValue(
 
 export function automationInterpolationLabel(
   interpolation: AutomationInterpolation,
+  curve = 0,
 ): string {
+  if (interpolation === 'linear' && curve !== 0) return '次の点までカーブ';
   return interpolation === 'linear' ? '次の点まで直線' : '次の点まで保持';
 }
 
@@ -553,5 +563,5 @@ export function automationPointAriaLabel(
   )}、値 ${formatAutomationValue(
     point.value,
     targetType,
-  )}、${automationInterpolationLabel(point.interpolation)}`;
+  )}、${automationInterpolationLabel(point.interpolation, point.curve)}`;
 }

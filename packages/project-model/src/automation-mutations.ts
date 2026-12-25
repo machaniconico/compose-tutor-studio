@@ -36,6 +36,7 @@ export type AutomationMutationErrorCode =
   | 'invalid-target'
   | 'invalid-beat'
   | 'invalid-value'
+  | 'invalid-curve'
   | 'invalid-interpolation'
   | 'invalid-bypassed'
   | 'invalid-read-enabled'
@@ -79,6 +80,7 @@ export type AddAutomationPointInput = Readonly<{
   beat: number;
   value: number;
   interpolation: AutomationInterpolation;
+  curve?: number;
 }>;
 
 export type AddAutomationPointOptions = Readonly<{
@@ -89,7 +91,7 @@ export type AddAutomationPointOptions = Readonly<{
 
 export type UpdateAutomationPointPatch = Readonly<Partial<Pick<
   AutomationPoint,
-  'beat' | 'value' | 'interpolation'
+  'beat' | 'value' | 'interpolation' | 'curve'
 >>>;
 
 type AutomationMutationFailure = Readonly<{
@@ -352,6 +354,12 @@ function validateValue(
   return null;
 }
 
+function validateCurve(curve: number | undefined): AutomationMutationFailure | null {
+  return curve === undefined || (Number.isFinite(curve) && Math.abs(curve) <= 1)
+    ? null
+    : failure('invalid-curve', 'Automation curve must be between -1 and 1.');
+}
+
 function validateInterpolation(value: unknown): AutomationMutationFailure | null {
   if (value !== 'hold' && value !== 'linear') {
     return failure(
@@ -463,6 +471,8 @@ export function addAutomationPoint(
     const interpolationFailure = validateInterpolation(input.interpolation);
     if (interpolationFailure) return interpolationFailure;
 
+    const curveFailure = validateCurve(input.curve);
+    if (curveFailure) return curveFailure;
     const currentLane = project.automationLanes.find((lane) => sameTarget(lane.target, target));
     if (
       currentLane?.points.some((point) => point.beat === input.beat)
@@ -516,6 +526,7 @@ export function addAutomationPoint(
       beat: input.beat as number,
       value: input.value as number,
       interpolation: input.interpolation as AutomationInterpolation,
+      ...(input.curve === undefined ? {} : { curve: input.curve }),
     };
     if (currentLane === undefined) {
       const lane: AutomationLane = {
@@ -595,6 +606,9 @@ export function updateAutomationPoint(
       return failure('unexpected', 'Automation point patch must be an object.');
     }
 
+    const curve = Object.hasOwn(patch, 'curve') ? patch.curve : current.curve;
+    const curveFailure = validateCurve(curve);
+    if (curveFailure) return curveFailure;
     const beat = Object.hasOwn(patch, 'beat') ? patch.beat : current.beat;
     const value = Object.hasOwn(patch, 'value') ? patch.value : current.value;
     const interpolation = Object.hasOwn(patch, 'interpolation')
@@ -619,6 +633,7 @@ export function updateAutomationPoint(
       beat === current.beat
       && value === current.value
       && interpolation === current.interpolation
+      && curve === current.curve
     ) {
       return success(project, lane.target.trackId, lane.id, false, current.id);
     }
@@ -628,6 +643,7 @@ export function updateAutomationPoint(
       beat: beat as number,
       value: value as number,
       interpolation: interpolation as AutomationInterpolation,
+      ...(curve === undefined ? {} : { curve }),
     };
     const nextLane: AutomationLane = {
       ...lane,

@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   addAutomationPoint,
   createEmptyProject,
-  createTrack,
+  updateAutomationPoint,
   decodeProject,
   encodeProjectJson,
   evaluateAutomationCurve,
@@ -49,5 +49,34 @@ describe('Phase 2A: Automation curve tension & relative Trim', () => {
     const trimmed = trimAutomationLane(decoded.project, target, 0.3);
     expect(trimmed.automationLanes[0]!.points[0]!.value).toBeCloseTo(0.7, 6);
     expect(trimmed.automationLanes[0]!.points[1]!.value).toBeCloseTo(2.0, 6);
+  });
+});
+
+describe('automation point curve edits', () => {
+  const project = createEmptyProject();
+  const target = { type: 'track-volume' as const, trackId: project.tracks.find(t => t.type !== 'master')!.id };
+  const input = { target, beat: 0, value: 1, interpolation: 'linear' as const, curve: -1 };
+  const added = addAutomationPoint(project, input);
+  if (!added.ok) throw new Error('curve fixture');
+
+  it('preserves tension during unrelated edits and allows resetting to zero', () => {
+    let current = added.project;
+    for (const [patch, expected] of [
+      [{ beat: 1 }, -1], [{ curve: 1 }, 1], [{ curve: 0 }, 0],
+    ] as const) {
+      const result = updateAutomationPoint(current, added.laneId, added.pointId!, patch);
+      if (!result.ok) throw new Error(result.error.message);
+      current = result.project;
+      expect(current.automationLanes[0]!.points[0]!.curve).toBe(expected);
+    }
+    expect(updateAutomationPoint(current, added.laneId, added.pointId!, { curve: 0 }))
+      .toMatchObject({ ok: true, changed: false });
+  });
+
+  it.each([-1.01, 1.01, NaN, Infinity, -Infinity])('rejects curve %s', curve => {
+    const error = { ok: false, error: { code: 'invalid-curve' } };
+    expect(addAutomationPoint(project, { ...input, curve })).toMatchObject(error);
+    expect(updateAutomationPoint(added.project, added.laneId, added.pointId!, { curve }))
+      .toMatchObject(error);
   });
 });

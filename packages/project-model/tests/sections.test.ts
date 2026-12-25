@@ -16,6 +16,7 @@ import {
   duplicateClip,
   duplicateSection,
   encodeProjectJson,
+  evaluateAutomationCurve,
   groupAudioClipsIntoTakeFolder,
   MAX_PROJECT_LENGTH_BARS,
   moveSection,
@@ -305,6 +306,69 @@ describe('duplicateSection', () => {
       [24, 8],
       [32, 8],
     ]);
+  });
+
+  it('preserves the interior of a curve split by section duplication', () => {
+    const project = makeTwoSectionProject();
+    const trackId = project.tracks.find((t) => t.type === 'instrument')!.id;
+    const target = { type: 'track-volume' as const, trackId };
+    const first = addAutomationPoint(project, {
+      target, beat: 0, value: 0, interpolation: 'linear', curve: -1,
+    });
+    if (!first.ok) throw new Error('first point');
+    const last = addAutomationPoint(first.project, {
+      target, beat: 32, value: 1, interpolation: 'hold',
+    });
+    if (!last.ok) throw new Error('last point');
+    const result = duplicateSection(last.project, 'sec-a', fixedClock);
+    if (!result.ok) throw new Error('duplicate');
+    const { points } = result.project.automationLanes[0]!;
+    const nextIndex = points.findIndex(point => point.beat > 40);
+    const before = points[nextIndex - 1]!;
+    const after = points[nextIndex]!;
+    const value = evaluateAutomationCurve(
+      before.value, after.value, (40 - before.beat) / (after.beat - before.beat), before.curve,
+    );
+    expect(Math.abs(value - evaluateAutomationCurve(0, 1, 24 / 32, -1))).toBeLessThan(0.01);
+    expect(points).toEqual(expect.arrayContaining([
+      expect.objectContaining({ beat: 0, value: 0 }),
+      expect.objectContaining({ beat: 16, value: 0 }),
+      expect.objectContaining({ beat: 32, value: 0.0625 }),
+      expect.objectContaining({ beat: 48, value: 1 }),
+    ]));
+    expect(points.every(point => point.curve === undefined)).toBe(true);
+  });
+
+  it('samples a copied slice inside a curve and retains a later intact curve', () => {
+    const project = makeTwoSectionProject();
+    const trackId = project.tracks.find(track => track.type === 'instrument')!.id;
+    const result = duplicateSection({
+      ...project,
+      sections: [{ ...project.sections[0]!, startBar: 2, lengthBars: 2 }],
+      automationLanes: [{
+        id: 'shaped-lane',
+        target: { type: 'track-volume', trackId },
+        bypassed: false,
+        points: [
+          { id: 'curve-start', beat: 0, value: 0, interpolation: 'linear', curve: 1 },
+          { id: 'intact-start', beat: 24, value: 1, interpolation: 'linear', curve: -1 },
+          { id: 'curve-end', beat: 32, value: 0, interpolation: 'hold' },
+        ],
+      }],
+    }, 'sec-a', fixedClock);
+
+    expect(result.ok).toBe(true);
+    const { points } = result.project.automationLanes[0]!;
+    const middle = 20.1;
+    const nextIndex = points.findIndex(point => point.beat > middle);
+    const before = points[nextIndex - 1]!;
+    const after = points[nextIndex]!;
+    const ratio = (middle - before.beat) / (after.beat - before.beat);
+    expect(before.curve).toBeUndefined();
+    expect(evaluateAutomationCurve(before.value, after.value, ratio)).toBeCloseTo(
+      evaluateAutomationCurve(0, 1, (middle - 8) / 24, 1), 3,
+    );
+    expect(points.find(point => point.id === 'intact-start')).toMatchObject({ beat: 32, curve: -1 });
   });
 
   it('shifts tempoMap, timeSignatureMap, and automationLanes cleanly', () => {

@@ -519,3 +519,32 @@ describe('studio automation commands', () => {
     ).toContain('最新の状態');
   });
 });
+
+it('trims in one undo, stops playback at the current position and respects busy state', () => {
+  addVolumePoint();
+  addVolumePoint(4, 1.99);
+  const { target } = volumeLane();
+  useStore.getState().setPosition(3.5);
+  const requestId = startPlayback();
+  const before = useStore.getState();
+  expect(automationActions.trimStudioAutomationLane(target, 0)).toMatchObject({
+    ok: true, changed: false, playbackStopped: false,
+  });
+  expectMutationStateUnchanged(before);
+  expect(automationActions.trimStudioAutomationLane(target, 0.05)).toMatchObject({
+    ok: true, changed: true, playbackStopped: true,
+  });
+  expect(volumeLane().points.map(p => p.value)).toEqual([0.8, 2]);
+  expect(useStore.getState().past).toHaveLength(before.past.length + 1);
+  expect(useStore.getState().transport).toMatchObject({
+    phase: 'stopped', positionBeat: 3.5, playbackRequestId: requestId + 1,
+  });
+  useStore.getState().undo();
+  expectProjectRestoredAfterUndo(before.project);
+  useStore.setState({ projectOperationBusy: true });
+  const busy = useStore.getState();
+  expect(automationActions.trimStudioAutomationLane(target, 0.05))
+    .toEqual({ ok: false, code: 'commit-rejected' });
+  expectMutationStateUnchanged(busy);
+  useStore.setState({ projectOperationBusy: false });
+});

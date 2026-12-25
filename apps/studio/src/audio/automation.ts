@@ -1,3 +1,4 @@
+import { evaluateAutomationCurve, MAX_AUTOMATION_POINTS_PER_LANE } from '@cts/project-model';
 import type {
   AutomationLane,
   AutomationPoint,
@@ -46,6 +47,7 @@ export function automationValueAt(
   lane: AutomationLane,
   baseValue: number,
   beat: number,
+  curveSteps?: number,
 ): number {
   const previousIndex = lastPointAtOrBefore(lane.points, beat);
   if (previousIndex < 0) return baseValue;
@@ -63,7 +65,43 @@ export function automationValueAt(
     1,
     Math.max(0, (beat - previous.beat) / (next.beat - previous.beat)),
   );
-  return previous.value + (next.value - previous.value) * progress;
+  if (!isCurvedSegment(previous)) {
+    return evaluateAutomationCurve(previous.value, next.value, progress);
+  }
+  const steps = curveSteps ?? automationCurveSteps(lane.points);
+  if (steps === 1) return evaluateAutomationCurve(previous.value, next.value, progress);
+  // Point editing evaluates the original shape. Scheduling supplies its
+  // subdivision count so arbitrary window edges lie on the same WAV polyline.
+  if (curveSteps === undefined) {
+    return evaluateAutomationCurve(previous.value, next.value, progress, previous.curve);
+  }
+  const position = progress * steps;
+  const step = Math.min(steps - 1, Math.floor(position));
+  const from = evaluateAutomationCurve(previous.value, next.value, step / steps, previous.curve);
+  const to = evaluateAutomationCurve(previous.value, next.value, (step + 1) / steps, previous.curve);
+  return evaluateAutomationCurve(from, to, position - step);
+}
+
+function isCurvedSegment(point: AutomationPoint): boolean {
+  return point.interpolation === 'linear' && Math.abs(point.curve ?? 0) >= 1e-6;
+}
+
+const curvedSegmentCounts = new WeakMap<readonly AutomationPoint[], number>();
+
+// Anchor samples to the source interval, independent of lookahead windows.
+// Reserve room for persisted points, tempo splits and both window endpoints.
+export function automationCurveSteps(points: readonly AutomationPoint[], tempoCount = 0): number {
+  let curvedSegmentCount = curvedSegmentCounts.get(points);
+  if (curvedSegmentCount === undefined) {
+    curvedSegmentCount = 0;
+    for (let index = 0; index < points.length - 1; index += 1) {
+      if (isCurvedSegment(points[index]!)) curvedSegmentCount += 1;
+    }
+    curvedSegmentCounts.set(points, curvedSegmentCount);
+  }
+  if (curvedSegmentCount === 0) return 1;
+  const budget = MAX_AUTOMATION_POINTS_PER_LANE - points.length - tempoCount - 2;
+  return Math.max(1, Math.min(16, 1 + Math.floor(budget / curvedSegmentCount)));
 }
 
 function commandsOnce(
@@ -73,11 +111,13 @@ function commandsOnce(
   endBeat: number,
   includeEnd: boolean,
   tempoChangeBeats: readonly number[],
+  steps: number,
+  resetAtEnd = false,
 ): AutomationCommand[] {
   if (!(endBeat > startBeat)) return [];
   const commands: AutomationCommand[] = [{
     beat: startBeat,
-    value: automationValueAt(lane, baseValue, startBeat),
+    value: automationValueAt(lane, baseValue, startBeat, steps),
     interpolation: 'hold',
   }];
   const commandBeats = new Set([startBeat]);
@@ -85,8 +125,21 @@ function commandsOnce(
   const firstIndex = lastPointAtOrBefore(lane.points, startBeat) + 1;
   for (let index = firstIndex; index < lane.points.length; index += 1) {
     const point = lane.points[index]!;
-    if (point.beat > endBeat || (!includeEnd && point.beat === endBeat)) break;
     const previous = lane.points[index - 1];
+    if (previous && isCurvedSegment(previous)) {
+      for (let step = 1; step < steps; step += 1) {
+        const beat = previous.beat + (point.beat - previous.beat) * (step / steps);
+        if (beat >= endBeat || beat >= point.beat) break;
+        if (beat <= startBeat || commandBeats.has(beat)) continue;
+        commands.push({
+          beat,
+          value: evaluateAutomationCurve(previous.value, point.value, step / steps, previous.curve),
+          interpolation: 'linear',
+        });
+        commandBeats.add(beat);
+      }
+    }
+    if (point.beat > endBeat || (!includeEnd && point.beat === endBeat)) break;
     commands.push({
       beat: point.beat,
       value: point.value,
@@ -108,7 +161,7 @@ function commandsOnce(
     if (intervalPoint?.interpolation !== 'linear') continue;
     commands.push({
       beat,
-      value: automationValueAt(lane, baseValue, beat),
+      value: automationValueAt(lane, baseValue, beat, steps),
       interpolation: 'linear',
     });
     commandBeats.add(beat);
@@ -126,11 +179,24 @@ function commandsOnce(
   ) {
     commands.push({
       beat: endBeat,
-      value: automationValueAt(lane, baseValue, endBeat),
+      value: automationValueAt(lane, baseValue, endBeat, steps),
       interpolation: 'linear',
     });
   }
-  return commands.sort((left, right) => left.beat - right.beat);
+  commands.sort((left, right) => left.beat - right.beat);
+  // Finish a shaped ramp just before the loop reset. Preserve the legacy
+  // ramp/hold pair at the same beat for straight lanes.
+  if (resetAtEnd && intervalPoint && isCurvedSegment(intervalPoint) && commands.length > 1) {
+    const last = commands.length - 1;
+    const priorBeat = commands[last - 1]!.beat;
+    const beat = endBeat - Math.min(1e-7, (endBeat - priorBeat) / 2);
+    if (beat > priorBeat && beat < endBeat) {
+      commands[last] = { ...commands[last]!, beat };
+    } else {
+      commands.pop();
+    }
+  }
+  return commands;
 }
 
 /** Build sample-accurate commands for a lookahead window, repeating inside a loop. */
@@ -145,6 +211,7 @@ export function automationCommandsInWindow(
 ): AutomationCommand[] {
   if (lane.bypassed) return [];
   if (!(endBeat > startBeat)) return [];
+  const steps = automationCurveSteps(lane.points, tempoChangeBeats.length);
   if (!loop || !(loop.endBeat > loop.startBeat)) {
     return commandsOnce(
       lane,
@@ -153,6 +220,7 @@ export function automationCommandsInWindow(
       endBeat,
       includeEnd,
       tempoChangeBeats,
+      steps,
     );
   }
 
@@ -165,6 +233,8 @@ export function automationCommandsInWindow(
       Math.min(endBeat, loop.startBeat),
       false,
       tempoChangeBeats,
+      steps,
+      endBeat > loop.startBeat,
     ));
   }
   if (endBeat <= loop.startBeat) return commands;
@@ -185,6 +255,8 @@ export function automationCommandsInWindow(
       sourceEnd,
       false,
       tempoChangeBeats,
+      steps,
+      cycle + 1 < endCycle,
     )) {
       commands.push({ ...command, beat: command.beat + offset });
     }

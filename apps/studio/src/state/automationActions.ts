@@ -5,6 +5,7 @@ import {
   setAutomationLaneBypassed,
   setGlobalAutomationReadEnabled,
   setTrackAutomationReadEnabled,
+  trimAutomationLane,
   updateAutomationPoint,
   type AddAutomationPointInput,
   type AutomationMutationErrorCode,
@@ -212,6 +213,27 @@ export function removeStudioAutomationPoint(
   ));
 }
 
+export function trimStudioAutomationLane(
+  target: AutomationTarget,
+  delta: number,
+): StudioAutomationCommandResult {
+  return runAutomationCommand((project) => {
+    const lane = project.automationLanes.find(candidate =>
+      candidate.target.trackId === target.trackId && candidate.target.type === target.type);
+    if (!lane) {
+      return { ok: false, error: { code: 'lane-not-found', message: 'Automation lane not found.' } };
+    }
+    if (!Number.isFinite(delta)) {
+      return { ok: false, error: { code: 'invalid-value', message: 'Trim must be finite.' } };
+    }
+    const next = trimAutomationLane(project, target, delta);
+    return {
+      ok: true, project: next, changed: next !== project,
+      trackId: target.trackId, laneId: lane.id,
+    };
+  });
+}
+
 export function clearStudioAutomationLane(
   laneId: string,
 ): StudioAutomationCommandResult {
@@ -248,6 +270,8 @@ export function studioAutomationErrorMessage(
       return 'ポイントの位置が曲の範囲外です。0拍から曲の終わりまでに設定してください。';
     case 'invalid-value':
       return 'ポイントの値が範囲外です。音量は0〜200%、パンは左100〜右100に設定してください。';
+    case 'invalid-curve':
+      return 'カーブは−1から＋1の間で設定してください。';
     case 'invalid-interpolation':
       return '変化方法を設定できませんでした。「なめらかに変化」または「値を保つ」を選択してください。';
     case 'invalid-bypassed':

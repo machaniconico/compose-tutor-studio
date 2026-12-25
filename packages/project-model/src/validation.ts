@@ -703,6 +703,9 @@ export function validateProject(project: Project): ValidationResult {
         push(`${pointPath}.beat`, 'automation point beats must be strictly increasing');
       }
       previousBeat = point.beat;
+      if (point.curve !== undefined && !inRange(point.curve, -1, 1)) {
+        push(`${pointPath}.curve`, 'automation curve must be between -1 and 1');
+      }
       if (!inRange(point.value, minValue, maxValue)) {
         push(
           `${pointPath}.value`,

@@ -14,6 +14,7 @@ import {
   type AutomationPoint,
   type AutomationTarget,
   type AutomationWriteMode,
+  type UpdateAutomationPointPatch,
 } from '@cts/project-model';
 import { automationBaseValue, automationValueAt } from '../../audio/automation';
 import {
@@ -24,6 +25,7 @@ import {
   setStudioGlobalAutomationReadEnabled,
   setStudioTrackAutomationReadEnabled,
   studioAutomationErrorMessage,
+  trimStudioAutomationLane,
   updateStudioAutomationPoint,
 } from '../../state/automationActions';
 import { useStore } from '../../state/store';
@@ -176,6 +178,7 @@ export function AutomationLaneEditor() {
     useState<AutomationTargetType>('track-volume');
   const [snapBeats, setSnapBeats] = useState(DEFAULT_SNAP_BEATS);
   const [selectedPointId, setSelectedPointId] = useState<string | null>(null);
+  const [curvePreview, setCurvePreview] = useState<number | null>(null);
   const [draft, setDraft] = useState<PointDraft | null>(null);
   const [notice, setNotice] = useState<Notice | null>(null);
   const [dragPreview, setDragPreview] = useState<DragPreview | null>(null);
@@ -248,13 +251,17 @@ export function AutomationLaneEditor() {
 
   const selectedPoint =
     lane?.points.find((point) => point.id === selectedPointId) ?? null;
+  const curve = curvePreview ?? selectedPoint?.curve ?? 0;
+  const trimAmount = targetType === 'track-filter-cutoff' ? 0.1 : 5;
+  const trimUnit = targetType === 'track-filter-cutoff' ? 'オクターブ' : '%';
   const curveSegments = useMemo(
     () => buildAutomationCurveSegments(
-      lane?.points ?? [],
+      curvePreview === null ? lane?.points ?? [] : lane?.points.map(point =>
+        point.id === selectedPointId ? { ...point, curve: curvePreview } : point) ?? [],
       baseValue,
       lengthBeats,
     ),
-    [baseValue, lane?.points, lengthBeats],
+    [baseValue, curvePreview, lane?.points, lengthBeats, selectedPointId],
   );
   const curvePaths = useMemo(
     () =>
@@ -490,9 +497,7 @@ export function AutomationLaneEditor() {
 
   const updatePoint = (
     pointId: string,
-    patch: Partial<
-      Pick<AutomationPoint, 'beat' | 'value' | 'interpolation'>
-    >,
+    patch: UpdateAutomationPointPatch,
     message: string,
   ): boolean => {
     if (lane === null || disabled) return false;
@@ -529,6 +534,28 @@ export function AutomationLaneEditor() {
         result.playbackStopped,
       )}`,
     });
+  };
+
+  const trimLane = (amount: number): void => {
+    if (!lane || disabled) return;
+    const result = trimStudioAutomationLane(
+      lane.target, automationDisplayValueToModel(amount, targetType),
+    );
+    if (!result.ok) {
+      commandFailed(result);
+      return;
+    }
+    setNotice({
+      kind: 'status',
+      message: result.changed
+        ? `${targetPresentation.shortLabel}のすべての点を調整しました。範囲を超えた値は端で止まります。${stoppedSuffix(result.playbackStopped)}`
+        : 'すべての点がすでに上限または下限です。',
+    });
+  };
+
+  const commitCurve = (value: number): void => {
+    if (selectedPoint?.interpolation !== 'linear' || value === (selectedPoint.curve ?? 0)) return;
+    updatePoint(selectedPoint.id, { curve: value }, '次の点までの変化を調整しました。');
   };
 
   const clearLane = (): void => {
@@ -1052,6 +1079,16 @@ export function AutomationLaneEditor() {
         >
           再生位置に点を追加
         </button>
+        {[-1, 1].map(direction => (
+          <button
+            key={direction}
+            type="button"
+            disabled={disabled || !lane?.points.length}
+            onClick={() => trimLane(direction * trimAmount)}
+          >
+            全体を {direction < 0 ? '−' : '＋'}{trimAmount}{trimUnit}
+          </button>
+        ))}
         <button
           ref={clearLaneButtonRef}
           type="button"
@@ -1451,7 +1488,7 @@ export function AutomationLaneEditor() {
                     selectedPoint.id,
                     { interpolation },
                     `補間を「${automationInterpolationLabel(
-                      interpolation,
+                      interpolation, selectedPoint.curve,
                     )}」に変更しました。`,
                   )
                 ) {
@@ -1460,7 +1497,7 @@ export function AutomationLaneEditor() {
               }}
             >
               <option value="hold">保持</option>
-              <option value="linear">直線</option>
+              <option value="linear">なめらかに変化</option>
             </select>
           </label>
           <output>
@@ -1474,6 +1511,41 @@ export function AutomationLaneEditor() {
           >
             この点を削除
           </button>
+          <div className="automation-lane__curve-control">
+            <label>
+              カーブ {curve > 0 ? '+' : ''}{curve}
+              <input
+                type="range"
+                aria-label="カーブ"
+                aria-describedby="automation-curve-help"
+                min={-1}
+                max={1}
+                step={0.1}
+                value={curve}
+                disabled={disabled || selectedPoint.interpolation !== 'linear'}
+                onPointerDown={event => {
+                  event.currentTarget.setPointerCapture(event.pointerId);
+                  setCurvePreview(curve);
+                }}
+                onChange={event => {
+                  const value = event.currentTarget.valueAsNumber;
+                  if (curvePreview === null) commitCurve(value);
+                  else setCurvePreview(value);
+                }}
+                onPointerUp={event => {
+                  setCurvePreview(null);
+                  commitCurve(event.currentTarget.valueAsNumber);
+                }}
+                onLostPointerCapture={() => setCurvePreview(null)}
+                onPointerCancel={() => setCurvePreview(null)}
+              />
+            </label>
+            <span id="automation-curve-help">
+              {selectedPoint.interpolation === 'linear'
+                ? '0はまっすぐ。マイナスは最初にゆっくり変化し、プラスは最初に急に変化します。'
+                : 'カーブを使うには「なめらかに変化」を選んでください。'}
+            </span>
+          </div>
         </fieldset>
       ) : null}
 

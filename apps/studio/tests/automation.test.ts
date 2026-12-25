@@ -1,11 +1,13 @@
 import {
   beatToSecondsAt,
   compileMusicalTime,
+  MAX_AUTOMATION_POINTS_PER_LANE,
   type AutomationLane,
 } from '@cts/project-model';
 import { describe, expect, it } from 'vitest';
 import {
   automationCommandsInWindow,
+  automationCurveSteps,
   automationValueAt,
   isAutomationReadEnabled,
 } from '../src/audio/automation';
@@ -316,5 +318,87 @@ describe('track automation planning', () => {
       expect(valueAtTime(live, time)).toBeCloseTo(valueAtTime(offline, time), 10);
       expect(valueAtTime(offline, time)).toBeCloseTo(beat / 8, 10);
     }
+  });
+});
+
+describe('shaped automation', () => {
+  function shaped(curve: number): AutomationLane {
+    return {
+      ...linearLane,
+      points: [{ ...linearLane.points[0]!, curve }, linearLane.points[1]!],
+    };
+  }
+
+  it.each([1, -1])('uses the same source samples for live windows and WAV at curve %s', curve => {
+    const source = shaped(curve);
+    const window = (start: number, end: number) =>
+      automationCommandsInWindow(source, 0, start, end, null, end === 8, [4, 4, 3.25]);
+    const offline = window(0, 8);
+    const steps = automationCurveSteps(source.points, 3);
+    const t = 2.1 / 8;
+    expect(automationValueAt(source, 0, 2.1)).toBeCloseTo(curve > 0 ? 1 - (1 - t) ** 4 : t ** 4, 10);
+    expect(automationValueAt(source, 0, 4)).toBe(curve > 0 ? 15 / 16 : 1 / 16);
+    expect(offline.length).toBeGreaterThan(8);
+    expect(offline.some(command => command.beat === 3.25)).toBe(true);
+    for (const [index, command] of offline.entries()) {
+      expect(command.value).toBeCloseTo(automationValueAt(source, 0, command.beat, steps), 10);
+      if (index > 0) {
+        expect(command.beat).toBeGreaterThan(offline[index - 1]!.beat);
+        expect(command.interpolation).toBe('linear');
+      }
+    }
+    const live = [...window(0, 3), ...window(3, 5).slice(1), ...window(5, 8).slice(1)];
+    expect(live).toEqual(offline);
+    const partial = window(2.1, 2.9);
+    expect(partial.map(command => command.beat)).toEqual([2.1, 2.5, 2.9]);
+    expect(partial[0]!.value).toBeCloseTo(automationValueAt(source, 0, 2.1, steps), 10);
+  });
+
+  it('finishes the shaped ramp before a loop reset without duplicate times', () => {
+    const commands = automationCommandsInWindow(
+      shaped(1), 0, 0, 12, { startBeat: 0, endBeat: 8 }, false, [4, 8],
+    );
+    const reset = commands.findIndex(command => command.beat === 8);
+    expect(commands[reset]).toMatchObject({ interpolation: 'hold', value: 0 });
+    expect(commands[reset - 1]).toMatchObject({ interpolation: 'linear', value: 1 });
+    expect(commands.every((command, i) => i === 0 || command.beat > commands[i - 1]!.beat)).toBe(true);
+  });
+
+  it.each([
+    { pointCount: 10_001, dense: false, expected: 15 / 16 },
+    { pointCount: MAX_AUTOMATION_POINTS_PER_LANE - 4, dense: true, expected: 0.5 },
+  ])('matches live and WAV with $pointCount points (dense curves: $dense)', ({
+    pointCount, dense, expected,
+  }) => {
+    const source: AutomationLane = {
+      ...linearLane,
+      points: Array.from({ length: pointCount }, (_, beat) => ({
+        id: `dense-${beat}`,
+        beat,
+        value: beat % 2,
+        interpolation: 'linear',
+        ...(beat === 0 || dense ? { curve: 1 } : {}),
+      })),
+    };
+    const offline = automationCommandsInWindow(source, 0, 0, pointCount - 1, null, true)
+      .map(({ beat, ...command }) => ({ ...command, time: beat }));
+    const live = automationCommandsInWindow(source, 0, 0.5, 1);
+
+    expect(live[0]?.value).toBeCloseTo(expected, 10);
+    expect(live[0]?.value).toBeCloseTo(valueAtTime(offline, 0.5), 10);
+    expect(automationValueAt(source, 0, 0.5)).toBeCloseTo(expected, 10);
+    expect(offline.filter(command => command.time > 0 && command.time < 1))
+      .toHaveLength(dense ? 0 : 15);
+    const partial = automationCommandsInWindow(source, 0, 0.53, 0.79);
+    expect(partial[0]?.value).toBeCloseTo(valueAtTime(offline, 0.53), 10);
+    expect(partial.at(-1)?.value).toBeCloseTo(valueAtTime(offline, 0.79), 10);
+  });
+
+  it('leaves straight and held command streams unchanged', () => {
+    expect(automationCommandsInWindow(shaped(0), 0, 1, 7, null, false, [4]))
+      .toEqual(automationCommandsInWindow(linearLane, 0, 1, 7, null, false, [4]));
+    const held = { ...lane, points: lane.points.map(p => p.interpolation === 'hold' ? { ...p, curve: 1 } : p) };
+    expect(automationCommandsInWindow(held, 0, 0, 8))
+      .toEqual(automationCommandsInWindow(lane, 0, 0, 8));
   });
 });

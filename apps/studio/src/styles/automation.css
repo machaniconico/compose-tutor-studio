@@ -511,6 +511,27 @@
   min-height: 44px;
 }
 
+.automation-lane__curve-control {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-2);
+}
+
+.automation-lane__curve-control label,
+.automation-lane__curve-control span {
+  flex: 1 1 16rem;
+  color: var(--text);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.automation-lane__curve-control input {
+  accent-color: var(--accent);
+  margin: 0;
+}
+
 .automation-lane__inspector output {
   min-height: 44px;
   display: flex;

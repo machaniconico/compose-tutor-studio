@@ -631,6 +631,9 @@ test('edits independent volume and pan automation with accessible responsive con
   await firstPoint.press('Delete');
   await expect(points).toHaveCount(1);
   await expect(dragPoint).toBeFocused();
+  // The first-use hint can cover the transport after a project reload.
+  const closeHint = page.getByRole('button', { name: 'ヒントを閉じる', exact: true });
+  if (await closeHint.isVisible()) await closeHint.click();
   await undo.click();
   await expect(points).toHaveCount(2);
   expect(await pointLabels(points)).toEqual(labelsBeforeCollision);
@@ -880,4 +883,26 @@ test('keeps a valid 20,000-point automation lane bounded and responsive', async 
   )).toBeLessThanOrEqual(400);
   expect(await curvePaths.count()).toBeLessThanOrEqual(3);
   expect(runtimeErrors).toEqual([]);
+});
+
+test('commits a curve drag as one undo and supports keyboard edits', async ({ page }) => {
+  await page.goto('/');
+  await dismissWelcome(page);
+  await page.getByRole('tab', { name: 'オートメーション' }).click();
+  const panel = page.locator('#editor-tabpanel-automation');
+  await panel.getByRole('button', { name: '再生位置に点を追加' }).click();
+  const slider = panel.getByRole('slider', { name: 'カーブ' });
+  await slider.scrollIntoViewIfNeeded();
+  const box = await slider.boundingBox();
+  if (!box) throw new Error('Missing curve slider');
+  const y = box.y + box.height / 2;
+  await page.mouse.move(box.x + box.width / 2, y);
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width * 0.8, y, { steps: 8 });
+  await page.mouse.up();
+  await expect(slider).toHaveValue(/^0\.[1-9]$/);
+  await page.getByRole('button', { name: '元に戻す', exact: true }).click();
+  await expect(slider).toHaveValue('0');
+  await slider.press('ArrowLeft');
+  await expect(slider).toHaveValue('-0.1');
 });
