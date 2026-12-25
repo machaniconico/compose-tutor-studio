@@ -38,7 +38,7 @@ import {
   NativeFileGatewayError,
   nativeFileGateway,
 } from '../../platform/nativeFileGateway';
-import { pushToast } from '../../state/tutorialBridge';
+import { pushToast } from '../../state/tutorialBridgeStore';
 import {
   addVocalCutBlobAsAudioTrack,
   vocalCutDerivedTrackName,

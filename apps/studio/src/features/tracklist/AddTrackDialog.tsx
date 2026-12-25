@@ -6,7 +6,7 @@ import {
   type FormEvent,
 } from 'react';
 import { Dialog } from '../common/Dialog';
-import { pushToast } from '../../state/tutorialBridge';
+import { pushToast } from '../../state/tutorialBridgeStore';
 import { SOURCE_AUDIO_ACCEPT, type SourceAudioDescriptor } from '../../audio/sourceAudio';
 import { studioRuntime } from '../../platform/runtime';
 import { AudioResourceReservationError } from '../../audio/audioResourceReservation';

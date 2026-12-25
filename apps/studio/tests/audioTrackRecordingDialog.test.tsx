@@ -125,7 +125,7 @@ vi.mock('../src/state/audioTrackActions', () => ({
   studioAudioActionErrorMessage: (code: string) => `action:${code}`,
 }));
 
-vi.mock('../src/state/tutorialBridge', () => ({ pushToast: actionMocks.pushToast }));
+vi.mock('../src/state/tutorialBridgeStore', () => ({ pushToast: actionMocks.pushToast }));
 
 import { MicrophoneCaptureError } from '../src/audio/microphoneCapture';
 import { RecordingLatencyCalibrationError } from '../src/audio/recordingLatencyCalibration';

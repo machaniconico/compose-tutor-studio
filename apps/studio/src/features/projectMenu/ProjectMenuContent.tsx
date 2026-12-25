@@ -12,7 +12,7 @@ import {
 import { importMidiBytes, importMidiFile } from '../../state/importMidi';
 import { uid } from '../../state/ids';
 import { useStore, type LocalDataEraseState } from '../../state/store';
-import { pushToast } from '../../state/tutorialBridge';
+import { pushToast } from '../../state/tutorialBridgeStore';
 import { studioRuntime } from '../../platform/runtime';
 import {
   copyRuntimeDiagnosticReport,

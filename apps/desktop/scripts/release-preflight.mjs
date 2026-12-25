@@ -513,7 +513,7 @@ const productionViteConfigSha256 =
   'e6fdacc9e6feb03cc704f0cf5afe03e7f4c88922e078407031623ed694852090';
 // vite.config.ts が読み込むビルド入力。config と同じくレビュー済みの内容に固定する。
 const productionLlmProxyPluginSha256 =
-  '6ec758ec5df4f700b729c5a447109f1f19d77312f27a710f5e3c2841bd335675';
+  '79c62a59f16b39ddd067c63111f0a6b593d0003dcfcc8e249cd878db5a4353ad';
 const productionLocalAudioWarpThreadSha256 =
   'ec3118ff8f45fcbad112f027468aa7a3cf0fa20da5bcf5bff3be32a0e8c1e80f';
 const productionBuildScriptSha256 =

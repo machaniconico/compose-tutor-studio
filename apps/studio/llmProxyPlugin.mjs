@@ -310,6 +310,39 @@ function sendJson(res, status, obj) {
   res.end(body);
 }
 
+const LOOPBACK_HOST = /^(localhost|127\.0\.0\.1|\[::1\])(?::(\d+))?$/i;
+
+export function validateLlmProxyRequest(req) {
+  const { host, origin, 'sec-fetch-site': site, 'content-type': contentType } = req.headers;
+  const match = typeof host === 'string' && LOOPBACK_HOST.exec(host);
+  if (!match || Number(match[2]) > 65535) {
+    return { ok: false, status: 403, error: 'Host がローカル開発サーバーではありません。' };
+  }
+  if (site !== undefined && !['same-origin', 'same-site', 'none'].includes(site)) {
+    return { ok: false, status: 403, error: '別サイトからのリクエストは許可されていません。' };
+  }
+  if (origin !== undefined) {
+    const invalidOrigin = { ok: false, status: 403, error: 'Origin がローカル開発サーバーと一致しません。' };
+    if (typeof origin !== 'string') return invalidOrigin;
+    let originUrl;
+    try {
+      originUrl = new URL(origin);
+    } catch {
+      return invalidOrigin;
+    }
+    if (!['http:', 'https:'].includes(originUrl.protocol) ||
+        originUrl.host.toLowerCase() !== host.toLowerCase() || !LOOPBACK_HOST.test(originUrl.hostname) ||
+        originUrl.origin !== origin.toLowerCase()) {
+      return invalidOrigin;
+    }
+  }
+  if (req.method === 'POST' && (typeof contentType !== 'string' ||
+      contentType.split(';', 1)[0].trim().toLowerCase() !== 'application/json')) {
+    return { ok: false, status: 415, error: 'Content-Type に application/json を指定してください。' };
+  }
+  return { ok: true };
+}
+
 /** Vite dev-server plugin exposing opt-in local LLM proxy at /api/llm/*. */
 export function llmProxyPlugin() {
   return {
@@ -318,6 +351,12 @@ export function llmProxyPlugin() {
       server.middlewares.use(async (req, res, next) => {
         if (!req.url || !req.url.startsWith('/api/llm/')) {
           next();
+          return;
+        }
+
+        const validation = validateLlmProxyRequest(req);
+        if (!validation.ok) {
+          sendJson(res, validation.status, { ok: false, error: validation.error });
           return;
         }
 

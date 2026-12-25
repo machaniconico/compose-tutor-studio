@@ -55,7 +55,7 @@ import {
 import { findClip, replaceClipNotes } from '../../state/editorActions';
 import { uid } from '../../state/ids';
 import { useStore } from '../../state/store';
-import { pushToast } from '../../state/tutorialBridge';
+import { pushToast } from '../../state/tutorialBridgeStore';
 import {
   HummingNoteMappingError,
   hummingMelodyToNoteEvents,

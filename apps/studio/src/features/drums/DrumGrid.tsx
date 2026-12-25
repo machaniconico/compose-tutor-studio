@@ -20,7 +20,7 @@ import { DRUM_PATTERNS, applyDrumPattern, setDrumStepVelocity } from '../../stat
 import { publishAppEvent } from '../../state/appEvents';
 import { useRangeTransaction } from '../common/useRangeTransaction';
 import { DRUM_STEPS_PER_BAR_CHOICES, setDrumStepsPerBar } from '../../state/grooveActions';
-import { pushToast } from '../../state/tutorialBridge';
+import { pushToast } from '../../state/tutorialBridgeStore';
 import { uid } from '../../state/ids';
 import { activeDrumStepInBar, copyDrumBarEvents } from './drumGridHelpers';
 import './drumGridPolish.css';

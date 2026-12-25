@@ -3,7 +3,7 @@ import { automationValueRange, findChordTrack } from '@cts/project-model';
 import { applyProgressionTemplate } from '../../state/editorActions';
 import { resolveMasterMix } from '../../audio/mixState';
 import { useStore } from '../../state/store';
-import { pushToast } from '../../state/tutorialBridge';
+import { pushToast } from '../../state/tutorialBridgeStore';
 import { isTemplateAuditionBlocked } from '../common/templateAuditionGuard';
 import {
   buildNoSoundInput,

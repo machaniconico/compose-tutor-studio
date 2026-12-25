@@ -25,7 +25,7 @@ import {
   clearAssistantHandoff,
   dispatchAssistantHandoff,
 } from '../../state/assistantHandoff';
-import { pushToast } from '../../state/tutorialBridge';
+import { pushToast } from '../../state/tutorialBridgeStore';
 import { buildCoachQuestion } from './coachQuestion';
 import './contextHandoff.css';
 import { previewChord } from '../../audio/livePreview';

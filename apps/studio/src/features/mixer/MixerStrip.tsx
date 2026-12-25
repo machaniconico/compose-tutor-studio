@@ -70,7 +70,7 @@ import {
   updateStudioAudioSend,
   type StudioRoutingCommandResult,
 } from '../../state/routingActions';
-import { pushToast } from '../../state/tutorialBridge';
+import { pushToast } from '../../state/tutorialBridgeStore';
 import { useAutomationGesture } from '../automation/useAutomationGesture';
 import { useRangeTransaction } from '../common/useRangeTransaction';
 

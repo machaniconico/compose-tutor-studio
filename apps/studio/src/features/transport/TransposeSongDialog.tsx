@@ -8,7 +8,7 @@ import {
   transposedKeyName,
   transposeSong,
 } from '../../state/transposeActions';
-import { pushToast } from '../../state/tutorialBridge';
+import { pushToast } from '../../state/tutorialBridgeStore';
 
 /** Whole-song transpose: pick a number of semitones, see the new key, apply. */
 export function TransposeSongDialog({

@@ -1,6 +1,9 @@
-import { buildUserPrompt } from '../llmProxyPlugin.mjs';
+import { IncomingMessage, ServerResponse } from 'node:http';
+import { Socket } from 'node:net';
+import type { Connect, ViteDevServer } from 'vite';
+import { buildUserPrompt, llmProxyPlugin, validateLlmProxyRequest } from '../llmProxyPlugin.mjs';
 import { createDefaultProject } from '../src/state/defaultProject';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { createEmptyProject } from '@cts/project-model';
 import {
   LLM_PROVIDERS,
@@ -84,5 +87,112 @@ describe('Advisor context', () => {
   it('explains the active tool and the next missing part offline', () => {
     const result = runMockLlmCoach(createDefaultProject(), '次は？', context);
     expect(result).toMatchObject({ ok: true, reply: expect.stringMatching(/ピアノロール.*鉛筆[\s\S]*つぎの一歩：.*ドラム/) });
+  });
+});
+
+describe('validateLlmProxyRequest', () => {
+  it.each([
+    ['LOCALHOST:5173', 'http://localhost:5173', 'same-origin'],
+    ['127.0.0.1', 'https://127.0.0.1', 'same-site'],
+    ['[::1]:8080', 'http://[::1]:8080', 'none'],
+  ])('accepts JSON from %s', (host, origin, site) => {
+    expect(validateLlmProxyRequest({
+      method: 'POST',
+      headers: { host, origin, 'sec-fetch-site': site, 'content-type': 'Application/JSON ; charset=utf-8' },
+    })).toEqual({ ok: true });
+  });
+
+  it('allows GET without Content-Type or optional browser headers', () => {
+    expect(validateLlmProxyRequest({ method: 'GET', headers: { host: 'localhost' } })).toEqual({ ok: true });
+  });
+
+  it.each([
+    {},
+    { host: 'localhost.example.org:5173' },
+    { host: 'localhost:65536' },
+    { host: 'localhost', origin: 'https://example.org' },
+    { host: 'localhost', origin: 'http://127.0.0.1' },
+    { host: 'localhost:5173', origin: 'http://localhost:5174' },
+    { host: 'localhost', origin: 'not a URL' },
+    { host: 'localhost', origin: 'null' },
+    { host: 'localhost', origin: 'ftp://localhost' },
+    { host: 'localhost', origin: 'http://user@localhost' },
+    { host: 'localhost', 'sec-fetch-site': 'cross-site' },
+    { host: 'localhost', 'sec-fetch-site': 'unknown' },
+  ])('rejects untrusted headers %j even on GET', (headers) => {
+    expect(validateLlmProxyRequest({ method: 'GET', headers })).toEqual({
+      ok: false, status: 403, error: expect.any(String),
+    });
+  });
+
+  it.each([undefined, 'text/plain', 'application/jsonp'])('rejects POST with Content-Type %s', (type) => {
+    expect(validateLlmProxyRequest({
+      method: 'POST', headers: { host: 'localhost', 'content-type': type },
+    })).toEqual({ ok: false, status: 415, error: expect.any(String) });
+  });
+});
+
+describe('LLM proxy middleware', () => {
+  it.each([
+    {
+      name: 'a malformed Origin',
+      headers: { origin: 'not a URL' },
+      status: 403,
+      error: 'Origin がローカル開発サーバーと一致しません。',
+    },
+    {
+      name: 'an Origin that does not match Host',
+      headers: { origin: 'http://localhost:5174' },
+      status: 403,
+      error: 'Origin がローカル開発サーバーと一致しません。',
+    },
+    {
+      name: 'a non-loopback Host',
+      headers: { host: 'app.example.com' },
+      status: 403,
+      error: 'Host がローカル開発サーバーではありません。',
+    },
+    {
+      name: 'a non-JSON Content-Type',
+      headers: { 'content-type': 'text/plain' },
+      status: 415,
+      error: 'Content-Type に application/json を指定してください。',
+    },
+  ])('rejects $name with JSON before reading the request body', async ({ headers, status, error }) => {
+    const use = vi.fn<(middleware: Connect.NextHandleFunction) => void>();
+    const { configureServer } = llmProxyPlugin();
+    if (typeof configureServer !== 'function') throw new Error('Expected a configureServer hook');
+    await configureServer.call(
+      {} as ThisParameterType<typeof configureServer>,
+      { middlewares: { use } } as unknown as ViteDevServer,
+    );
+    expect(use).toHaveBeenCalledTimes(1);
+    const middleware = use.mock.lastCall?.[0];
+    if (!middleware) throw new Error('Expected the LLM proxy middleware to be registered');
+
+    const req = new IncomingMessage(new Socket());
+    req.method = 'POST';
+    req.url = '/api/llm/chat';
+    req.headers = {
+      host: 'localhost:5173',
+      origin: 'http://localhost:5173',
+      'content-type': 'application/json',
+      ...headers,
+    };
+    const on = vi.spyOn(req, 'on').mockImplementation(() => {
+      throw new Error('Request body must not be read');
+    });
+    const res = new ServerResponse(req);
+    const end = vi.spyOn(res, 'end').mockReturnValue(res);
+    const next = vi.fn();
+
+    await middleware(req, res, next);
+
+    expect(next).not.toHaveBeenCalled();
+    expect(on).not.toHaveBeenCalled();
+    expect(res.statusCode).toBe(status);
+    expect(res.getHeader('Content-Type')).toBe('application/json; charset=utf-8');
+    expect(end).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(String(end.mock.lastCall?.[0]))).toEqual({ ok: false, error });
   });
 });

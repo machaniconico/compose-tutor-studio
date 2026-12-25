@@ -23,7 +23,7 @@ import {
   trimStudioAudioClipRight,
   type StudioAudioClipCommandResult,
 } from '../../state/audioTrackActions';
-import { pushToast } from '../../state/tutorialBridge';
+import { pushToast } from '../../state/tutorialBridgeStore';
 import {
   VOCAL_CUT_PRESETS,
   type VocalCutPresetId,

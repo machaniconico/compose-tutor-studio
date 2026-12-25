@@ -5,7 +5,7 @@ import {
 } from '@cts/project-model';
 import { useStore, type EditorView } from '../../state/store';
 import { renameStudioTrack, trackCommandErrorMessage } from '../../state/trackActions';
-import { pushToast } from '../../state/tutorialBridge';
+import { pushToast } from '../../state/tutorialBridgeStore';
 import { useAutomationGesture } from '../automation/useAutomationGesture';
 import { AddTrackDialog } from './AddTrackDialog';
 import { PcKeyboardPlayer } from '../input/PcKeyboardPlayer';

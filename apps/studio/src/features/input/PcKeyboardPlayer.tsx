@@ -5,7 +5,7 @@ import { useStore } from '../../state/store';
 import { DISCARD_MIDI_TAKE_LABEL } from '../../state/midiRecording';
 import { recordRecentNoteOff, recordRecentNoteOn, releaseAllRecentNotes } from '../../state/retrospectiveCapture';
 import { stepInputPlay, useStepInput } from '../../state/stepInput';
-import { pushToast } from '../../state/tutorialBridge';
+import { pushToast } from '../../state/tutorialBridgeStore';
 import { holdNote, releaseHeldNote, stopPreview } from '../../audio/livePreview';
 import { isAnyDialogOpen } from '../common/dialogState';
 import { matchShortcut } from '../common/keymap';

@@ -77,7 +77,7 @@ vi.mock('../src/features/export/download', async (importOriginal) => {
     downloadBlobAndWaitForHandoff: (...args: unknown[]) => mocks.download(...args),
   };
 });
-vi.mock('../src/state/tutorialBridge', () => ({
+vi.mock('../src/state/tutorialBridgeStore', () => ({
   pushToast: (...args: unknown[]) => mocks.toast(...args),
 }));
 vi.mock('../src/state/appEvents', () => ({ publishAppEvent: vi.fn() }));

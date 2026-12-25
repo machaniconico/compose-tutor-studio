@@ -21,7 +21,6 @@ import {
   checkLessonRequires,
   type ReviewRecord,
   type StuckAssessment,
-  type PrerequisiteCheckResult,
   getLessonById,
   normalizeSavedProgress,
   type AppEvent,
@@ -38,67 +37,21 @@ import { repairLessonProject, withStepDemo } from './tutorialEdits';
 import { subscribeAppEvents } from './appEvents';
 import { useStore } from './store';
 import { areRendererStorageWritesFenced } from '../platform/rendererStorageFence';
+import {
+  type BridgeSnapshot,
+  getBridgeSnapshot,
+  initialBridgeSnapshot,
+  pushToast,
+  resetBridgeSnapshot,
+  setBridgeSnapshot,
+} from './tutorialBridgeStore';
+
+export {
+  type Toast, type ToastKind, type BridgeSnapshot,
+  subscribeBridge, getBridgeSnapshot, pushToast, dismissToast, pauseToast, resumeToast,
+} from './tutorialBridgeStore';
 
 const PROGRESS_PREFIX = 'cts.tutorial.';
-
-// ─── Toast model ──────────────────────────────────────────────────────────────
-
-export type ToastKind = 'info' | 'success' | 'error';
-
-export type Toast = {
-  id: string;
-  kind: ToastKind;
-  message: string;
-};
-
-const TOAST_TTL_MS = 4000;
-let toastCounter = 0;
-
-// ─── Bridge state (external store) ────────────────────────────────────────────
-
-export type BridgeSnapshot = {
-  stuckAssessment: StuckAssessment | null;
-  prerequisiteCheck: PrerequisiteCheckResult | null;
-  demoPreviewed: boolean;
-  demoPreviewing: boolean;
-  projectMismatch: { lessonId: string; savedProjectId: string; currentProjectId: string } | null;
-  /** Engine state of the active lesson, or null when no lesson is running. */
-  engineState: EngineState | null;
-  /** Active toasts (newest last). */
-  toasts: Toast[];
-  /** The hint last requested for the current step, or null. */
-  hint: string | null;
-};
-
-const initialSnapshot: BridgeSnapshot = {
-  projectMismatch: null, engineState: null, toasts: [], hint: null,
-  stuckAssessment: null, prerequisiteCheck: null, demoPreviewed: false, demoPreviewing: false,
-};
-let snapshot = initialSnapshot;
-
-const subscribers = new Set<() => void>();
-
-function emit(): void {
-  for (const fn of subscribers) fn();
-}
-
-/** Subscribe to bridge state changes (used by React's useSyncExternalStore). */
-export function subscribeBridge(listener: () => void): () => void {
-  subscribers.add(listener);
-  return () => {
-    subscribers.delete(listener);
-  };
-}
-
-/** Current immutable bridge snapshot. */
-export function getBridgeSnapshot(): BridgeSnapshot {
-  return snapshot;
-}
-
-function setSnapshot(patch: Partial<BridgeSnapshot>): void {
-  snapshot = { ...snapshot, ...patch };
-  emit();
-}
 
 // ─── Active engine ────────────────────────────────────────────────────────────
 
@@ -137,6 +90,7 @@ function syncEngineState(action = false, restart = false): void {
   const state = engine.getState();
   const projectMismatch = getProjectMismatch();
   const prerequisiteCheck = prerequisites(state);
+  const snapshot = getBridgeSnapshot();
   const reset = restart || state.currentStep !== snapshot.engineState?.currentStep ||
     state.status !== snapshot.engineState?.status || !!projectMismatch !== !!snapshot.projectMismatch ||
     prerequisiteCheck?.ok !== snapshot.prerequisiteCheck?.ok;
@@ -146,16 +100,16 @@ function syncEngineState(action = false, restart = false): void {
   const stuckAssessment = !projectMismatch && prerequisiteCheck?.ok
     ? scheduleAssessment(state, demoPreviewed)
     : null;
-  setSnapshot({
+  setBridgeSnapshot({
     engineState: state, prerequisiteCheck, projectMismatch, stuckAssessment, demoPreviewed,
     hint: reset ? null : snapshot.hint,
   });
 }
 
 function refreshAssessment(): void {
-  const { engineState, demoPreviewed, projectMismatch, prerequisiteCheck } = snapshot;
+  const { engineState, demoPreviewed, projectMismatch, prerequisiteCheck } = getBridgeSnapshot();
   if (!engineState || projectMismatch || !prerequisiteCheck?.ok) return;
-  setSnapshot({ stuckAssessment: scheduleAssessment(engineState, demoPreviewed) });
+  setBridgeSnapshot({ stuckAssessment: scheduleAssessment(engineState, demoPreviewed) });
 }
 
 function scheduleAssessment(state: EngineState, demoPreviewed: boolean): StuckAssessment {
@@ -180,6 +134,7 @@ function scheduleAssessment(state: EngineState, demoPreviewed: boolean): StuckAs
 }
 
 function activeStep() {
+  const snapshot = getBridgeSnapshot();
   return !snapshot.projectMismatch && snapshot.prerequisiteCheck?.ok
     ? snapshot.engineState?.currentStep : null;
 }
@@ -217,7 +172,7 @@ export function loadProgress(lessonId: string): SavedProgress | null {
 /** Persist the current engine progress for the active lesson. */
 export function saveProgress(): void {
   if (areRendererStorageWritesFenced()) return;
-  if (!engine || snapshot.projectMismatch || boundProjectId === null) return;
+  if (!engine || getBridgeSnapshot().projectMismatch || boundProjectId === null) return;
   const progress = engine.toProgress();
   if (!progress) return;
   progress.projectId = boundProjectId;
@@ -240,57 +195,6 @@ export function lessonStatus(lessonId: string): LessonStatus {
 export function lessonSavedStep(lessonId: string): number {
   const progress = loadProgress(lessonId);
   return progress ? progress.currentStep : 0;
-}
-
-// ─── Toasts ───────────────────────────────────────────────────────────────────
-
-/** Push a toast; it auto-dismisses after TOAST_TTL_MS. */
-export function pushToast(message: string, kind: ToastKind = 'info'): void {
-  toastCounter += 1;
-  const id = `toast-${toastCounter}`;
-  const toast: Toast = { id, kind, message };
-  setSnapshot({ toasts: [...snapshot.toasts, toast] });
-  startToastTimer(id, TOAST_TTL_MS);
-}
-
-/** Remove a toast by id. */
-export function dismissToast(id: string): void {
-  if (!snapshot.toasts.some((t) => t.id === id)) {
-    toastTimers.delete(id);
-    return;
-  }
-  // 手動で消した時は、残っている自動消去タイマーを止めて余計な再通知を防ぐ。
-  const entry = toastTimers.get(id);
-  if (entry?.timer != null) clearTimeout(entry.timer);
-  toastTimers.delete(id);
-  setSnapshot({ toasts: snapshot.toasts.filter((t) => t.id !== id) });
-}
-
-// 自動消去タイマー。pause 中は timer=null で残り時間(remaining)だけ保持する。
-type ToastTimer = { timer: ReturnType<typeof setTimeout> | null; remaining: number; startedAt: number };
-const toastTimers = new Map<string, ToastTimer>();
-
-function startToastTimer(id: string, ms: number): void {
-  if (typeof setTimeout === 'undefined') return;
-  toastTimers.set(id, { timer: setTimeout(() => dismissToast(id), ms), remaining: ms, startedAt: Date.now() });
-}
-
-/** ホバー/フォーカス中の自動消去を止める(残り時間を保持)。二重呼び出しは無害。 */
-export function pauseToast(id: string): void {
-  const entry = toastTimers.get(id);
-  if (!entry || entry.timer === null) return;
-  clearTimeout(entry.timer);
-  // システム時計の巻き戻しで経過が負になっても残り時間が延びないようクランプ
-  const elapsed = Math.max(0, Date.now() - entry.startedAt);
-  entry.remaining = Math.max(0, entry.remaining - elapsed);
-  entry.timer = null;
-}
-
-/** pauseToast で止めた自動消去を、残り時間ぶんだけ再開する。 */
-export function resumeToast(id: string): void {
-  const entry = toastTimers.get(id);
-  if (!entry || entry.timer !== null) return;
-  startToastTimer(id, entry.remaining);
 }
 
 // ─── Event handling ───────────────────────────────────────────────────────────
@@ -346,7 +250,7 @@ function reconcileScaleSnapGoal(): FeedbackResult | null {
 
 /** Reconcile consecutive project/editor-state goals from adopted store state. */
 function reconcileStateBackedGoals(projectOnly = false): boolean {
-  if (!engine || snapshot.projectMismatch || switchingPractice === engine) return false;
+  if (!engine || getBridgeSnapshot().projectMismatch || switchingPractice === engine) return false;
   let finalResult: FeedbackResult | null = null;
   let announcement: string | null | undefined;
 
@@ -385,7 +289,7 @@ function queueProjectReconciliation(): void {
   queueMicrotask(() => {
     if (queuedReconciliationEpoch === epoch) queuedReconciliationEpoch = null;
     if (epoch !== reconciliationEpoch || !engine) return;
-    if (!reconcileStateBackedGoals() && snapshot.prerequisiteCheck?.ok !== prerequisites(engine.getState())?.ok) {
+    if (!reconcileStateBackedGoals() && getBridgeSnapshot().prerequisiteCheck?.ok !== prerequisites(engine.getState())?.ok) {
       syncEngineState(true);
     }
   });
@@ -470,7 +374,7 @@ export function startLesson(lessonId: string, options: StartLessonOptions = {}):
       reconciliationEpoch += 1;
       if (switchingPractice === engine) return;
       syncEngineState(false, true);
-    } else if (!snapshot.projectMismatch) {
+    } else if (!getBridgeSnapshot().projectMismatch) {
       // Adding the first chord can itself exceed an entry limit of zero.
       // Let the synchronous post-commit event reach the previously valid step.
       const goal = activeStep()?.goal;
@@ -479,7 +383,7 @@ export function startLesson(lessonId: string, options: StartLessonOptions = {}):
         syncEngineState(true);
       }
     }
-    if (!snapshot.projectMismatch) queueProjectReconciliation();
+    if (!getBridgeSnapshot().projectMismatch) queueProjectReconciliation();
   });
 
   syncEngineState(false, true);
@@ -495,7 +399,7 @@ function getProjectMismatch(): BridgeSnapshot['projectMismatch'] {
 }
 
 export function continueOnCurrentProject(): void {
-  if (!engine || !snapshot.projectMismatch) return;
+  if (!engine || !getBridgeSnapshot().projectMismatch) return;
   boundProjectId = useStore.getState().project.id;
   syncEngineState(false, true);
   saveProgress();
@@ -522,7 +426,7 @@ export function stopLesson(): void {
   engine = null;
   activeLessonId = null;
   boundProjectId = null;
-  setSnapshot({ ...initialSnapshot, toasts: snapshot.toasts });
+  setBridgeSnapshot({ ...initialBridgeSnapshot, toasts: getBridgeSnapshot().toasts });
 }
 
 /** The lesson id currently running, or null. */
@@ -533,7 +437,7 @@ export function getActiveLessonId(): string | null {
 /** Show the next hint for the current step, surfacing it in the snapshot. */
 export function requestHint(): void {
   if (!engine || !activeStep()) return;
-  setSnapshot({ hint: engine.requestHint() });
+  setBridgeSnapshot({ hint: engine.requestHint() });
   syncEngineState(true);
 }
 
@@ -542,7 +446,7 @@ export function answerExercise(answer: ExerciseAnswer): GradeResult & FeedbackRe
   if (!engine || !activeStep()) {
     return {
       correct: false,
-      feedback: snapshot.projectMismatch ? '続ける曲を選んでください。' : 'レッスンが読み込まれていません。',
+      feedback: getBridgeSnapshot().projectMismatch ? '続ける曲を選んでください。' : 'レッスンが読み込まれていません。',
       advanced: false,
       completedLesson: false,
     };
@@ -574,17 +478,13 @@ export function __resetBridgeForTest(): void {
   engine = null;
   activeLessonId = null;
   boundProjectId = null;
-  for (const entry of toastTimers.values()) {
-    if (entry.timer !== null) clearTimeout(entry.timer);
-  }
-  toastTimers.clear();
-  snapshot = initialSnapshot;
+  resetBridgeSnapshot();
 }
 
 export function stopStepDemoPreview(): void {
   cancelPreview?.();
   cancelPreview = null;
-  if (snapshot.demoPreviewing) setSnapshot({ demoPreviewing: false });
+  if (getBridgeSnapshot().demoPreviewing) setBridgeSnapshot({ demoPreviewing: false });
 }
 
 export function previewStepDemo(): void {
@@ -600,7 +500,7 @@ export function previewStepDemo(): void {
   const cancel = startDemoPreview(project, demo, () => {
     if (epoch !== reconciliationEpoch || cancelPreview !== cancel) return;
     cancelPreview = null;
-    setSnapshot({ demoPreviewing: false });
+    setBridgeSnapshot({ demoPreviewing: false });
   });
   if (cancel === 'audioUnavailable') {
     pushToast('この環境では音声を再生できないため、ドラムのお手本を試聴できません。');
@@ -611,7 +511,7 @@ export function previewStepDemo(): void {
     return;
   }
   cancelPreview = cancel;
-  setSnapshot({ demoPreviewed: true, demoPreviewing: true });
+  setBridgeSnapshot({ demoPreviewed: true, demoPreviewing: true });
   syncEngineState(true);
 }
 
@@ -758,6 +658,7 @@ export function skipCurrentStep(): void {
 }
 
 export function fixPrerequisitesInCurrentProject(): boolean {
+  const snapshot = getBridgeSnapshot();
   const check = snapshot.prerequisiteCheck;
   if (!check || check.ok || !check.canAutoFixInCurrentProject ||
       snapshot.projectMismatch || switchingPractice) return false;
@@ -767,6 +668,7 @@ export function fixPrerequisitesInCurrentProject(): boolean {
 }
 
 export async function switchToPracticeProject(): Promise<boolean> {
+  const snapshot = getBridgeSnapshot();
   if (!engine || snapshot.projectMismatch || snapshot.prerequisiteCheck?.ok !== false) return false;
   if (switchingPractice || useStore.getState().projectOperationBusy) return false;
   const lessonEngine = engine;
@@ -784,7 +686,7 @@ export async function switchToPracticeProject(): Promise<boolean> {
   if (engine !== lessonEngine) return false;
   const current = useStore.getState().project.id;
   if (!created || current === previous || reconciliationEpoch !== epoch + 1) {
-    if (current !== previous) setSnapshot({ projectMismatch: getProjectMismatch() });
+    if (current !== previous) setBridgeSnapshot({ projectMismatch: getProjectMismatch() });
     return false;
   }
   boundProjectId = current;

@@ -13,7 +13,7 @@ import {
   setStudioTrackRole,
   trackCommandErrorMessage,
 } from '../../state/trackActions';
-import { pushToast } from '../../state/tutorialBridge';
+import { pushToast } from '../../state/tutorialBridgeStore';
 import { Dialog } from '../common/Dialog';
 import { useRangeTransaction } from '../common/useRangeTransaction';
 import {

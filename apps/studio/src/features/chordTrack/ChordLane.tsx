@@ -15,7 +15,7 @@ import {
   type HarmonicFunction,
 } from '@cts/theory-engine';
 import { useStore } from '../../state/store';
-import { pushToast } from '../../state/tutorialBridge';
+import { pushToast } from '../../state/tutorialBridgeStore';
 import '../common/emptyState.css';
 import { previewChord } from '../../audio/livePreview';
 import {

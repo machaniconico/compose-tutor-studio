@@ -37,7 +37,7 @@ import { TapTempoButton } from './TapTempoButton';
 import { Term } from '../common/Term';
 import { studioRuntime } from '../../platform/runtime';
 import { nativeFileGateway } from '../../platform/nativeFileGateway';
-import { pushToast } from '../../state/tutorialBridge';
+import { pushToast } from '../../state/tutorialBridgeStore';
 import { LazyAudioTrackRecordingDialog } from '../audioTrack/LazyAudioTrackRecordingDialog';
 import { Dialog } from '../common/Dialog';
 import { KEY_OPTIONS } from './keyOptions';

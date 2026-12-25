@@ -14,7 +14,7 @@ import {
 import { useStore } from '../../state/store';
 import { uid } from '../../state/ids';
 import { publishAppEvent } from '../../state/appEvents';
-import { pushToast } from '../../state/tutorialBridge';
+import { pushToast } from '../../state/tutorialBridgeStore';
 import {
   renderProjectToWav,
   renderSelectedTrackToWav,

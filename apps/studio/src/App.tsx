@@ -44,7 +44,7 @@ import './features/common/panelLayout.css';
 import { findLearningTrack } from '@cts/project-model';
 import { useStore } from './state/store';
 import { installPreviewLifecycle } from './audio/livePreview';
-import { pushToast, startLesson } from './state/tutorialBridge';
+import { pushToast } from './state/tutorialBridgeStore';
 import {
   applyProgressionTemplate,
   firstMidiClipOfTrack,
@@ -120,6 +120,7 @@ export type FirstSongStartResult =
 export async function startFirstSongLesson(
   retryProjectId: string | null = null,
 ): Promise<FirstSongStartResult> {
+  const { startLesson } = await import('./state/tutorialBridge');
   let current = useStore.getState();
   let activeAttemptProjectId: string;
 

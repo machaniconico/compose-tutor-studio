@@ -2,7 +2,7 @@
 // progress / completion) and the export/project menus (errors, confirmations).
 
 import { useEffect, useRef } from 'react';
-import { dismissToast, pauseToast, resumeToast, type Toast } from '../../state/tutorialBridge';
+import { dismissToast, pauseToast, resumeToast, type Toast } from '../../state/tutorialBridgeStore';
 import { useTutorialBridge } from './useTutorialBridge';
 
 /** ホバー/フォーカスのどちらかが続く間は自動消去を止め、両方外れたら再開する。 */

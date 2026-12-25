@@ -7,7 +7,7 @@ import {
   type SectionEditResult,
 } from '@cts/project-model';
 import { useStore } from './store';
-import { pushToast } from './tutorialBridge';
+import { pushToast } from './tutorialBridgeStore';
 
 function hasClip(project: Project, clipId: string | null): boolean {
   if (!clipId) return false;

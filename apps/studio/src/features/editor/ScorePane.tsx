@@ -1,5 +1,5 @@
 import { useStore } from '../../state/store';
-import { pushToast } from '../../state/tutorialBridge';
+import { pushToast } from '../../state/tutorialBridgeStore';
 import { studioRuntime } from '../../platform/runtime';
 import { DeferredFeature, type DeferredFeatureLoader } from '../common/DeferredFeature';
 import type { ScoreViewProps } from '../score/ScoreView';

@@ -55,7 +55,7 @@ import {
   useStore,
   type RecordingLatencyCompensationMode,
 } from '../../state/store';
-import { pushToast } from '../../state/tutorialBridge';
+import { pushToast } from '../../state/tutorialBridgeStore';
 import { Dialog } from '../common/Dialog';
 import { microphoneCaptureFailureMessage } from '../common/microphoneCaptureFailureMessage';
 
