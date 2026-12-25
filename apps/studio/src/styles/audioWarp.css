@@ -64,6 +64,7 @@
 
 .audio-warp-editor__tabs button,
 .audio-warp-editor__toolbar button,
+.audio-warp-editor__toolbar select,
 .audio-warp-editor__toolbar input,
 .audio-warp-editor__inspector input {
   min-width: 44px;

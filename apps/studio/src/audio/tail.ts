@@ -11,7 +11,7 @@ import {
 import {
   DEFAULT_EFFECT_PARAMS,
   decayToSeconds,
-  delayTimeToSeconds,
+  resolveDelaySeconds,
   feedbackToGain,
   normalizeEffectConfig,
   resolveEqBiquadSettings,
@@ -90,15 +90,13 @@ export type AudioTailRoutingState = Readonly<{
  * are multiplied by feedback. The result includes the last echo at or above
  * the shared -60 dB threshold.
  */
-export function estimateDelayTailSeconds(effect: EffectConfig): number {
+export function estimateDelayTailSeconds(effect: EffectConfig, bpm = 120): number {
   if (!effect.enabled || effect.type !== 'delay') return 0;
   const normalized = normalizeEffectConfig(effect);
   const mix = normalized.params.mix ?? DEFAULT_EFFECT_PARAMS.delay.mix;
   if (mix < AUDIO_TAIL_SILENCE_THRESHOLD) return 0;
 
-  const delaySeconds = delayTimeToSeconds(
-    normalized.params.delayTime ?? DEFAULT_EFFECT_PARAMS.delay.delayTime,
-  );
+  const delaySeconds = resolveDelaySeconds(normalized.params, bpm);
   const feedback = feedbackToGain(
     normalized.params.feedback ?? DEFAULT_EFFECT_PARAMS.delay.feedback,
   );
@@ -190,10 +188,11 @@ export function estimateEqTailSeconds(
 export function estimateInsertChainTailSeconds(
   effects: readonly EffectConfig[],
   sampleRate: number = DEFAULT_AUDIO_TAIL_SAMPLE_RATE,
+  bpm = 120,
 ): number {
   return effects.reduce((tail, effect) => {
     if (!effect.enabled) return tail;
-    if (effect.type === 'delay') return tail + estimateDelayTailSeconds(effect);
+    if (effect.type === 'delay') return tail + estimateDelayTailSeconds(effect, bpm);
     if (effect.type === 'reverb') return tail + estimateReverbTailSeconds(effect);
     if (effect.type === 'filter') {
       return tail + estimateFilterTailSeconds(effect, sampleRate);
@@ -340,7 +339,7 @@ export function planAudioTail(
     const inputEnd = inputEndByTrack.get(trackId);
     const track = tracks.get(trackId);
     if (!track || inputEnd === undefined || !Number.isFinite(inputEnd)) continue;
-    const postInsertEnd = inputEnd + estimateInsertChainTailSeconds(track.effects, sampleRate);
+    const postInsertEnd = inputEnd + estimateInsertChainTailSeconds(track.effects, sampleRate, project.bpm);
     for (const edge of edgesBySource.get(trackId) ?? []) {
       propagate(
         edge,

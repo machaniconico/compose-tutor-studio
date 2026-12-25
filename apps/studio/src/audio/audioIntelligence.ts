@@ -1,12 +1,23 @@
 import {
   MAX_AUDIO_WARP_MARKERS,
-  MAX_AUDIO_WARP_STRETCH,
   MIN_AUDIO_WARP_SEGMENT_SECONDS,
-  MIN_AUDIO_WARP_STRETCH,
   type AudioWarpMarker,
 } from '@cts/project-model';
 
 const HOP_SECONDS = 0.01; // 10 ms analysis hop
+const MAX_QUANTIZE_DURATION_MISMATCH = 0.05;
+// Automatic correction uses a narrower range than manual warp editing.
+const MAX_QUANTIZE_SEGMENT_STRETCH = 1.5;
+
+export function canQuantizeAudioDuration(durationSeconds: number, bpm: number, clipLengthBeats: number): boolean {
+  const sourceDurationBeats = durationSeconds * (bpm / 60);
+  return sourceDurationBeats > 0
+    && Math.abs(clipLengthBeats - sourceDurationBeats) <= sourceDurationBeats * MAX_QUANTIZE_DURATION_MISMATCH;
+}
+
+function isQuantizeStretchSafe(stretch: number): boolean {
+  return stretch >= 1 / MAX_QUANTIZE_SEGMENT_STRETCH && stretch <= MAX_QUANTIZE_SEGMENT_STRETCH;
+}
 
 function computeOnsetFlux(samples: Float32Array, sampleRate: number): {
   flux: Float32Array;
@@ -81,7 +92,8 @@ export function detectAudioTransients(
 
 /**
  * Build valid, non-destructive AudioWarp markers that quantize detected
- * transients toward `gridBeats` by `strength` (0..1), respecting WSOLA limits.
+ * transients toward the project grid by `strength` (0..1). Returns no markers
+ * when the clip length differs too much from its natural length at this tempo.
  */
 export function buildQuantizedWarpMarkers(args: Readonly<{
   transientFrames: readonly number[];
@@ -90,6 +102,7 @@ export function buildQuantizedWarpMarkers(args: Readonly<{
   sampleRate: number;
   bpm: number;
   clipLengthBeats: number;
+  clipStartBeat?: number;
   gridBeats: number;
   strength: number;
 }>): AudioWarpMarker[] {
@@ -100,8 +113,11 @@ export function buildQuantizedWarpMarkers(args: Readonly<{
     sampleRate,
     bpm,
     clipLengthBeats,
+    clipStartBeat = 0,
     gridBeats,
   } = args;
+  if (!canQuantizeAudioDuration(sourceFrameCount / sampleRate, bpm, clipLengthBeats)) return [];
+
   const strength = Math.min(1, Math.max(0, args.strength));
   const sourceEndFrame = sourceStartFrame + sourceFrameCount;
   const minGapFrames = Math.ceil(MIN_AUDIO_WARP_SEGMENT_SECONDS * sampleRate);
@@ -122,21 +138,18 @@ export function buildQuantizedWarpMarkers(args: Readonly<{
     if (frame - prev.sourceFrame < minGapFrames) continue;
 
     const rawBeat = ((frame - sourceStartFrame) / sampleRate) / secondsPerBeat;
-    const snapped = Math.round(rawBeat / gridBeats) * gridBeats;
-    const targetBeat = rawBeat + (snapped - rawBeat) * strength;
+    const absBeat = clipStartBeat + rawBeat;
+    const snappedAbs = Math.round(absBeat / gridBeats) * gridBeats;
+    const targetBeat = rawBeat + (snappedAbs - absBeat) * strength;
 
     const srcSegSec = (frame - prev.sourceFrame) / sampleRate;
     const dstSegSec = (targetBeat - prev.targetBeatOffset) * secondsPerBeat;
-    if (dstSegSec <= 0) continue;
-    const stretch = dstSegSec / srcSegSec;
-    if (stretch < MIN_AUDIO_WARP_STRETCH || stretch > MAX_AUDIO_WARP_STRETCH) continue;
-    if (targetBeat <= prev.targetBeatOffset || targetBeat >= clipLengthBeats) continue;
+    if (!isQuantizeStretchSafe(dstSegSec / srcSegSec)) continue;
 
-    // Also ensure the remaining tail segment to clip end stays within WSOLA stretch limits
+    // Check the tail in case this is the last interior marker accepted.
     const remSrcSec = (sourceEndFrame - frame) / sampleRate;
     const remDstSec = (clipLengthBeats - targetBeat) * secondsPerBeat;
-    const remStretch = remDstSec / remSrcSec;
-    if (remStretch < MIN_AUDIO_WARP_STRETCH || remStretch > MAX_AUDIO_WARP_STRETCH) continue;
+    if (!isQuantizeStretchSafe(remDstSec / remSrcSec)) continue;
 
     markers.push({ sourceFrame: frame, targetBeatOffset: targetBeat });
   }

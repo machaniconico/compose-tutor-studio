@@ -490,6 +490,7 @@ export class TrackGraph {
     destination: AudioNode | null,
     track: Track,
     metering: 'live' | 'disabled',
+    bpm = 120,
   ) {
     this.ctx = ctx;
     this.trackId = track.id;
@@ -535,7 +536,7 @@ export class TrackGraph {
     // the historical public input=fader shape used by isolated effect tests.
     this.input = audibilityGate ?? fader;
     try {
-      this.updateEffects(track.effects);
+      this.updateEffects(track.effects, bpm);
     } catch (error) {
       this.dispose();
       throw error;
@@ -804,13 +805,13 @@ export class TrackGraph {
   }
 
   /** Rebuild the insert effect nodes when the track's effect list changes. */
-  updateEffects(configs: readonly EffectConfig[]): void {
-    const nextSignature = effectConfigSignature(configs);
+  updateEffects(configs: readonly EffectConfig[], bpm = 120): void {
+    const nextSignature = effectConfigSignature(configs, bpm);
     if (nextSignature === this.effectSignature) return;
 
     // Build first so allocation failures leave the currently audible chain
     // untouched. Only replace ownership after every new connection succeeds.
-    const nextChain = buildEffectChain(this.ctx, configs);
+    const nextChain = buildEffectChain(this.ctx, configs, bpm);
     const previousChain = this.effectChain;
     try {
       this.fader.disconnect();
@@ -938,7 +939,7 @@ export function buildTrackGraphs(
   try {
     for (const track of tracks) {
       if (track.type === 'master') continue;
-      const graph = new TrackGraph(ctx, project ? null : master, track, metering);
+      const graph = new TrackGraph(ctx, project ? null : master, track, metering, project?.bpm);
       graphs.set(track.id, graph);
     }
     if (project && plan && routingMix) {
@@ -1019,7 +1020,7 @@ export function applyMixState(
   for (const track of tracks) {
     const graph = graphs.get(track.id);
     if (!graph) continue;
-    graph.updateEffects(track.effects);
+    graph.updateEffects(track.effects, project?.bpm);
     graph.apply(
       track,
       audible?.audibleChannelIds.has(track.id) ?? legacyAudible?.has(track.id) ?? false,

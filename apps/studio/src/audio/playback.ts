@@ -1267,7 +1267,7 @@ export function initAudioBridge(): () => void {
       return;
     }
     if (!keepSessionAcross(next.project, previous.project, 'mix')) return;
-    const trackMixChanged = hasLiveMixChanged(
+    const trackMixChanged = previous.project.bpm !== next.project.bpm || hasLiveMixChanged(
       previous.project.tracks,
       next.project.tracks,
     );

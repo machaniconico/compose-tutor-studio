@@ -42,6 +42,8 @@ import {
   eqGainToDb,
   isInsertEffectType,
   normalizeEffectConfig,
+  DELAY_SYNC_DIVISIONS,
+  resolveDelaySeconds,
   type InsertEffectType,
 } from '../../audio/effects';
 import {
@@ -1015,6 +1017,8 @@ function EffectEditor(props: {
   ordinal: number;
 }) {
   const { trackId, trackName, effect, ordinal } = props;
+  const syncId = useId();
+  const bpm = useStore((state) => state.project.bpm);
   const rangeTransaction = useRangeTransaction(`${trackId}:${effect.id}`);
 
   if (!isInsertEffectType(effect.type)) {
@@ -1043,6 +1047,7 @@ function EffectEditor(props: {
   }
 
   const normalized = normalizeEffectConfig(effect);
+  const sync = effect.type === 'delay' ? normalized.params.tempoSync ?? 0 : 0;
   const info = EFFECT_INFO[effect.type];
   const effectLabel = `${trackName} ${info.label} ${ordinal}`;
 
@@ -1066,12 +1071,31 @@ function EffectEditor(props: {
       </div>
       <span style={{ color: 'var(--muted)' }}>{info.summary}</span>
 
+      {effect.type === 'delay' && (
+        <>
+          <label htmlFor={syncId}>テンポ同期</label>
+          <select
+            id={syncId}
+            aria-label={`${effectLabel} テンポ同期`}
+            value={sync}
+            onChange={(event) =>
+              updateTrackEffectParam(trackId, effect.id, 'tempoSync', Number(event.target.value))}
+          >
+            {DELAY_SYNC_DIVISIONS.map(({ index, label }) => (
+              <option key={index} value={index}>{label}</option>
+            ))}
+          </select>
+        </>
+      )}
       {PARAM_CONTROLS[effect.type].map((control) => {
+        const synced = control.key === 'delayTime' && sync > 0;
         const value = normalized.params[control.key] ?? 0;
         return (
           <label key={control.key} style={{ display: 'grid', gap: 3 }}>
             <span>
-              {control.label} {formatEffectParam(effect.type, control.key, value)}
+              {control.label} {synced
+                ? `${DELAY_SYNC_DIVISIONS[sync]!.label}（${Math.round(resolveDelaySeconds(normalized.params, bpm) * 1000)} ms）`
+                : formatEffectParam(effect.type, control.key, value)}
             </span>
             <input
               type="range"
@@ -1079,6 +1103,7 @@ function EffectEditor(props: {
               max={1}
               step={0.01}
               value={value}
+              disabled={synced}
               aria-label={`${effectLabel} ${control.label}`}
               {...rangeTransaction.props}
               onChange={rangeTransaction.guard((e) =>

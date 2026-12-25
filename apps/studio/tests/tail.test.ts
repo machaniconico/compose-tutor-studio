@@ -622,3 +622,14 @@ describe('planAudioTail', () => {
     expect(plan.capped).toBe(true);
   });
 });
+
+it('plans the same slow synchronized repeats as the WAV graph', () => {
+  const delay = effect('delay', { tempoSync: 8, feedback: 0.5, mix: 1 });
+  const base = project(instrumentTrack([delay]));
+  const slow = { ...base, bpm: 60, tempoMap: [{ ...base.tempoMap[0]!, bpm: 60 }] };
+  const expected = estimateDelayTailSeconds(delay, 120) * 2;
+  expect(expected).toBeGreaterThan(2);
+  expect(estimateDelayTailSeconds(delay, 60)).toBeCloseTo(expected);
+  const plan = planAudioTail(slow, [], 0, 4, 48000, [{ trackId: 'instrument', endSeconds: 4 }]);
+  expect(plan.tailSeconds).toBeCloseTo(expected + MASTER_LIMITER_LOOKAHEAD_SECONDS);
+});

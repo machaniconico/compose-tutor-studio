@@ -45,7 +45,7 @@ export const INSERT_EFFECT_TYPES: readonly InsertEffectType[] = [
 
 export const DEFAULT_EFFECT_PARAMS = {
   filter: { cutoff: 0.7, resonance: 0.15 },
-  delay: { delayTime: 0.25, feedback: 0.25, mix: 0.25 },
+  delay: { tempoSync: 0, delayTime: 0.25, feedback: 0.25, mix: 0.25 },
   reverb: { wet: 0.25, decay: 0.45 },
   eq: { lowGain: 0.5, midGain: 0.5, highGain: 0.5 },
   compressor: { threshold: 0.55, ratio: 0.35, attack: 0.12, release: 0.35 },
@@ -105,20 +105,19 @@ export function createDefaultEffectConfig(
 
 /** Return a copy with every numeric parameter in a safe normalized range. */
 export function normalizeEffectConfig(config: EffectConfig): EffectConfig {
-  const params: Record<string, number> = {};
-  for (const [key, value] of Object.entries(config.params ?? {})) {
-    params[key] = clamp01(value);
+  const defaults: Record<string, number> = isInsertEffectType(config.type)
+    ? DEFAULT_EFFECT_PARAMS[config.type] : {};
+  const params = { ...defaults, ...config.params };
+  for (const [key, value] of Object.entries(params)) {
+    if (config.type === 'delay' && key === 'tempoSync') {
+      const index = Number.isFinite(value) ? Math.round(value) : 0;
+      params[key] = Math.max(0, Math.min(DELAY_SYNC_DIVISIONS.length - 1, index));
+    } else {
+      params[key] = clamp01(value, defaults[key] ?? 0);
+    }
   }
-
-  if (isInsertEffectType(config.type)) {
-    const defaults = DEFAULT_EFFECT_PARAMS[config.type];
-    for (const [key, fallback] of Object.entries(defaults)) {
-      params[key] = clamp01(config.params?.[key] ?? fallback, fallback);
-    }
-
-    if (config.type === 'reverb' && config.params?.wet === undefined) {
-      params.wet = clamp01(config.params?.mix ?? DEFAULT_EFFECT_PARAMS.reverb.wet, DEFAULT_EFFECT_PARAMS.reverb.wet);
-    }
+  if (config.type === 'reverb' && config.params?.wet === undefined) {
+    params.wet = clamp01(config.params?.mix ?? DEFAULT_EFFECT_PARAMS.reverb.wet, DEFAULT_EFFECT_PARAMS.reverb.wet);
   }
 
   return { ...config, params };
@@ -128,14 +127,16 @@ export function normalizeEffectConfigs(configs: readonly EffectConfig[]): Effect
   return configs.map(normalizeEffectConfig);
 }
 
-export function effectConfigSignature(configs: readonly EffectConfig[]): string {
+export function effectConfigSignature(configs: readonly EffectConfig[], bpm = 120): string {
   return normalizeEffectConfigs(configs)
     .map((config) => {
       const params = Object.keys(config.params)
         .sort()
         .map((key) => `${key}:${config.params[key]}`)
         .join(',');
-      return `${config.id}:${config.type}:${config.enabled ? 1 : 0}:${params}`;
+      const tempo = config.type === 'delay' && config.enabled && config.params.tempoSync
+        ? '@' + bpm : '';
+      return `${config.id}:${config.type}:${config.enabled ? 1 : 0}:${params}${tempo}`;
     })
     .join('|');
 }

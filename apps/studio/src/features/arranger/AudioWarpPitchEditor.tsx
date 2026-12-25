@@ -15,6 +15,7 @@ import {
 } from '@cts/project-model';
 import { setStudioAudioClipWarp } from '../../state/audioTrackActions';
 import { useStore } from '../../state/store';
+import { AudioRhythmControls } from './AudioRhythmControls';
 import { AudioTimingEditor } from './AudioTimingEditor';
 import { AudioPitchCorrectionEditor } from './AudioPitchCorrectionEditor';
 
@@ -235,7 +236,18 @@ export function AudioWarpPitchEditor({
                 kind: 'error',
                 message: audioWarpEditErrorMessage(code),
               })}
-            />
+            >
+              <AudioRhythmControls
+                key={interactionIdentity}
+                project={project}
+                clip={clip}
+                asset={asset}
+                activationId={activationId}
+                warp={warp}
+                disabled={interactionDisabled}
+                onCommit={commit}
+              />
+            </AudioTimingEditor>
           </div>
           <div
             id={`${pitchId}-panel`}

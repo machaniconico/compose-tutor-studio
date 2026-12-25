@@ -10,13 +10,16 @@ import {
   createDefaultEffectConfig,
   decayToSeconds,
   delayTimeToSeconds,
+  DELAY_SYNC_DIVISIONS,
+  resolveDelaySeconds,
   eqGainToDb,
   feedbackToGain,
   normalizeEffectConfig,
   resolveEqBiquadSettings,
   resolveFilterBiquadSettings,
 } from '../src/audio/effects';
-import { TrackGraph } from '../src/audio/graph';
+import { createDefaultProject } from '../src/state/defaultProject';
+import { applyMixState, buildTrackGraphs, TrackGraph } from '../src/audio/graph';
 
 class FakeAudioParam {
   value = 0;
@@ -389,5 +392,41 @@ describe('TrackGraph effects routing', () => {
       graph.updateEffects([effect('filter', { cutoff: 0.5, resonance: 0.2 })]),
     ).toThrow('biquad allocation failed');
     expect(input.connections[0]).toBe(fake.panners[0]);
+  });
+});
+
+describe('tempo-synced delay', () => {
+  it('preserves every division and bounds invalid indices without changing Free time', () => {
+    const normalize = (tempoSync?: number) => normalizeEffectConfig(
+      effect('delay', tempoSync === undefined ? {} : { tempoSync, delayTime: 0.4 }),
+    ).params;
+    expect(normalize().tempoSync).toBe(0);
+    expect(normalize(-1).tempoSync).toBe(0);
+    expect(normalize(NaN).tempoSync).toBe(0);
+    expect(normalize(2.6).tempoSync).toBe(3);
+    expect(normalize(20).tempoSync).toBe(8);
+    for (const { index, beats } of DELAY_SYNC_DIVISIONS) {
+      expect(normalize(index).tempoSync).toBe(index);
+      expect(resolveDelaySeconds(normalize(index), 90))
+        .toBeCloseTo(index ? beats * 60 / 90 : delayTimeToSeconds(0.4));
+    }
+    expect(resolveDelaySeconds(normalize(8), 20)).toBe(2);
+  });
+
+  it('uses the render BPM and refreshes unchanged synced inserts on tempo edits', () => {
+    const context = ctx();
+    const effects = [effect('delay', { tempoSync: 3 })];
+    const project = createDefaultProject();
+    project.tracks[0]!.effects = effects;
+    const atTempo = (bpm: number) => ({
+      ...project, bpm, tempoMap: [{ ...project.tempoMap[0]!, bpm }],
+    });
+    const graphs = buildTrackGraphs(context, new FakeAudioNode() as unknown as AudioNode,
+      atTempo(100), 0, 'disabled');
+    const { delays } = asFakeContext(context);
+    expect(delays[0]?.delayTime.value).toBeCloseTo(0.3);
+    applyMixState(graphs, atTempo(60), 1);
+    expect(delays.at(-1)?.delayTime.value).toBeCloseTo(0.5);
+    for (const graph of graphs.values()) graph.dispose();
   });
 });

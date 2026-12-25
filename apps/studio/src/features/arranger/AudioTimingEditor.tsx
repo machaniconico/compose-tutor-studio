@@ -3,6 +3,7 @@ import {
   useEffect,
   useRef,
   useState,
+  type ReactNode,
   type KeyboardEvent,
   type PointerEvent as ReactPointerEvent,
 } from 'react';
@@ -20,6 +21,7 @@ const MIN_SEGMENT_FRAMES = 1_920;
 const MIN_BEAT_GAP = 0.001;
 
 type Props = Readonly<{
+  children?: ReactNode;
   clip: AudioClip;
   warp: AudioWarp;
   onCommit: (warp: AudioWarp | undefined, message: string) => boolean;
@@ -36,6 +38,7 @@ function nearestIndex(index: number, length: number): number {
 }
 
 export function AudioTimingEditor({
+  children,
   clip,
   warp,
   onCommit,
@@ -222,6 +225,7 @@ export function AudioTimingEditor({
   return (
     <section className="audio-timing-editor" aria-label="タイミング補正">
       <p>点の横位置を動かすと、その素材フレームが鳴る拍を変えます。元の音声は変更しません。</p>
+      {children}
       <div className="audio-warp-editor__timeline-scroll">
         <div className="audio-warp-editor__timeline" aria-label="タイミング点">
           <svg viewBox="0 0 1000 180" preserveAspectRatio="none" aria-hidden="true">
