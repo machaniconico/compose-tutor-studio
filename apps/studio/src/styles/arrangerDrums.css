@@ -97,6 +97,36 @@
   color: var(--danger);
 }
 
+.audio-sampler summary {
+  cursor: pointer;
+  color: var(--text);
+}
+
+.audio-sampler fieldset,
+.audio-sampler fieldset > div {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  min-width: 0;
+  gap: 0.5rem;
+}
+
+.audio-sampler fieldset {
+  margin: 0;
+  border: 0;
+  padding: 0.75rem;
+  background: var(--bg-input);
+}
+
+.audio-sampler [role='group'] {
+  width: 100%;
+}
+
+.audio-sampler button {
+  min-height: 2.75rem;
+  min-width: 2.75rem;
+}
+
 .audio-clip-editor__summary {
   justify-content: space-between;
 }

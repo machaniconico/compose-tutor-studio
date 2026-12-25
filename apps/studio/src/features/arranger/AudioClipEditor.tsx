@@ -39,6 +39,7 @@ import {
   studioCompingErrorMessage,
 } from '../../state/compingActions';
 import { audioAssetPresentationStatus } from '../audioTrack/audioAssetPresentation';
+import { AudioSamplerPreview } from './AudioSamplerPreview';
 import { AudioWarpPitchEditor } from './AudioWarpPitchEditor';
 
 type AudioClipEditorProps = Readonly<{
@@ -483,6 +484,14 @@ export function AudioClipEditor({
       <p id={helpId} className="arranger__timing-hint">
         配置開始は素材を変えずに移動します。左右トリムは元ファイルを変更せず、使う範囲だけを調整します。現在の素材範囲は{sourceSeconds.toFixed(2)}秒です。
       </p>
+
+      <AudioSamplerPreview
+        project={project}
+        clip={clip}
+        asset={persisted}
+        activationId={activationId}
+        assetProblem={availability.problem ? availability.label : null}
+      />
 
       <AudioWarpPitchEditor
         project={project}
