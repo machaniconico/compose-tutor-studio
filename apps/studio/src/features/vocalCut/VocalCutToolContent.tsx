@@ -1,3 +1,4 @@
+import { beginAudioAssetActivity } from '../../platform/audioAssetActivity';
 import {
   useEffect,
   useRef,
@@ -673,6 +674,7 @@ export function VocalCutToolContent({ onBusyChange }: VocalCutToolContentProps) 
     setOperation('saving');
     setErrorMessage(null);
     setStatusMessage('WAVの保存先を確認しています…');
+    const release = beginAudioAssetActivity('export');
     try {
       if (isNative) {
         const bytes = new Uint8Array(await result.rendered.blob.arrayBuffer());
@@ -693,6 +695,7 @@ export function VocalCutToolContent({ onBusyChange }: VocalCutToolContentProps) 
         setStatusMessage('WAVを書き出せませんでした。');
       }
     } finally {
+      release();
       if (generation === generationRef.current) setOperation(null);
     }
   };

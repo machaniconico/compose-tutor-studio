@@ -1,3 +1,4 @@
+import { beginAudioAssetActivity } from '../../platform/audioAssetActivity';
 import {
   useEffect,
   useMemo,
@@ -1035,6 +1036,7 @@ export function TransportBar({ onOpenGuide, guideButtonRef, onOpenQuickSearch }:
     if (emergencyExportLock.current) return;
     emergencyExportLock.current = true;
     setEmergencyExportBusy(true);
+    const release = beginAudioAssetActivity('export');
     try {
       // Mid-gesture, back up the last committed project, never the drag's live value.
       const result = await exportEmergencyProjectBackup(useStore.getState().committedProject(), {
@@ -1059,6 +1061,7 @@ export function TransportBar({ onOpenGuide, guideButtonRef, onOpenQuickSearch }:
         );
       }
     } finally {
+      release();
       emergencyExportLock.current = false;
       setEmergencyExportBusy(false);
     }

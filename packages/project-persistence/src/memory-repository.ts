@@ -1,5 +1,7 @@
 import { decodeProjectJson, encodeProjectJson } from '@cts/project-model';
 import type {
+  RetainedProjectSnapshot,
+  RetainedSnapshotInspection,
   LoadedProject,
   ProjectBranch,
   ProjectRepository,
@@ -35,6 +37,15 @@ export class MemoryProjectRepository implements ProjectRepository {
 
   initialize(): Promise<RepositoryResult<void>> {
     return Promise.resolve({ ok: true, value: undefined });
+  }
+
+  async inspectRetainedSnapshots(): Promise<RetainedSnapshotInspection> {
+    const snapshots: RetainedProjectSnapshot[] = [];
+    for (const [projectId, stored] of this.projects) {
+      const decoded = decodeProjectJson(stored.json);
+      if (decoded.ok) snapshots.push({ projectId, source: 'head-generation', project: decoded.project });
+    }
+    return { complete: true, snapshots, problems: [] };
   }
 
   list(): Promise<RepositoryResult<readonly ProjectSummary[]>> {

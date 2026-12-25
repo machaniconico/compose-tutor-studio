@@ -2,6 +2,7 @@
 // the saved-project list (load / delete), and inline rename of the active
 // project title.
 
+import { beginAudioAssetActivity } from '../../platform/audioAssetActivity';
 import { useEffect, useRef, useState } from 'react';
 import {
   LEGACY_WAVE5_FORMAT_MESSAGE,
@@ -34,6 +35,7 @@ import {
   NativeFileGatewayError,
   nativeFileGateway,
 } from '../../platform/nativeFileGateway';
+import { OrphanAudioCleanupSection } from './OrphanAudioCleanupSection';
 import { AssetPoolDialog } from './AssetPoolDialog';
 import { handleTabKeyDown } from '../common/tabs';
 
@@ -211,7 +213,10 @@ export function ProjectMenuContent({
                     <NewProjectGallery onDone={onDone} />
                   ) : null}
                   {active && panelTab === 'assets' ? (
-                    <AssetPoolDialog project={project} />
+                    <>
+                      <AssetPoolDialog project={project} />
+                      <OrphanAudioCleanupSection runtimeKind={studioRuntime.kind} />
+                    </>
                   ) : null}
                   {active && panelTab === 'saved' ? (
                     <SavedProjectList onDone={onDone} />
@@ -368,8 +373,13 @@ export function DiagnosticsSupportSection() {
   };
 
   const handleDownload = () => {
-    const json = formatRuntimeDiagnosticReport();
-    downloadBlob(new Blob([json], { type: 'application/json' }), 'cts-diagnostics.json');
+    const release = beginAudioAssetActivity('export');
+    try {
+      const json = formatRuntimeDiagnosticReport();
+      downloadBlob(new Blob([json], { type: 'application/json' }), 'cts-diagnostics.json');
+    } finally {
+      release();
+    }
     setStatus('診断ログ（cts-diagnostics.json）を保存しました。');
   };
 

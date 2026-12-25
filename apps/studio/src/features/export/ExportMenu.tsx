@@ -1,3 +1,4 @@
+import { beginAudioAssetActivity } from '../../platform/audioAssetActivity';
 import { useCallback, useRef, useState, type ReactNode } from 'react';
 import {
   DeferredFeature,
@@ -27,7 +28,7 @@ const loadExportMenuContent: DeferredFeatureLoader<ExportMenuContentProps> = () 
 export function ExportMenu() {
   const [open, setOpen] = useState(false);
   const [conversionOffer, setConversionOffer] = useState<Wave5ConversionOffer | null>(null);
-  const operationRef = useRef<ExportOperation | null>(null);
+  const operationRef = useRef<{ operation: ExportOperation; release: () => void } | null>(null);
   const [activeOperation, setActiveOperation] = useState<ExportOperation | null>(null);
 
   // This lock belongs to the always-mounted trigger rather than the deferred
@@ -35,13 +36,14 @@ export function ExportMenu() {
   // native picker or WAV render and reopening cannot start a duplicate.
   const beginOperation = useCallback((operation: ExportOperation): boolean => {
     if (operationRef.current !== null) return false;
-    operationRef.current = operation;
+    operationRef.current = { operation, release: beginAudioAssetActivity('export') };
     setActiveOperation(operation);
     return true;
   }, []);
 
   const finishOperation = useCallback((operation: ExportOperation): void => {
-    if (operationRef.current !== operation) return;
+    if (operationRef.current?.operation !== operation) return;
+    operationRef.current.release();
     operationRef.current = null;
     setActiveOperation(null);
   }, []);

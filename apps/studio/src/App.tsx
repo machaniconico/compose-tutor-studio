@@ -58,6 +58,8 @@ import {
   type DeferredFeatureLoader,
 } from './features/common/DeferredFeature';
 import { isPcKeyboardPlaying } from './features/input/pcKeyboardMode';
+import { studioRuntime } from './platform/runtime';
+import { registerWebTabPresence } from './platform/webTabPresence';
 import { registerPersistenceLifecycle } from './state/persistenceLifecycle';
 import {
   registerRecordingLatencyCalibrationInvalidation,
@@ -524,8 +526,9 @@ export function App() {
   // Flush the latest immutable edit snapshot before the browser backgrounds or
   // discards the page. The store makes duplicate lifecycle events idempotent.
   useEffect(
-    () =>
-      registerPersistenceLifecycle({
+    () => {
+      if (studioRuntime.kind === 'web') registerWebTabPresence();
+      return registerPersistenceLifecycle({
         flushAsync: () => useStore.getState().flushPendingSave(),
         flushSynchronously: () => useStore.getState().flushPendingSaveSynchronously(),
         hasUnsavedChanges: () => {
@@ -537,7 +540,8 @@ export function App() {
             || state.saveState.phase === 'error'
           );
         },
-      }),
+      });
+    },
     [],
   );
 

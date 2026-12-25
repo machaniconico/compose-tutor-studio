@@ -339,7 +339,15 @@ export type VerifiedPunchRecordingAddition = Readonly<{
   nextProject: Project;
 }>;
 
+export type StorageMaintenanceRefusal =
+  | 'persistence-not-ready' | 'local-data-erase' | 'project-busy' | 'audio-recording'
+  | 'midi-recording' | 'transport-active' | 'edit-in-progress' | 'save-unsettled';
+export type StorageMaintenanceOutcome<T> =
+  | Readonly<{ ran: true; value: T }>
+  | Readonly<{ ran: false; reason: StorageMaintenanceRefusal }>;
+
 export type StoreState = {
+  runExclusiveStorageMaintenance: <T>(operation: () => Promise<T>) => Promise<StorageMaintenanceOutcome<T>>;
   project: Project;
   transport: TransportState;
   editor: EditorState;
@@ -4325,6 +4333,26 @@ export function createStudioStore(
       firstDirtyAt ??= Date.now();
       set({ saveState: { ...current.saveState, phase: 'pending' } });
       return flushPendingSaveNow();
+    },
+    runExclusiveStorageMaintenance: async <T>(operation: () => Promise<T>): Promise<StorageMaintenanceOutcome<T>> => {
+      const state = get();
+      if (!state.persistenceReady) return { ran: false, reason: 'persistence-not-ready' };
+      if (state.localDataErase.phase !== 'idle') return { ran: false, reason: 'local-data-erase' };
+      if (state.projectOperationBusy) return { ran: false, reason: 'project-busy' };
+      if (state.audioRecordingOperationId !== null) return { ran: false, reason: 'audio-recording' };
+      if (state.midiRecordingActive) return { ran: false, reason: 'midi-recording' };
+      if (state.transport.phase !== 'stopped') return { ran: false, reason: 'transport-active' };
+      if (state.isProjectTransactionOpen()) return { ran: false, reason: 'edit-in-progress' };
+
+      try {
+        set({ projectOperationBusy: true });
+        await flushPendingSaveNow();
+        const { phase } = get().saveState;
+        if (phase === 'pending' || phase === 'error') return { ran: false, reason: 'save-unsettled' };
+        return { ran: true, value: await operation() };
+      } finally {
+        set({ projectOperationBusy: false });
+      }
     },
     flushPendingSave: () =>
       get().localDataErase.phase === 'idle' && commitInterruptibleProjectTransaction()

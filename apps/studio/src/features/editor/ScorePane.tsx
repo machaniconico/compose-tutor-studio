@@ -1,3 +1,4 @@
+import { beginAudioAssetActivity } from '../../platform/audioAssetActivity';
 import { useStore } from '../../state/store';
 import { pushToast } from '../../state/tutorialBridgeStore';
 import { studioRuntime } from '../../platform/runtime';
@@ -9,6 +10,7 @@ const loadScoreView: DeferredFeatureLoader<ScoreViewProps> = () =>
 
 async function exportMusicXml(trackId: string | undefined): Promise<void> {
   const { project } = useStore.getState();
+  const release = beginAudioAssetActivity('export');
   try {
     const [{ exportProjectToMusicXml }, { downloadBlobAndWaitForHandoff, safeFileStem }] =
       await Promise.all([import('../export/exportMusicXml'), import('../export/download')]);
@@ -21,6 +23,8 @@ async function exportMusicXml(trackId: string | undefined): Promise<void> {
     pushToast('MusicXML（楽譜ファイル）を書き出しました。', 'success');
   } catch {
     pushToast('MusicXMLを書き出せませんでした。もう一度お試しください。', 'error');
+  } finally {
+    release();
   }
 }
 

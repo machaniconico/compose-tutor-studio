@@ -290,3 +290,94 @@ test('selects an exact input and records into one armed Audio Track with one-ste
   await expect(page.locator('.arranger__clip.is-audio')).toHaveCount(1);
   await expect(trackButton).toBeVisible();
 });
+
+test('R3-1 protects shared writes and plays retained audio after orphan cleanup', async ({ page }) => {
+  await page.goto('/');
+  await dismissWelcome(page);
+  const lockName = 'cts.audio-assets.v1.gc';
+  await page.evaluate(name => new Promise<void>(resolve => {
+    void navigator.locks.request(name, () => new Promise<void>(release => {
+      window.addEventListener('release-test-lock', () => release(), { once: true });
+      resolve();
+    }));
+  }), lockName);
+
+  await page.getByRole('button', { name: '＋ 追加', exact: true }).click();
+  const add = page.getByRole('dialog', { name: 'トラックを追加' });
+  await add.getByRole('radio', { name: /オーディオトラック/ }).check();
+  await add.getByLabel('名前', { exact: true }).fill('Retained');
+  await add.locator('input[type="file"]').setInputFiles({
+    name: 'retained.wav', mimeType: 'audio/wav', buffer: createMonoFixture(),
+  });
+  await expect.poll(() => page.evaluate(async name =>
+    (await navigator.locks.query()).pending?.some(lock => lock.name === name && lock.mode === 'shared'),
+  lockName)).toBe(true);
+  await page.evaluate(() => window.dispatchEvent(new Event('release-test-lock')));
+  await expect(page.getByRole('button', { name: 'Retained トラックを選択' })).toBeVisible();
+  await page.keyboard.press('Control+S');
+  await expect(page.locator('#project-save-status')).toContainText('保存済み');
+
+  // Model a completed binary write whose metadata was never adopted.
+  await page.evaluate(async () => {
+    const bytes = new Float32Array([0, 0.25, 0]).buffer;
+    const hash = await crypto.subtle.digest('SHA-256', bytes);
+    const checksumSha256 = Array.from(new Uint8Array(hash), byte =>
+      byte.toString(16).padStart(2, '0')).join('');
+    await new Promise<void>((resolve, reject) => {
+      const request = indexedDB.open('compose-tutor-studio-audio-assets-v1', 1);
+      request.onerror = () => reject(request.error);
+      request.onsuccess = () => {
+        const tx = request.result.transaction('assets', 'readwrite');
+        tx.objectStore('assets').add({ checksumSha256, byteLength: bytes.byteLength, bytes });
+        tx.onabort = () => reject(tx.error);
+        tx.oncomplete = () => resolve();
+        request.result.close();
+      };
+    });
+  });
+  expect(await indexedAudioAssetCount(page)).toBe(2);
+  await page.getByRole('button', { name: '☰ プロジェクト', exact: true }).click();
+  await page.getByRole('tab', { name: '素材プール' }).click();
+  const inspect = page.getByRole('button', { name: '使われていない音声を調べる' });
+  const other = await page.context().newPage();
+  await other.goto('/');
+  await expect(other.getByRole('button', { name: 'Retained トラックを選択' })).toBeVisible();
+  await inspect.click();
+  await expect(page.getByText(/このアプリがほかのタブやウィンドウでも開かれています/)).toBeVisible();
+  expect(await indexedAudioAssetCount(page)).toBe(2);
+  await other.close();
+
+  await inspect.click();
+  await expect(page.getByText('使われていない音声が 1 件（合計 12 B）見つかりました。')).toBeVisible();
+  await page.getByRole('button', { name: 'この 1 件を消す…' }).click();
+  const confirm = page.getByRole('dialog', { name: '使われていない音声を消しますか？' });
+  await expect(confirm.getByRole('button', { name: 'キャンセル' })).toBeFocused();
+  await confirm.getByRole('button', { name: '1 件を消す', exact: true }).click();
+  await expect(page.getByText('1 件（合計 12 B）の音声データを消しました。')).toBeVisible();
+  expect(await indexedAudioAssetCount(page)).toBe(1);
+  await inspect.click();
+  await expect(page.getByText('使われていない音声はありませんでした。')).toBeVisible();
+
+  // Discard cached buffers and observe the actual half-second Web Audio source.
+  await page.reload();
+  await dismissWelcome(page);
+  await expect(page.getByRole('button', { name: 'Retained トラックを選択' })).toBeVisible();
+  await page.evaluate(() => {
+    const start = AudioBufferSourceNode.prototype.start;
+    AudioBufferSourceNode.prototype.start = function (...args) {
+      start.apply(this, args);
+      // Decoding and resampling can round the buffer length by a frame.
+      if (!this.buffer || Math.abs(this.buffer.duration - 0.5) > 0.001) return;
+      const samples = this.buffer.getChannelData(0);
+      let cycles = 0;
+      for (let i = 1; i < samples.length; i++) {
+        if (samples[i - 1]! <= 0 && samples[i]! > 0) cycles++;
+      }
+      if (Math.abs(cycles - 220) <= 1 && samples.some(x => x > 0.3)) {
+        document.body.dataset.retainedPlayed = 'true';
+      }
+    };
+  });
+  await page.getByRole('button', { name: '再生', exact: true }).click();
+  await expect(page.locator('body')).toHaveAttribute('data-retained-played', 'true');
+});

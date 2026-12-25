@@ -1,3 +1,4 @@
+import { beginAudioAssetActivity } from '../platform/audioAssetActivity';
 import {
   appendAudioTrackClip,
   addAudioClipTimingPoint,
@@ -261,6 +262,7 @@ type AudioTrackImportLeaseWork = {
 };
 
 type AudioTrackImportLease = {
+  releaseActivity: () => void;
   finished: boolean;
   released: boolean;
   work: Set<AudioTrackImportLeaseWork>;
@@ -273,6 +275,7 @@ let activeAudioTrackImportLease: AudioTrackImportLease | null = null;
 function tryAcquireAudioTrackImportLease(): AudioTrackImportLease | null {
   if (activeAudioTrackImportLease) return null;
   const lease: AudioTrackImportLease = {
+    releaseActivity: beginAudioAssetActivity('audio-lease'),
     finished: false,
     released: false,
     work: new Set(),
@@ -292,6 +295,7 @@ function releaseAudioTrackImportLeaseIfSettled(lease: AudioTrackImportLease): vo
     lease.resourceReservation?.release();
     lease.resourceReservation = null;
     activeAudioTrackImportLease = null;
+    lease.releaseActivity();
     lease.released = true;
     const callbacks = [...lease.releaseCallbacks];
     lease.releaseCallbacks.clear();

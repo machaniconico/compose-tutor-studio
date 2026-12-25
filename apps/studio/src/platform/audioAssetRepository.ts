@@ -1,3 +1,4 @@
+import { beginAudioAssetActivity } from './audioAssetActivity';
 import { invoke as invokeTauriCommand } from '@tauri-apps/api/core';
 
 export const MAX_AUDIO_ASSET_BYTES = 128 * 1024 * 1024;
@@ -52,6 +53,38 @@ export type AudioAssetRepository = Readonly<{
   read: (reference: AudioAssetReference) => Promise<Uint8Array>;
   verify: (reference: AudioAssetReference) => Promise<void>;
 }>;
+
+export const AUDIO_ASSET_GC_LOCK_NAME = 'cts.audio-assets.v1.gc';
+
+export type AudioAssetGcCapability = Readonly<{
+  listStoredAssets(): Promise<readonly AudioAssetReference[]>;
+  deleteByChecksum(checksumSha256: string): Promise<boolean>;
+}>;
+
+export function supportsAudioAssetGc(
+  repository: AudioAssetRepository,
+): repository is AudioAssetRepository & AudioAssetGcCapability {
+  return repository.kind !== 'native' &&
+    'listStoredAssets' in repository && typeof repository.listStoredAssets === 'function' &&
+    'deleteByChecksum' in repository && typeof repository.deleteByChecksum === 'function';
+}
+
+export type AudioAssetLockManager = Readonly<{
+  request<T>(
+    name: string,
+    options: Readonly<{ mode: 'shared' | 'exclusive' }>,
+    callback: () => Promise<T>,
+  ): Promise<T>;
+}>;
+export type IndexedDbAudioAssetRepositoryOptions = Readonly<{
+  locks?: AudioAssetLockManager | null; // undefined: navigator.locks ?? null / null: 無ロック
+}>;
+
+function assertChecksum(checksum: string): void {
+  if (typeof checksum !== 'string' || !SHA256_PATTERN.test(checksum)) {
+    throw new AudioAssetRepositoryError('invalid-request');
+  }
+}
 
 const SHA256_PATTERN = /^[0-9a-f]{64}$/;
 
@@ -141,14 +174,30 @@ export async function storeAudioAssetBytes(
   repository: AudioAssetRepository,
   bytes: Uint8Array,
 ): Promise<AudioAssetStoreReceipt> {
-  const bounded = copyBytes(bytes);
-  const checksumSha256 = await sha256AudioAsset(bounded);
-  return repository.store({ bytes: bounded, checksumSha256, byteLength: bounded.byteLength });
+  const release = beginAudioAssetActivity('asset-store');
+  try {
+    const bounded = copyBytes(bytes);
+    const checksumSha256 = await sha256AudioAsset(bounded);
+    return await repository.store({ bytes: bounded, checksumSha256, byteLength: bounded.byteLength });
+  } finally {
+    release();
+  }
 }
 
 export class MemoryAudioAssetRepository implements AudioAssetRepository {
   readonly kind = 'memory' as const;
   private readonly assets = new Map<string, Uint8Array>();
+
+  async listStoredAssets(): Promise<readonly AudioAssetReference[]> {
+    return [...this.assets.keys()].sort().map(checksumSha256 => ({
+      checksumSha256, byteLength: this.assets.get(checksumSha256)!.byteLength,
+    }));
+  }
+
+  async deleteByChecksum(checksumSha256: string): Promise<boolean> {
+    assertChecksum(checksumSha256);
+    return this.assets.delete(checksumSha256);
+  }
 
   async store(request: AudioAssetStoreRequest): Promise<AudioAssetStoreReceipt> {
     assertReference(request);
@@ -209,7 +258,59 @@ export class IndexedDbAudioAssetRepository implements AudioAssetRepository {
   readonly kind = 'indexeddb' as const;
   private databasePromise: Promise<IDBDatabase> | null = null;
 
-  constructor(private readonly factory: IDBFactory | null = browserIndexedDbFactory()) {}
+  constructor(
+    private readonly factory: IDBFactory | null = browserIndexedDbFactory(),
+    private readonly options: IndexedDbAudioAssetRepositoryOptions = {},
+  ) {}
+
+  async listStoredAssets(): Promise<readonly AudioAssetReference[]> {
+    const database = await this.database();
+    const assets: AudioAssetReference[] = [];
+    try {
+      const transaction = database.transaction(AUDIO_ASSET_OBJECT_STORE, 'readonly');
+      const request = transaction.objectStore(AUDIO_ASSET_OBJECT_STORE).openCursor();
+      // Cursor order is primary-key order. Keep only the metadata between rows.
+      let corrupt = false;
+      request.onsuccess = () => {
+        const cursor = request.result;
+        if (!cursor) return;
+        const checksumSha256 = cursor.primaryKey;
+        const record: unknown = cursor.value;
+        if (typeof checksumSha256 !== 'string' || !SHA256_PATTERN.test(checksumSha256) ||
+          !isStoredAsset(record, checksumSha256) || record.byteLength !== record.bytes.byteLength ||
+          record.byteLength <= 0 || record.byteLength > MAX_AUDIO_ASSET_BYTES) {
+          corrupt = true;
+          return;
+        }
+        assets.push({ checksumSha256, byteLength: record.byteLength });
+        cursor.continue();
+      };
+      await transactionDone(transaction, 'read');
+      if (corrupt) throw new AudioAssetRepositoryError('corrupt');
+      return assets;
+    } catch (error) {
+      if (error instanceof AudioAssetRepositoryError) throw error;
+      throw idbFailure(error, 'read');
+    }
+  }
+
+  async deleteByChecksum(checksumSha256: string): Promise<boolean> {
+    assertChecksum(checksumSha256);
+    try {
+      const database = await this.database();
+      const transaction = database.transaction(AUDIO_ASSET_OBJECT_STORE, 'readwrite');
+      const store = transaction.objectStore(AUDIO_ASSET_OBJECT_STORE);
+      const lookup = store.getKey(checksumSha256);
+      lookup.onsuccess = () => {
+        if (lookup.result !== undefined) store.delete(checksumSha256);
+      };
+      await transactionDone(transaction, 'write');
+      return lookup.result !== undefined;
+    } catch (error) {
+      if (error instanceof AudioAssetRepositoryError && error.code !== 'read-failed') throw error;
+      throw idbFailure(error, 'write');
+    }
+  }
 
   private database(): Promise<IDBDatabase> {
     if (!this.factory) return Promise.reject(new AudioAssetRepositoryError('storage-unavailable'));
@@ -263,6 +364,14 @@ export class IndexedDbAudioAssetRepository implements AudioAssetRepository {
   }
 
   async store(request: AudioAssetStoreRequest): Promise<AudioAssetStoreReceipt> {
+    const write = () => this.storeUnlocked(request);
+    const { locks } = this.options;
+    if (locks === null) return write();
+    if (locks) return locks.request(AUDIO_ASSET_GC_LOCK_NAME, { mode: 'shared' }, write);
+    return globalThis.navigator?.locks?.request(AUDIO_ASSET_GC_LOCK_NAME, { mode: 'shared' }, write) ?? write();
+  }
+
+  private async storeUnlocked(request: AudioAssetStoreRequest): Promise<AudioAssetStoreReceipt> {
     assertReference(request);
     await validateBytes(request, request.bytes);
     const database = await this.database();
@@ -341,20 +450,18 @@ function browserIndexedDbFactory(): IDBFactory | null {
   }
 }
 
+function isStoredAsset(value: unknown, checksum: string): value is StoredAudioAsset {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
+  const record = value as Record<string, unknown>;
+  return Object.keys(record).length === 3 && record.checksumSha256 === checksum &&
+    typeof record.byteLength === 'number' && record.bytes instanceof ArrayBuffer;
+}
+
 function decodeStoredAsset(stored: unknown, expected: AudioAssetReference): Uint8Array {
-  if (typeof stored !== 'object' || stored === null || Array.isArray(stored)) {
+  if (!isStoredAsset(stored, expected.checksumSha256) || stored.byteLength !== expected.byteLength) {
     throw new AudioAssetRepositoryError('corrupt');
   }
-  const candidate = stored as Record<string, unknown>;
-  if (
-    Object.keys(candidate).length !== 3 ||
-    candidate.checksumSha256 !== expected.checksumSha256 ||
-    candidate.byteLength !== expected.byteLength ||
-    !(candidate.bytes instanceof ArrayBuffer)
-  ) {
-    throw new AudioAssetRepositoryError('corrupt');
-  }
-  return copyBytes(new Uint8Array(candidate.bytes));
+  return copyBytes(new Uint8Array(stored.bytes));
 }
 
 type NativeAudioAssetRawInvoke = (

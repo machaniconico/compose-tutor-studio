@@ -6,6 +6,10 @@ import {
 } from '@cts/project-model';
 import { crc32 } from './checksum';
 import type {
+  RetainedProjectSnapshot,
+  RetainedSnapshotInspection,
+  RetainedSnapshotProblem,
+  RetainedSnapshotProblemCode,
   LoadedProject,
   PersistenceError,
   PersistenceErrorCode,
@@ -327,7 +331,7 @@ function decodeReason(code: ProjectDecodeErrorCode): PersistenceError['reason'] 
   return code === 'legacy-wave5-format' ? code : undefined;
 }
 
-function decodeErrorCode(code: ProjectDecodeErrorCode): PersistenceErrorCode {
+function decodeErrorCode(code: ProjectDecodeErrorCode): 'corrupt-data' | 'unsupported-version' | 'migration-failed' {
   if (code === 'future-schema-version' || code === 'legacy-wave5-format') return 'unsupported-version';
   if (code === 'migration-failed' || code === 'migration-unavailable') return 'migration-failed';
   return 'corrupt-data';
@@ -889,7 +893,7 @@ export class LocalStorageProjectRepository
     }
   }
 
-  private keys(storage: StorageLike, operation: RepositoryOperation, projectId?: string):
+  private keys(storage: StorageLike, operation: RepositoryOperation, projectId?: string, strict = false):
     | { ok: true; keys: string[] }
     | { ok: false; result: FailedRepositoryResult } {
     try {
@@ -898,11 +902,93 @@ export class LocalStorageProjectRepository
       for (let index = 0; index < length; index += 1) {
         const key = storage.key(index);
         if (key !== null) keys.push(key);
+        else if (strict) return { ok: false, result: failure(operation, 'read-failed') };
       }
-      return { ok: true, keys: [...new Set(keys)] };
+      const unique = new Set(keys);
+      if (strict && (unique.size !== length || storage.length !== length)) {
+        return { ok: false, result: failure(operation, 'read-failed') };
+      }
+      return { ok: true, keys: [...unique] };
     } catch (error) {
       return { ok: false, result: storageFailure(operation, error, 'read-failed', projectId) };
     }
+  }
+
+  async inspectRetainedSnapshots(): Promise<RetainedSnapshotInspection> {
+    const snapshots: RetainedProjectSnapshot[] = [];
+    const problems: RetainedSnapshotProblem[] = [];
+    const heads = new Map<string, Head>();
+    const resolved = this.resolveStorage('list');
+    const listed = resolved.ok && this.keys(resolved.storage, 'list', undefined, true);
+    if (!resolved.ok || !listed || !listed.ok) {
+      return { complete: false, snapshots, problems: [{ projectId: null, code: 'read-failed' }] };
+    }
+
+    // Read heads first, regardless of storage order. Only a verified tombstone
+    // head can exempt unreadable remnants, never a readable project.
+    const keys = listed.keys.filter(key => key.startsWith(NAMESPACE) || key.startsWith(LEGACY_PREFIX));
+    const isHead = (key: string) => key.startsWith(NAMESPACE) && key.endsWith('.head');
+    keys.sort((a, b) => Number(isHead(b)) - Number(isHead(a)));
+    for (const key of keys) {
+      const legacy = key.startsWith(LEGACY_PREFIX);
+      const [encodedId, ...parts] = key.slice(NAMESPACE.length).split('.');
+      const projectId = legacy ? key.slice(LEGACY_PREFIX.length) : decodedPart(encodedId ?? '');
+      if (!projectId) {
+        problems.push({ projectId: null, code: 'unknown-record' });
+        continue;
+      }
+      const head = heads.get(projectId);
+      const problem = (code: RetainedSnapshotProblemCode): void => {
+        if (head?.state !== 'deleted') problems.push({ projectId, code });
+      };
+      try {
+        const marker = parts.join('.');
+        if (!legacy && (encodedPart(projectId) !== encodedId ||
+          !/^(head|intent|recovery(\.[^.]+)?|gen\.\d+\.[^.]+)$/.test(marker))) {
+          problems.push({ projectId, code: 'unknown-record' });
+          continue;
+        }
+        const raw = resolved.storage.getItem(key);
+        if (raw === null) {
+          problem('read-failed');
+          continue;
+        }
+        if (legacy) {
+          const decoded = decodeProjectJson(raw);
+          if (!decoded.ok) problem(decodeErrorCode(decoded.error.code));
+          else {
+            if (decoded.project.id !== projectId) problem('corrupt-data');
+            snapshots.push({ projectId, source: 'legacy-mirror', project: decoded.project });
+          }
+        } else if (marker.startsWith('gen.')) {
+          const parsed = parseGeneration(raw, key, projectId);
+          if (!parsed.ok) {
+            const { code } = parsed.failure;
+            problem(code === 'unsupported-version' || code === 'migration-failed' ? code : 'corrupt-data');
+          } else if (parsed.value.project) {
+            snapshots.push({
+              projectId, project: parsed.value.project,
+              source: head?.generationKey === key ? 'head-generation' : 'retained-generation',
+            });
+          }
+        } else {
+          const parsed = marker === 'head' ? parseHead(raw, projectId)
+            : marker === 'intent' ? parseIntent(raw, projectId)
+            : parseRecoveryJournal(raw, projectId);
+          if (parsed.status !== 'valid') {
+            problem(parsed.status === 'future' ? 'unsupported-version'
+              : parsed.status === 'migration-failed' ? 'migration-failed' : 'corrupt-data');
+          } else if ('project' in parsed.value) {
+            snapshots.push({ projectId, source: 'recovery-journal', project: parsed.value.project });
+          } else if ('state' in parsed.value) {
+            heads.set(projectId, parsed.value);
+          }
+        }
+      } catch {
+        problem('read-failed');
+      }
+    }
+    return { complete: problems.length === 0, snapshots, problems };
   }
 
   private readHead(storage: StorageLike, projectId: string, operation: RepositoryOperation):

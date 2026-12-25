@@ -229,3 +229,28 @@ export function canStageCrashDraft(
     typeof (repository as Partial<CrashDraftCapability>).stageCrashDraft === 'function'
   );
 }
+
+export type RetainedSnapshotSource =
+  | 'head-generation' | 'retained-generation' | 'recovery-journal' | 'legacy-mirror';
+export type RetainedProjectSnapshot = Readonly<{
+  projectId: string; source: RetainedSnapshotSource; project: Project;
+}>;
+export type RetainedSnapshotProblemCode =
+  | 'read-failed' | 'corrupt-data' | 'unsupported-version' | 'migration-failed' | 'unknown-record';
+export type RetainedSnapshotProblem = Readonly<{
+  projectId: string | null; code: RetainedSnapshotProblemCode;
+}>;
+export type RetainedSnapshotInspection = Readonly<{
+  complete: boolean;
+  snapshots: readonly RetainedProjectSnapshot[];
+  problems: readonly RetainedSnapshotProblem[];
+}>;
+export interface RetainedSnapshotInspectionCapability {
+  inspectRetainedSnapshots(): Promise<RetainedSnapshotInspection>; // never rejects
+}
+export function canInspectRetainedSnapshots(
+  repository: ProjectRepository,
+): repository is ProjectRepository & RetainedSnapshotInspectionCapability {
+  return 'inspectRetainedSnapshots' in repository &&
+    typeof repository.inspectRetainedSnapshots === 'function';
+}
