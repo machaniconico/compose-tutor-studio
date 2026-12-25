@@ -31,6 +31,7 @@ export type TempoStepRegion = Readonly<{
   startBeat: number;
   endBeat: number;
   bpm: number;
+  rampTarget?: number;
 }>;
 
 export type TempoMapViewportEvent<T extends { id: string; beat: number }> =
@@ -154,6 +155,8 @@ export function buildTempoStepRegions(
       safeLength,
     ),
     bpm: event.bpm,
+    ...(event.curve === 'linear' && sorted[index + 1]
+      ? { rampTarget: sorted[index + 1]!.bpm } : {}),
   }));
 }
 
@@ -267,6 +270,11 @@ export function tempoMapBarStartAtBeat(
   );
 }
 
+export const TEMPO_CURVE_LABELS = {
+  step: 'ステップ（即座に切替）',
+  linear: 'リニア（なめらかに変化）',
+} as const;
+
 export function tempoMapEventAriaLabel(
   event: TempoMapEvent,
   index: number,
@@ -276,7 +284,7 @@ export function tempoMapEventAriaLabel(
   return `テンポ ${index + 1}件目、${formatTempoMapPosition(
     musicalTime,
     event.beat,
-  )}、${formatTempoMapBeat(event.bpm)} BPM${fixed}`;
+  )}、${formatTempoMapBeat(event.bpm)} BPM${fixed}、${TEMPO_CURVE_LABELS[event.curve ?? 'step']}`;
 }
 
 export function timeSignatureMapEventAriaLabel(

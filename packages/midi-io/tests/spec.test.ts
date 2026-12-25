@@ -7,7 +7,12 @@ import {
   panToCc,
 } from '../src/export.js';
 import type { MidiExportOptions } from '../src/export.js';
-import { CURRENT_SCHEMA_VERSION, createEmptyProject } from '@cts/project-model';
+import {
+  beatToSecondsAt,
+  compileMusicalTime,
+  CURRENT_SCHEMA_VERSION,
+  createEmptyProject,
+} from '@cts/project-model';
 import type { Project } from '@cts/project-model';
 
 // P54: these tests pin the pre-P54 bytes, so they run with the option OFF.
@@ -690,6 +695,40 @@ describe('projectToMidi tempo track', () => {
       { type: 'meta', tick: 400, metaType: 0x58, data: [3, 2, 24, 8] },
       { type: 'meta', tick: 400, metaType: 0x58, data: [5, 3, 24, 8] },
     ]);
+  });
+
+  it.each([
+    { rampEnd: 4, start: 0, end: 4, maxEvents: 50 },
+    { rampEnd: 4, start: 0.125, end: 3.125, maxEvents: 50 },
+    { rampEnd: 1024, start: 0, end: 1024, maxEvents: 30 },
+  ])('integrates a tempo ramp through beat $end within $maxEvents events', ({
+    rampEnd, start, end, maxEvents,
+  }) => {
+    const project = createEmptyProject({ bpm: 60, lengthBars: rampEnd / 4 });
+    project.tempoMap = [
+      { id: 'ramp', beat: 0, bpm: 60, curve: 'linear' },
+      { id: 'end', beat: rampEnd, bpm: 180 },
+    ];
+    const range = start === 0 ? undefined : { startTick: start * PPQ, endTick: end * PPQ };
+    const result = projectToMidiResult(project, { range, maxEvents });
+    if (!result.ok) throw new Error(result.error.message);
+    expect(result.eventCount).toBeLessThanOrEqual(maxEvents);
+
+    const smf = parseSmf(result.bytes);
+    const tempos = smf.tracks[0]!.events.filter(
+      (event): event is Extract<ParsedEvent, { type: 'meta' }> =>
+        event.type === 'meta' && event.metaType === 0x51,
+    );
+    expect(tempos.length).toBeGreaterThan(2);
+    expect(tempos[0]!.tick).toBe(0);
+    const endTick = (end - start) * smf.division;
+    const elapsed = tempos.reduce((seconds, event, index) => {
+      const ticks = Math.min(endTick, tempos[index + 1]?.tick ?? endTick) - event.tick;
+      const microseconds = event.data.reduce((value, byte) => value * 256 + byte, 0);
+      return seconds + ticks * microseconds / smf.division / 1_000_000;
+    }, 0);
+    const time = compileMusicalTime(project);
+    expect(elapsed).toBeCloseTo(beatToSecondsAt(time, end) - beatToSecondsAt(time, start), 8);
   });
 
   it.each([

@@ -119,4 +119,8 @@ test('editor, inspector, and project tabs keep focus and ARIA targets in sync', 
   await expect(
     page.locator('#project-menu-tabpanel-saved .saved-item__main[aria-current="true"]'),
   ).toHaveCount(1);
+  await savedTab.press('ArrowRight');
+  await expect(projectTabs.getByRole('tab', { name: '素材プール' })).toBeFocused();
+  await expect(dialog.getByRole('region', { name: 'プロジェクト素材プール' })).toBeVisible();
+  await expect(dialog.getByText(/まだオーディオ素材がありません/)).toBeVisible();
 });

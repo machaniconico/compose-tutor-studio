@@ -82,7 +82,9 @@ export function compileMusicalTime(
   const tempoSegments = project.tempoMap.map((event, index): TempoSegment => {
     const next = project.tempoMap[index + 1];
     const endBeat = next?.beat ?? Number.POSITIVE_INFINITY;
-    const isLinear = event.curve === 'linear' && next !== undefined && Math.abs(next.bpm - event.bpm) > 1e-9;
+    const isLinear = event.curve === 'linear' && next !== undefined
+      && Number.isFinite(endBeat) && endBeat > event.beat
+      && Math.abs(next.bpm - event.bpm) > 1e-9;
     const endBpm = isLinear && next ? next.bpm : event.bpm;
     const segment: TempoSegment = Object.freeze({
       startBeat: event.beat,
@@ -139,6 +141,14 @@ function tempoSegmentAtBeat(index: MusicalTimeIndex, beat: number): TempoSegment
   return first;
 }
 
+/** BPM at an absolute beat, including interpolation inside a tempo ramp. */
+export function tempoBpmAtBeat(index: MusicalTimeIndex, beat: number): number {
+  const segment = tempoSegmentAtBeat(index, beat);
+  if (segment.curve === 'step') return segment.bpm;
+  const fraction = (beat - segment.startBeat) / (segment.endBeat - segment.startBeat);
+  return segment.bpm + fraction * (segment.endBpm - segment.bpm);
+}
+
 function signatureSegmentAtBeat(index: MusicalTimeIndex, beat: number): TimeSignatureSegment {
   const segment = index.timeSignatureSegments[signatureSegmentIndexAtBeat(index, beat)];
   if (segment === undefined) throw new RangeError('time-signature index must not be empty');
@@ -146,12 +156,7 @@ function signatureSegmentAtBeat(index: MusicalTimeIndex, beat: number): TimeSign
 }
 
 function tempoSegmentDeltaSeconds(segment: TempoSegment, deltaBeats: number): number {
-  if (
-    segment.curve === 'linear'
-    && Number.isFinite(segment.endBeat)
-    && segment.endBeat > segment.startBeat
-    && Math.abs(segment.endBpm - segment.bpm) > 1e-9
-  ) {
+  if (segment.curve === 'linear') {
     const k = (segment.endBpm - segment.bpm) / (segment.endBeat - segment.startBeat);
     const targetBpm = segment.bpm + k * deltaBeats;
     if (targetBpm > 0) {
@@ -162,12 +167,7 @@ function tempoSegmentDeltaSeconds(segment: TempoSegment, deltaBeats: number): nu
 }
 
 function tempoSegmentDeltaBeats(segment: TempoSegment, deltaSeconds: number): number {
-  if (
-    segment.curve === 'linear'
-    && Number.isFinite(segment.endBeat)
-    && segment.endBeat > segment.startBeat
-    && Math.abs(segment.endBpm - segment.bpm) > 1e-9
-  ) {
+  if (segment.curve === 'linear') {
     const k = (segment.endBpm - segment.bpm) / (segment.endBeat - segment.startBeat);
     return (segment.bpm / k) * (Math.exp((k * deltaSeconds) / 60) - 1);
   }

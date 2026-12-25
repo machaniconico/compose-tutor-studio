@@ -265,7 +265,7 @@ describe('TempoMapEditor', () => {
     expect(html).toContain('aria-label="拍子レーン"');
     expect(html).toContain('data-tempo-map-anchor="true"');
     expect(html).toContain(
-      'aria-label="テンポ 1件目、1小節 1拍、120 BPM、曲の先頭に固定"',
+      'aria-label="テンポ 1件目、1小節 1拍、120 BPM、曲の先頭に固定、ステップ（即座に切替）"',
     );
     expect(html).toContain(
       'aria-label="拍子 1件目、1小節 1拍、4分の4、曲の先頭に固定"',
@@ -401,6 +401,7 @@ describe('TempoMapEditor', () => {
       eventId: 'tempo-two',
       beat: '1.234567',
       bpm: '123.456789',
+      curve: 'step',
     });
 
     const unchanged = renderEditor(new Map<number, unknown>([

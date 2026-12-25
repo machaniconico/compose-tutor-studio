@@ -34,6 +34,7 @@ import {
   NativeFileGatewayError,
   nativeFileGateway,
 } from '../../platform/nativeFileGateway';
+import { AssetPoolDialog } from './AssetPoolDialog';
 import { handleTabKeyDown } from '../common/tabs';
 
 /** Human-readable ja date for a saved project. */
@@ -49,9 +50,14 @@ function formatJaDate(iso: string): string {
   });
 }
 
-type Tab = 'new' | 'saved';
+type Tab = 'new' | 'saved' | 'assets';
 
-const TABS: readonly Tab[] = ['new', 'saved'];
+const TABS: readonly Tab[] = ['new', 'saved', 'assets'];
+const TAB_LABELS: Record<Tab, string> = {
+  new: '新規プロジェクト',
+  saved: '保存済み',
+  assets: '素材プール',
+};
 const projectMenuTabId = (tab: Tab): string => `project-menu-tab-${tab}`;
 const projectMenuTabPanelId = (tab: Tab): string =>
   `project-menu-tabpanel-${tab}`;
@@ -138,7 +144,7 @@ export function ProjectMenuContent({
 }: ProjectMenuContentProps) {
   const [tab, setTab] = useState<Tab>('new');
 
-  const title = useStore((s) => s.project.title);
+  const project = useStore((s) => s.project);
   const setTitle = useStore((s) => s.setTitle);
   const projectOperationBusy = useStore((s) => s.projectOperationBusy);
 
@@ -148,7 +154,7 @@ export function ProjectMenuContent({
               <span>プロジェクト名</span>
               <input
                 type="text"
-                value={title}
+                value={project.title}
                 disabled={projectOperationBusy}
                 onChange={(e) => setTitle(e.target.value)}
                 aria-label="プロジェクト名を変更"
@@ -170,48 +176,24 @@ export function ProjectMenuContent({
               role="tablist"
               aria-label="プロジェクト表示切替"
             >
-              <button
-                type="button"
-                role="tab"
-                id={projectMenuTabId('new')}
-                aria-controls={projectMenuTabPanelId('new')}
-                aria-selected={tab === 'new'}
-                tabIndex={tab === 'new' ? 0 : -1}
-                className={tab === 'new' ? 'is-active' : ''}
-                onClick={() => setTab('new')}
-                onKeyDown={(event) =>
-                  handleTabKeyDown(
-                    event,
-                    TABS,
-                    'new',
-                    setTab,
-                    projectMenuTabId,
-                  )
-                }
-              >
-                新規プロジェクト
-              </button>
-              <button
-                type="button"
-                role="tab"
-                id={projectMenuTabId('saved')}
-                aria-controls={projectMenuTabPanelId('saved')}
-                aria-selected={tab === 'saved'}
-                tabIndex={tab === 'saved' ? 0 : -1}
-                className={tab === 'saved' ? 'is-active' : ''}
-                onClick={() => setTab('saved')}
-                onKeyDown={(event) =>
-                  handleTabKeyDown(
-                    event,
-                    TABS,
-                    'saved',
-                    setTab,
-                    projectMenuTabId,
-                  )
-                }
-              >
-                保存済み
-              </button>
+              {TABS.map((item) => (
+                <button
+                  key={item}
+                  type="button"
+                  role="tab"
+                  id={projectMenuTabId(item)}
+                  aria-controls={projectMenuTabPanelId(item)}
+                  aria-selected={tab === item}
+                  tabIndex={tab === item ? 0 : -1}
+                  className={tab === item ? 'is-active' : ''}
+                  onClick={() => setTab(item)}
+                  onKeyDown={(event) =>
+                    handleTabKeyDown(event, TABS, item, setTab, projectMenuTabId)
+                  }
+                >
+                  {TAB_LABELS[item]}
+                </button>
+              ))}
             </div>
 
             {TABS.map((panelTab) => {
@@ -227,6 +209,9 @@ export function ProjectMenuContent({
                 >
                   {active && panelTab === 'new' ? (
                     <NewProjectGallery onDone={onDone} />
+                  ) : null}
+                  {active && panelTab === 'assets' ? (
+                    <AssetPoolDialog project={project} />
                   ) : null}
                   {active && panelTab === 'saved' ? (
                     <SavedProjectList onDone={onDone} />

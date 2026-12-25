@@ -112,10 +112,10 @@ describe('tempo map presentation', () => {
 
   it('labels native controls with position, value, order, and anchor protection', () => {
     expect(tempoMapEventAriaLabel(tempoMap[0]!, 0, musicalTime)).toBe(
-      'テンポ 1件目、1小節 1拍、120 BPM、曲の先頭に固定',
+      'テンポ 1件目、1小節 1拍、120 BPM、曲の先頭に固定、ステップ（即座に切替）',
     );
     expect(tempoMapEventAriaLabel(tempoMap[1]!, 1, musicalTime)).toBe(
-      'テンポ 2件目、3小節 1拍、96 BPM',
+      'テンポ 2件目、3小節 1拍、96 BPM、ステップ（即座に切替）',
     );
     expect(
       timeSignatureMapEventAriaLabel(

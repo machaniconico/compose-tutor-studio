@@ -6,6 +6,8 @@ import {
   addTempoMapEvent,
   addTimeSignatureMapEvent,
   appendAudioTrackClip,
+  beatToSecondsAt,
+  compileMusicalTime,
   createAudioTrackClip,
   createDefaultProject,
   createDrumClip,
@@ -19,12 +21,69 @@ import {
   moveSection,
   sectionBeatRange,
   setProjectLengthBars,
+  tempoBpmAtBeat,
   validateProject,
   type Clock,
   type Project,
 } from '../src/index';
 
 const fixedClock: Clock = () => new Date('2026-11-30T10:00:00.000Z');
+
+describe('section edits with tempo ramps', () => {
+  it.each([
+    ['duplicate', (p: Project) => duplicateSection(p, 'tail', fixedClock)],
+    ['move', (p: Project) => moveSection(p, 'tail', 1, fixedClock)],
+    ['delete', (p: Project) => deleteSection(p, 'tail', fixedClock)],
+  ] as const)('keeps an equal-BPM ramp start when editors %s a later section', (_, edit) => {
+    let project = createDefaultProject({ lengthBars: 8, bpm: 120 });
+    project = { ...project, sections: [], chordTrack: [] };
+    project = addSection(project, {
+      id: 'tail', name: 'Tail', type: 'verse', startBar: 3, lengthBars: 1,
+    }, fixedClock);
+    project = addSection(project, {
+      id: 'neighbor', name: 'Neighbor', type: 'chorus', startBar: 4, lengthBars: 1,
+    }, fixedClock);
+    project.tempoMap = [
+      { id: 'start', beat: 0, bpm: 120 },
+      { id: 'ramp', beat: 4, bpm: 120, curve: 'linear' },
+      { id: 'end', beat: 8, bpm: 180 },
+    ];
+
+    const result = edit(project);
+    expect(result.ok).toBe(true);
+    expect(result.project.tempoMap).toEqual(project.tempoMap);
+  });
+
+  it('samples both ends of a duplicated slice inside a ramp', () => {
+    let project = createDefaultProject({ lengthBars: 8, bpm: 60 });
+    project = { ...project, sections: [], chordTrack: [] };
+    project = addSection(project, {
+      id: 'slice', name: 'Slice', type: 'verse', startBar: 1, lengthBars: 1,
+    }, fixedClock);
+    project.tempoMap = [
+      { id: 'start', beat: 0, bpm: 60, curve: 'linear' },
+      { id: 'end', beat: 12, bpm: 180 },
+      { id: 'terminal', beat: project.lengthBeats, bpm: 180, curve: 'linear' },
+    ];
+
+    const result = duplicateSection(project, 'slice', fixedClock);
+    expect(result.ok).toBe(true);
+    expect(result.project.tempoMap).toContainEqual(expect.objectContaining({
+      beat: 8, bpm: 100, curve: 'linear',
+    }));
+    expect(result.project.tempoMap.at(-1)).toEqual({
+      id: 'terminal', beat: result.project.lengthBeats, bpm: 180, curve: 'linear',
+    });
+    const time = compileMusicalTime(result.project);
+    expect(tempoBpmAtBeat(time, 6)).toBeCloseTo(120, 10);
+    expect(tempoBpmAtBeat(time, 10)).toBeCloseTo(120, 10);
+    expect(tempoBpmAtBeat(time, 12)).toBeCloseTo(140, 10);
+    const original = compileMusicalTime(project);
+    expect(beatToSecondsAt(time, 12) - beatToSecondsAt(time, 8)).toBeCloseTo(
+      beatToSecondsAt(original, 8) - beatToSecondsAt(original, 4), 10,
+    );
+  });
+});
 
 function makeTwoSectionProject(): Project {
   let p = createDefaultProject({ title: 'Section Test', bpm: 120, lengthBars: 8 });

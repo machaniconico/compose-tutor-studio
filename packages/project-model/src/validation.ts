@@ -1059,7 +1059,7 @@ export function validateProject(project: Project): ValidationResult {
               const timingSegments = iterateAudioWarpTimingSegments(
                 warp,
                 clip.startBeat,
-                project.tempoMap,
+                musicalTimeIndex,
               );
               for (const segment of timingSegments) {
                 const markerPath = `${warpPath}.markers[${segment.markerIndex}]`;

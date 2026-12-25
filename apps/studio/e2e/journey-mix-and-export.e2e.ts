@@ -12,7 +12,7 @@ async function exportDownload(
   page: Page,
   button: string,
   range: '曲全体' | 'ループ範囲だけ',
-  options: { normalize?: boolean; levelsStatus?: RegExp } = {},
+  options: { includeMaster?: boolean; normalize?: boolean; levelsStatus?: RegExp } = {},
 ) {
   await page.getByRole('button', { name: '書き出し', exact: true }).click();
   const dialog = page.getByRole('dialog', { name: '書き出し / 読み込み', exact: true });
@@ -20,6 +20,7 @@ async function exportDownload(
   const normalize = dialog.getByRole('checkbox', { name: '音量をそろえる(−14 LUFS)' });
   if (options.normalize === true) await normalize.check();
   else await expect(normalize).not.toBeChecked();
+  if (options.includeMaster) await dialog.getByRole('checkbox', { name: 'Master ミックスを含める' }).check();
   const downloadPromise = page.waitForEvent('download');
   await dialog.getByRole('button', { name: button, exact: true }).click();
   const download = await downloadPromise;
@@ -145,6 +146,15 @@ test('journey: groove, preset and macro, then loop WAV and stem ZIP downloads', 
   });
   const lengths = new Set(entries.map((entry) => parseWav(entry.data).frames));
   expect(lengths.size, 'all stems share one length').toBe(1);
+
+  const loopStems = await exportDownload(page, 'ステムZIP', 'ループ範囲だけ', { includeMaster: true });
+  const loopEntries = readStoredZip(loopStems.bytes);
+  expect(loopEntries.map((entry) => entry.name)).toEqual(['00_Master.wav', ...entries.map((entry) => entry.name)]);
+  const loopFrames = loopEntries.map((entry) => parseWav(entry.data).frames);
+  expect(new Set(loopFrames).size).toBe(1);
+  expect(loopFrames[0]).toBeLessThan(parseWav(entries[0]!.data).frames);
+  expect(loopFrames[0]).toBeGreaterThanOrEqual(rangeSeconds * loopWav.sampleRate);
+  expect(loopFrames[0]).toBeLessThan((rangeSeconds + 2) * loopWav.sampleRate);
 
   expect(pageErrors).toEqual([]);
 });

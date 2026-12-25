@@ -156,6 +156,8 @@ export type WavRenderPlan = Readonly<{
   fadeEndSeconds: number | null;
   tailCapped: boolean;
   frames: number;
+  /** Encoded length after trimming the pre-roll. */
+  outputFrames: number;
   /** Offline Float32 output plus the PCM encoder buffer (16- or 24-bit). */
   estimatedBytes: number;
   /**
@@ -165,14 +167,38 @@ export type WavRenderPlan = Readonly<{
   exportEstimatedBytes: number;
 }>;
 
+export type WavRenderRange = Pick<ExportRange, 'startTick' | 'endTick' | 'startBeat' | 'endBeat'>;
+
+function wavProjectThroughEnd(project: Project, range?: WavRenderRange): Project {
+  return range ? { ...project, lengthBeats: range.endBeat } : project;
+}
+
+function wavEventsThroughEnd(events: readonly ScheduledEvent[], range?: WavRenderRange) {
+  return range ? events.filter((event) => exportRangeOnsetBeforeEnd(event.beat, range)) : events;
+}
+
 /** Compute and bound all large allocations before constructing OfflineAudioContext. */
 export function planWavRender(
-  project: Project,
-  resolvedEvents: readonly ScheduledEvent[] = buildWavScheduleEvents(project),
-  audioClipPlans: readonly AudioClipPlaybackPlan[] = buildWavAudioClipPlans(project),
+  fullProject: Project,
+  events?: readonly ScheduledEvent[],
+  clips?: readonly AudioClipPlaybackPlan[],
   suppliedRoutingState?: AudioTailRoutingState,
-  format: WavFormatOptions = {},
+  format: WavRenderOptions = {},
   /** Pad the render to at least this many frames (stems share one length). */
+  minFrames = format.minFrames ?? 1,
+): WavRenderPlan {
+  const project = wavProjectThroughEnd(fullProject, format.range);
+  const resolvedEvents = wavEventsThroughEnd(events ?? buildWavScheduleEvents(project), format.range);
+  const audioClipPlans = clips ?? buildWavAudioClipPlans(project);
+  return planResolvedWavRender(project, resolvedEvents, audioClipPlans, suppliedRoutingState, format, minFrames);
+}
+
+function planResolvedWavRender(
+  project: Project,
+  resolvedEvents: readonly ScheduledEvent[],
+  audioClipPlans: readonly AudioClipPlaybackPlan[],
+  suppliedRoutingState: AudioTailRoutingState | undefined,
+  format: WavRenderOptions,
   minFrames = 1,
 ): WavRenderPlan {
   const { sampleRate, bitDepth } = resolveWavFormat(format);
@@ -223,6 +249,9 @@ export function planWavRender(
     fadeEndSeconds: tail.fadeEndSeconds,
     tailCapped: tail.capped,
     frames,
+    outputFrames: format.range
+      ? frames - wavTrimFrames(frames, tempo.beatToSeconds(format.range.startBeat), sampleRate)
+      : frames,
     estimatedBytes,
     exportEstimatedBytes,
   };
@@ -571,7 +600,7 @@ export type WavRenderOptions = WavFormatOptions & Readonly<{
    * at or after endBeat, and notes that started earlier ring out with the same
    * release tail as a full-song export. Omitted: whole song (unchanged bytes).
    */
-  range?: Pick<ExportRange, 'startTick' | 'endTick' | 'startBeat' | 'endBeat'>;
+  range?: WavRenderRange;
   audioAssetResolver?: AudioAssetBytesResolver | null;
   audioAssetCache?: AudioAssetPlaybackCache;
   audioClipBufferCache?: AudioClipBufferCache;
@@ -814,8 +843,8 @@ export async function renderSelectedTrackToWav(
 export function planSelectedTrackWavRender(
   project: Project,
   trackId: string,
-  format: WavFormatOptions = {},
-  minFrames?: number,
+  options: WavRenderOptions = {},
+  minFrames = options.minFrames,
 ): WavRenderPlan {
   const sourceProject = resolveWavRenderProject(project, { kind: 'selected-track', trackId });
   const compiledRouting = compileAudioRouting(project);
@@ -826,18 +855,10 @@ export function planSelectedTrackWavRender(
     );
   }
   const routingMix = resolveSelectedTrackRoutingMix(project, trackId, compiledRouting.plan);
-  return planWavRender(
-    project,
-    buildWavScheduleEvents(sourceProject),
-    buildWavAudioClipPlans(sourceProject),
-    {
-      plan: compiledRouting.plan,
-      audibleChannelIds: routingMix.audibleChannelIds,
-      activeEdgeIds: routingMix.activeEdgeIds,
-    },
-    format,
+  return prepareWavRender(project, sourceProject, compiledRouting.plan, routingMix, {
+    ...options,
     minFrames,
-  );
+  }).plan;
 }
 
 /** Isolate paths feeding the Bus and send its post-fader output to the WAV Master. */
@@ -926,23 +947,15 @@ function prepareWavRender(
   const range = options.range;
   // A range render ends the "song" at the range end, so every length-based rule
   // (tail, automation window, budgets) sees the same project as a full export.
-  const project = range ? { ...fullProject, lengthBeats: range.endBeat } : fullProject;
-  const sourceProject = range
-    ? { ...fullSourceProject, lengthBeats: range.endBeat }
-    : fullSourceProject;
-  const events = range
-    ? buildWavScheduleEvents(sourceProject).filter((event) =>
-        exportRangeOnsetBeforeEnd(event.beat, range))
-    : buildWavScheduleEvents(sourceProject);
+  const project = wavProjectThroughEnd(fullProject, range);
+  const sourceProject = wavProjectThroughEnd(fullSourceProject, range);
+  const events = wavEventsThroughEnd(buildWavScheduleEvents(sourceProject), range);
   const audioClipPlans = buildWavAudioClipPlans(sourceProject);
-  const plan = planWavRender(project, events, audioClipPlans, {
+  const plan = planResolvedWavRender(project, events, audioClipPlans, {
     plan: routingPlan,
     audibleChannelIds: routingMix.audibleChannelIds,
     activeEdgeIds: routingMix.activeEdgeIds,
-  }, {
-    sampleRate: options.sampleRate ?? DEFAULT_WAV_FORMAT.sampleRate,
-    bitDepth: options.bitDepth ?? DEFAULT_WAV_FORMAT.bitDepth,
-  }, options.minFrames);
+  }, options, options.minFrames);
   return { project, sourceProject, events, audioClipPlans, plan };
 }
 
@@ -1312,16 +1325,17 @@ async function renderWavWithRouting(
 /** Fade-in applied to the first frames of a range export that does not start at tick 0. */
 const RANGE_START_FADE_SECONDS = 0.005;
 
+function wavTrimFrames(frames: number, startSeconds: number, sampleRate: number): number {
+  return Math.min(Math.max(0, frames - 1), Math.round(startSeconds * sampleRate));
+}
+
 /** Drop the audio before `startSeconds` (rounded to a whole frame, never emptying the buffer). */
 function trimLeadingFrames(
   buffer: AudioBuffer,
   startSeconds: number,
   fadeIn: boolean,
 ): Float32Array[] {
-  const startFrame = Math.min(
-    Math.max(0, buffer.length - 1),
-    Math.round(startSeconds * buffer.sampleRate),
-  );
+  const startFrame = wavTrimFrames(buffer.length, startSeconds, buffer.sampleRate);
   const trimmed = collectChannels(buffer).map((channel) =>
     // Fading edits the samples, so copy them rather than touching the render buffer.
     fadeIn ? channel.slice(startFrame) : channel.subarray(startFrame));

@@ -215,12 +215,14 @@ describe('accessible tab components', () => {
     );
     const tags = tabTags(html);
 
-    expect(tags).toHaveLength(2);
+    expect(tags).toHaveLength(3);
     expectRovingTabIndex(tags);
     expect(tags[0]).toContain('id="project-menu-tab-new"');
     expect(tags[0]).toContain('aria-controls="project-menu-tabpanel-new"');
     expect(tags[1]).toContain('id="project-menu-tab-saved"');
     expect(tags[1]).toContain('aria-controls="project-menu-tabpanel-saved"');
+    expect(tags[2]).toContain('id="project-menu-tab-assets"');
+    expect(tags[2]).toContain('aria-controls="project-menu-tabpanel-assets"');
     expect(html).toContain(
       'role="tablist" aria-label="プロジェクト表示切替"',
     );

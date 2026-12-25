@@ -6,12 +6,12 @@ import {
   MIN_AUDIO_WARP_SEGMENT_SECONDS,
   MIN_AUDIO_WARP_STRETCH,
 } from './limits';
+import { secondsBetweenBeats, type MusicalTimeIndex } from './time';
 import type {
   AudioClip,
   AudioPitchRegion,
   AudioWarp,
   AudioWarpMarker,
-  TempoMapEvent,
 } from './types';
 
 /** New edits opt into formant preservation; migrations explicitly choose off. */
@@ -60,6 +60,7 @@ export type AudioWarpTimingSegment = Readonly<{
   targetStartBeatOffset: number;
   targetEndBeatOffset: number;
   bpm: number;
+  targetSeconds: number;
 }>;
 
 export type AudioWarpTimingSegmentIssue =
@@ -153,12 +154,13 @@ export function beatToSourceFrame(
 export function* iterateAudioWarpTimingSegments(
   warp: Pick<AudioWarp, 'markers'>,
   clipStartBeat: number,
-  tempoMap: readonly TempoMapEvent[],
+  musicalTime: MusicalTimeIndex,
 ): Generator<AudioWarpTimingSegment, void, undefined> {
+  const { tempoSegments } = musicalTime;
   if (
     !Number.isFinite(clipStartBeat)
     || warp.markers.length < 2
-    || tempoMap.length === 0
+    || tempoSegments.length === 0
   ) return;
 
   let tempoIndex = 0;
@@ -177,8 +179,8 @@ export function* iterateAudioWarpTimingSegments(
     const absoluteStartBeat = clipStartBeat + left.targetBeatOffset;
     const absoluteEndBeat = clipStartBeat + right.targetBeatOffset;
     while (
-      tempoIndex + 1 < tempoMap.length
-      && tempoMap[tempoIndex + 1]!.beat <= absoluteStartBeat
+      tempoIndex + 1 < tempoSegments.length
+      && tempoSegments[tempoIndex]!.endBeat <= absoluteStartBeat
     ) {
       tempoIndex += 1;
     }
@@ -186,31 +188,35 @@ export function* iterateAudioWarpTimingSegments(
     let segmentStartBeat = absoluteStartBeat;
     let segmentStartFrame = left.sourceFrame;
     while (segmentStartBeat < absoluteEndBeat) {
-      const tempo = tempoMap[tempoIndex];
+      const tempo = tempoSegments[tempoIndex];
       if (
         tempo === undefined
-        || !Number.isFinite(tempo.beat)
+        || !Number.isFinite(tempo.startBeat)
         || !Number.isFinite(tempo.bpm)
         || tempo.bpm <= 0
       ) return;
-      const nextTempoBeat = tempoMap[tempoIndex + 1]?.beat
-        ?? Number.POSITIVE_INFINITY;
-      const segmentEndBeat = Math.min(absoluteEndBeat, nextTempoBeat);
+      const segmentEndBeat = Math.min(absoluteEndBeat, tempo.endBeat);
       if (segmentEndBeat <= segmentStartBeat) return;
       const segmentEndFrame = segmentEndBeat === absoluteEndBeat
         ? right.sourceFrame
         : beatToSourceFrame(warp, segmentEndBeat - clipStartBeat);
+      const targetStartBeatOffset = segmentStartBeat - clipStartBeat;
+      const targetEndBeatOffset = segmentEndBeat - clipStartBeat;
+      const targetSeconds = tempo.curve === 'linear'
+        ? secondsBetweenBeats(musicalTime, segmentStartBeat, segmentEndBeat)
+        : (targetEndBeatOffset - targetStartBeatOffset) * 60 / tempo.bpm;
       yield Object.freeze({
         markerIndex,
         sourceStartFrame: segmentStartFrame,
         sourceEndFrame: segmentEndFrame,
-        targetStartBeatOffset: segmentStartBeat - clipStartBeat,
-        targetEndBeatOffset: segmentEndBeat - clipStartBeat,
+        targetStartBeatOffset,
+        targetEndBeatOffset,
         bpm: tempo.bpm,
+        targetSeconds,
       });
       segmentStartBeat = segmentEndBeat;
       segmentStartFrame = segmentEndFrame;
-      if (segmentEndBeat === nextTempoBeat) tempoIndex += 1;
+      if (segmentEndBeat === tempo.endBeat) tempoIndex += 1;
     }
   }
 }
@@ -223,8 +229,7 @@ export function audioWarpTimingSegmentIssues(
   const numericTolerance = 1e-12;
   const sourceSeconds =
     (segment.sourceEndFrame - segment.sourceStartFrame) / sourceSampleRate;
-  const targetSeconds =
-    (segment.targetEndBeatOffset - segment.targetStartBeatOffset) * 60 / segment.bpm;
+  const { targetSeconds } = segment;
   const stretch = targetSeconds / sourceSeconds;
   const issues: AudioWarpTimingSegmentIssue[] = [];
   if (

@@ -1,3 +1,4 @@
+import { buildStemZip, planStemZip } from '../src/features/export/exportStems';
 import { integratedLoudness, truePeak } from '../src/audio/loudness';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -496,6 +497,7 @@ function installAudioClipOfflineContext() {
         length: frames,
         sampleRate,
         duration: frames / sampleRate,
+        getChannelData: (channel: number) => copied[channel]!,
         copyToChannel: (source: Float32Array, channel: number) => {
           copied[channel]!.set(source);
         },
@@ -513,6 +515,43 @@ function installAudioClipOfflineContext() {
   );
   return { context, sources, gains, destination };
 }
+
+it('encodes matching loop lengths in the source, Bus and Master WAV headers', async () => {
+  const project = projectWithMasterOnly();
+  project.tempoMap[0]!.curve = 'linear';
+  project.tempoMap.push({ id: 'faster', beat: 3, bpm: 180 });
+  const master = project.tracks[0]!;
+  project.tracks.push(
+    { ...master, id: 'source', type: 'drum', name: 'Drums' },
+    { ...master, id: 'bus', type: 'bus', name: 'Bus' },
+  );
+  project.audioRouting.outputs.push(
+    { sourceTrackId: 'source', destination: { type: 'bus', trackId: 'bus' } },
+    { sourceTrackId: 'bus', destination: { type: 'master' } },
+  );
+  const { context } = installAudioClipOfflineContext();
+  vi.stubGlobal('OfflineAudioContext', function (channels: number, length: number, sampleRate: number) {
+    return {
+      ...context,
+      startRendering: async () => ({
+        length, sampleRate, numberOfChannels: channels,
+        getChannelData: () => new Float32Array(length),
+      }),
+    };
+  });
+  const range = { startBeat: 1, endBeat: 2, startTick: 480, endTick: 960 };
+  const options = { range, includeBuses: true, includeMaster: true };
+  const plan = planStemZip(project, {}, options);
+  expect(plan.files).toHaveLength(3);
+  const zip = new DataView(await (await buildStemZip(project, {}, options)).arrayBuffer());
+  let offset = 0;
+  for (const file of plan.files) {
+    const wav = offset + 30 + zip.getUint16(offset + 26, true);
+    expect(ascii(zip.buffer, wav)).toBe('RIFF');
+    expect(zip.getUint32(wav + 40, true)).toBe(plan.frames * 4);
+    offset = wav + file.byteLength;
+  }
+});
 
 function enablePreserveWarp(project: Project): AudioClip {
   project.lengthBars = 1;

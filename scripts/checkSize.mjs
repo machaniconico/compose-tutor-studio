@@ -21,7 +21,9 @@ const budgets = {
   jsRaw: 2020 * KiB,
   // 全 JS チャンクの合計(遅延読み込み分を含む)。2026-12-01: US-013(#94)・書き出しチェック/履歴(#95)・
   // チュートリアル3段階フィードバック(#96)・録音ダイアログ遅延読込(#99)で 529.5 KiB。約 6% の余裕で 560 KiB。
-  jsGzip: 620 * KiB,
+  // 2026-12-26: Phase 6A（ステムZIP範囲指定・linearテンポランプ・AssetPool接続・AudioWarpランプ対応）後の
+  // 620.2 KiB に合わせて jsGzip を re-baseline（余裕は約 5%）。
+  jsGzip: 650 * KiB,
   // 起動時に読み込む JS(index.html の entry + modulepreload)の gzip。2026-11-29: エディタタブ遅延読込で
   // 433.8 -> 379.8 KiB。2026-12-01: 録音ダイアログ遅延読込(#99)で 368.9 KiB に縮小したため 430 -> 410 KiB へ引き締め。
   jsInitialGzip: 410 * KiB,

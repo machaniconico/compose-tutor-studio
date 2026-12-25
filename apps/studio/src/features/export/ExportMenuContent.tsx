@@ -304,15 +304,17 @@ function ExportRangeControl({
   );
 }
 
+type StemExtras = Required<Pick<StemExportOptions, 'includeBuses' | 'includeMaster'>>;
+
 function StemZipControls({
   optionsRef,
   disabled,
 }: {
-  optionsRef: MutableRefObject<Required<StemExportOptions>>;
+  optionsRef: MutableRefObject<StemExtras>;
   disabled: boolean;
 }) {
   const [options, setOptions] = useState(optionsRef.current);
-  const update = (key: keyof StemExportOptions, checked: boolean) => {
+  const update = (key: keyof StemExtras, checked: boolean) => {
     const next = { ...options, [key]: checked };
     optionsRef.current = next;
     setOptions(next);
@@ -519,7 +521,11 @@ export function ExportMenuContent({
     const operation = 'stem-zip-export' satisfies ExportOperation;
     if (!beginOperation(operation)) return;
     try {
-      const zip = await buildStemZip(project, { ...wavFormatRef.current }, stemOptionsRef.current);
+      const exportRange = currentRange();
+      const zip = await buildStemZip(project, { ...wavFormatRef.current }, {
+        ...stemOptionsRef.current,
+        ...(exportRange ? { range: exportRange } : {}),
+      });
       const fileName = stemZipFileName(project.title);
       if (isNative) {
         const result = await nativeFileGateway.exportZip(
@@ -538,7 +544,7 @@ export function ExportMenuContent({
           sampleRate: wavFormatRef.current.sampleRate,
           bitDepth: wavFormatRef.current.bitDepth,
           dither: wavFormatRef.current.dither,
-          range: 'full',
+          range: exportRange ? 'loop' : 'full',
           normalize: false,
           stems: true,
         }),
@@ -806,7 +812,7 @@ export function ExportMenuContent({
                   type="button"
                   onClick={() => void exportStemZip()}
                   disabled={operationBusy}
-                  title="鳴っているトラックを1つずつWAVにして、ZIPにまとめます。"
+                  title="選んだ範囲で鳴っているトラックを1つずつWAVにして、ZIPにまとめます。"
                 >
                   {renderingStems ? 'ステムを書き出し中…' : 'ステムZIP'}
                 </button>
@@ -831,7 +837,7 @@ export function ExportMenuContent({
                 選択中: {selectedWav.track?.name ?? 'なし'}。楽器・ドラム・オーディオに対応します。
                 保存済みのミュート／ソロは無視し、下流Bus、センド、エフェクト、オートメーション込みで書き出します。
                 個別WAVを加算しても元のミックスを再現するものではありません。
-                ステムZIPは曲全体を書き出します。ミキサーで鳴らないトラックは省き、音量をそろえる設定は使わず、全ファイルを同じ長さにそろえます。
+                ステムZIPにも「書き出す範囲」の選択が適用されます。ミキサーで鳴らないトラックは省き、音量をそろえる設定は使わず、全ファイルを同じ長さにそろえます。
                 {selectedWav.reason ? ` ${selectedWav.reason}` : ''}
               </p>
             </section>

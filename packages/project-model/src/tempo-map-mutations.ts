@@ -29,6 +29,7 @@ export type TempoMapMutationErrorCode =
   | 'anchor-protected'
   | 'invalid-beat'
   | 'invalid-bpm'
+  | 'invalid-curve'
   | 'invalid-time-signature'
   | 'event-beat-conflict'
   | 'invalid-bar-boundary'
@@ -60,10 +61,10 @@ export type TempoMapMutationResult =
       error: TempoMapMutationError;
     }>;
 
-export type AddTempoMapEventInput = Readonly<Pick<TempoMapEvent, 'beat' | 'bpm'>>;
+export type AddTempoMapEventInput = Readonly<Pick<TempoMapEvent, 'beat' | 'bpm' | 'curve'>>;
 
 export type UpdateTempoMapEventPatch = Readonly<Partial<
-  Pick<TempoMapEvent, 'beat' | 'bpm'>
+  Pick<TempoMapEvent, 'beat' | 'bpm' | 'curve'>
 >>;
 
 export type AddTimeSignatureMapEventInput = Readonly<
@@ -428,6 +429,10 @@ export function addTempoMapEvent(
     if (beatFailure) return beatFailure;
     const bpmFailure = validateBpm(project, input.bpm);
     if (bpmFailure) return bpmFailure;
+    const curve = input.curve;
+    if (curve !== undefined && curve !== 'step' && curve !== 'linear') {
+      return failure(project, 'invalid-curve', 'Tempo curve must be step or linear.');
+    }
     if (project.tempoMap.some((event) => event.beat === input.beat)) {
       return failure(
         project,
@@ -448,6 +453,7 @@ export function addTempoMapEvent(
       id: allocated.id,
       beat: input.beat as number,
       bpm: input.bpm as number,
+      ...(curve !== undefined ? { curve } : {}),
     };
     const tempoMap = [...project.tempoMap, event].sort((left, right) => left.beat - right.beat);
     return success({
@@ -495,13 +501,18 @@ export function updateTempoMapEvent(
         `A tempo event already exists at beat ${String(beat)}.`,
       );
     }
-    if (beat === current.beat && bpm === current.bpm) {
+    const curve = patch.curve === undefined ? current.curve : patch.curve;
+    if (curve !== undefined && curve !== 'step' && curve !== 'linear') {
+      return failure(project, 'invalid-curve', 'Tempo curve must be step or linear.');
+    }
+    if (beat === current.beat && bpm === current.bpm && curve === current.curve) {
       return success(project, 'tempo', current.id, false);
     }
     const nextEvent: TempoMapEvent = {
       id: current.id,
       beat: beat as number,
       bpm: bpm as number,
+      ...(curve !== undefined ? { curve } : {}),
     };
     const tempoMap = project.tempoMap
       .map((event) => event.id === current.id ? nextEvent : event)

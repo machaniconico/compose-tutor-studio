@@ -110,9 +110,29 @@
   font: inherit;
 }
 
-.project-menu__tabs { display: flex; gap: var(--sp-1); }
+.project-menu__tabs { display: flex; flex-wrap: wrap; gap: var(--sp-1); }
+.project-menu__tabs button { min-height: 44px; }
+
+.asset-pool__list {
+  list-style: none;
+  padding: 0;
+}
+
+.asset-pool__item {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: var(--sp-2);
+  padding: var(--sp-2) 0;
+  border-bottom: 1px solid var(--border);
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+
+.asset-pool__meta { color: var(--text-dim); }
 
 .project-menu__tabs button.is-active {
+  font-weight: 700;
   background: var(--accent);
   border-color: var(--accent);
   color: var(--accent-contrast);

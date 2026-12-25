@@ -5,6 +5,7 @@
 
 import {
   beatsPerBar as beatsPerBarForTimeSignature,
+  beatToSecondsAt,
   buildClipIndex,
   compileDrumStepProjector,
   assertScheduleEventBudget,
@@ -81,6 +82,7 @@ const MAX_MIDI_PORT = 0x7f;
 export const MAX_MIDI_EXPORT_EVENTS = 200_000;
 const MAX_MIDI_TEXT_BYTES = 4_096;
 const MAX_MIDI_PPQ = 0x7fff;
+const MAX_RAMP_EXTRA_TEMPO_EVENTS = 4_096;
 const AUDIO_CLIP_FIELDS = [
   'audioAssetId',
   'sourceStartFrame',
@@ -321,6 +323,10 @@ function tempoMeta(bpm: number): number[] {
   if (usPerBeat <= 0 || usPerBeat > 0xff_ffff) {
     exportFailure('invalid-project', `bpm ${bpm} cannot be represented as a MIDI tempo`);
   }
+  return tempoMetaFromMicroseconds(usPerBeat);
+}
+
+function tempoMetaFromMicroseconds(usPerBeat: number): number[] {
   return [
     0xff, 0x51, 0x03,
     (usPerBeat >>> 16) & 0xff,
@@ -1154,7 +1160,7 @@ function timelineEventRecord(
 
 function projectTempoMap(project: Project): readonly TempoMapEvent[] {
   const raw = (project as Partial<Pick<Project, 'tempoMap'>>).tempoMap;
-  return timelineMapEvents(
+  return timelineMapEvents<TempoMapEvent>(
     raw,
     [{ id: 'legacy-tempo-0', beat: 0, bpm: project.bpm }],
     'tempoMap',
@@ -1164,6 +1170,7 @@ function projectTempoMap(project: Project): readonly TempoMapEvent[] {
         id: event.id as string,
         beat: event.beat as number,
         bpm: event.bpm as number,
+        curve: event.curve === 'linear' ? 'linear' : 'step',
       };
     },
   );
@@ -1638,6 +1645,70 @@ function assertNoAmbiguousNoteOverlap(
 /** A range in output-PPQ ticks. */
 type MidiTickRange = Readonly<{ start: number; end: number }>;
 
+function buildTempoMessages(
+  tempoMap: readonly TempoMapEvent[],
+  time: MusicalTimeIndex,
+  ppq: number,
+  budget: MidiExportBudget,
+  range: MidiTickRange | undefined,
+): MidiMessage[] {
+  // Keep canonical insertion order when multiple map points round to one tick.
+  const points = tempoMap.map((event) => ({
+    tick: beatToTick(event.beat, ppq, `tempo ${event.id} beat`),
+    bytes: tempoMeta(event.bpm),
+  }));
+  let remainingRamps = time.tempoSegments.filter((segment) => segment.curve === 'linear').length;
+  let extras = Math.min(budget.remaining, MAX_RAMP_EXTRA_TEMPO_EVENTS);
+  return points.flatMap((point, index) => {
+    const segment = time.tempoSegments[index]!;
+    if (segment.curve !== 'linear') return point;
+    const allowance = Math.floor(extras / remainingRamps);
+    remainingRamps -= 1;
+    const first = point.tick;
+    const last = points[index + 1]!.tick;
+    const start = Math.max(first, range?.start ?? first);
+    const end = Math.min(last, range?.end ?? last);
+    const width = end - start;
+    if (width <= 0) return point;
+
+    const steps = Math.min(width, Math.ceil(width * 4 / ppq), Math.max(1, allowance));
+    const secondsAtTick = (tick: number) => beatToSecondsAt(
+      time,
+      tick === last ? segment.endBeat : segment.startBeat
+        + (segment.endBeat - segment.startBeat) * (tick - first) / (last - first),
+    );
+    const startSeconds = secondsAtTick(start);
+    const messages: MidiMessage[] = [];
+    let tick = start;
+    let written = 0;
+    for (let step = 1; step <= steps; step += 1) {
+      const next = start + Math.round(width * step / steps);
+      const ticks = next - tick;
+      // Subtract the encoded duration so previous rounding errors carry into this step.
+      const ideal = (secondsAtTick(next) - startSeconds) * ppq * 1_000_000 - written;
+      const average = Math.min(0xff_ffff, Math.max(1, ideal / ticks));
+      const tempo = Math.round(average);
+      const low = Math.floor(average);
+      const highTicks = Math.round((average - low) * ticks);
+      if (step === steps && steps <= allowance && highTicks > 0 && highTicks < ticks) {
+        // Split the final step between adjacent integer tempos to reach the
+        // nearest duration representable at this PPQ.
+        messages.push(
+          { tick, bytes: tempoMetaFromMicroseconds(low) },
+          { tick: next - highTicks, bytes: tempoMetaFromMicroseconds(low + 1) },
+        );
+      } else {
+        messages.push({ tick, bytes: tempoMetaFromMicroseconds(tempo) });
+        written += tempo * ticks;
+      }
+      tick = next;
+    }
+    extras -= messages.length - 1;
+    budget.reserve(messages.length - 1);
+    return messages;
+  });
+}
+
 function toMidiTickRange(
   range: Readonly<{ startTick: number; endTick: number }> | undefined,
   ppq: number,
@@ -1870,12 +1941,6 @@ function projectToMidiWithinBudget(
     budget.reserve(1);
     metaMessages.push({ tick: 0, bytes: keySignatureMeta(project.key, project.scale) });
   }
-  // Keep map order canonical. Distinct beats may quantize to the same tick at
-  // a low PPQ; stable insertion makes the later map point the effective value.
-  const tempoMessages: MidiMessage[] = tempoMap.map((event) => ({
-    tick: beatToTick(event.beat, ppq, `tempo ${event.id} beat`),
-    bytes: tempoMeta(event.bpm),
-  }));
   const timeSignatureMessages: MidiMessage[] = timeSignatureMap.map((event) => ({
     tick: beatToTick(event.beat, ppq, `time signature ${event.id} beat`),
     bytes: timeSigMeta(event.numerator, event.denominator),
@@ -1893,20 +1958,6 @@ function projectToMidiWithinBudget(
     }
     chordMessages.push({ tick, bytes });
   }
-  if (range) {
-    metaMessages.push(
-      ...clipMapMessagesToRange(tempoMessages, range),
-      ...clipMapMessagesToRange(timeSignatureMessages, range),
-      ...(chordInEffect ? [chordInEffect] : []),
-      ...chordMessages
-        .filter((message) => message.tick >= range.start && message.tick < range.end)
-        .map((message) => ({ tick: message.tick - range.start, bytes: message.bytes })),
-    );
-  } else {
-    metaMessages.push(...tempoMessages, ...timeSignatureMessages, ...chordMessages);
-  }
-  const tempoTrack = buildTrackChunk(metaMessages);
-
   // --- One track per instrument/drum track ---
   const trackChunks: Uint8Array[] = [];
   let nextMelodicChannel = 0;
@@ -1946,7 +1997,21 @@ function projectToMidiWithinBudget(
     );
   }
 
-  const allTracks = [tempoTrack, ...trackChunks];
+  // Reserve musical events first so ramp detail uses only spare capacity.
+  const tempoMessages = buildTempoMessages(tempoMap, musicalTime, ppq, budget, range);
+  if (range) {
+    metaMessages.push(
+      ...clipMapMessagesToRange(tempoMessages, range),
+      ...clipMapMessagesToRange(timeSignatureMessages, range),
+      ...(chordInEffect ? [chordInEffect] : []),
+      ...chordMessages
+        .filter((message) => message.tick >= range.start && message.tick < range.end)
+        .map((message) => ({ tick: message.tick - range.start, bytes: message.bytes })),
+    );
+  } else {
+    metaMessages.push(...tempoMessages, ...timeSignatureMessages, ...chordMessages);
+  }
+  const allTracks = [buildTrackChunk(metaMessages), ...trackChunks];
   const header = buildHeaderChunk(1, allTracks.length, ppq);
   return concatChunks(header, ...allTracks);
 }

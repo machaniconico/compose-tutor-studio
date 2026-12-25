@@ -1,5 +1,5 @@
 import {
-  audioWarpTimingSegmentIssues,
+  compileMusicalTime,
   MAX_AUDIO_PITCH_REGIONS,
   MAX_AUDIO_WARP_MARKERS,
   MAX_AUDIO_WARP_STRETCH,
@@ -7,14 +7,14 @@ import {
   MIN_AUDIO_WARP_SEGMENT_SECONDS,
   MIN_AUDIO_WARP_STRETCH,
   iterateAudioWarpTimingSegments,
+  secondsBetweenBeats,
   type AudioPitchRegion,
   type AudioWarpFormantMode,
+  type MusicalTimeIndex,
   type Project,
   type ReadyAudioAsset,
-  type TempoMapEvent,
   validateProject,
 } from '@cts/project-model';
-import { createProjectMusicalTime } from './musicalTime';
 
 export const AUDIO_WARP_RENDER_ALGORITHM_VERSION = 'wsola-v1/dsp-2';
 export const MAX_DERIVED_AUDIO_PCM_BYTES = 128 * 1024 * 1024;
@@ -484,7 +484,7 @@ export function compileAudioWarpRenderRequestIndex(
         : 'Project is invalid.',
     );
   }
-  const tempo = createProjectMusicalTime(project).tempo;
+  const musicalTime = compileMusicalTime(project);
   const assets = new Map(project.audioAssets.map((asset) => [asset.id, asset]));
   const byKey = new Map<string, AudioWarpRenderRequest>();
   const byClipId = new Map<string, AudioWarpRenderRequest>();
@@ -497,8 +497,7 @@ export function compileAudioWarpRenderRequestIndex(
       clip as typeof clip & Required<Pick<typeof clip, 'audioWarp' | 'sourceStartFrame' | 'sourceFrameCount'>>,
       asset,
       targetSampleRate,
-      tempo.beatToSeconds,
-      project.tempoMap,
+      musicalTime,
     );
     if (!byKey.has(request.cacheKey)) byKey.set(request.cacheKey, request);
     byClipId.set(clip.id, byKey.get(request.cacheKey)!);
@@ -517,39 +516,18 @@ function compileOne(
   },
   asset: ReadyAudioAsset,
   targetSampleRate: number,
-  beatToSeconds: (beat: number) => number,
-  tempoMap: readonly TempoMapEvent[],
+  musicalTime: MusicalTimeIndex,
 ): AudioWarpRenderRequest {
   const warp = clip.audioWarp;
-  if (
-    warp.markers.length < 2
-    || warp.markers.length > MAX_AUDIO_WARP_MARKERS
-    || warp.pitchRegions.length > MAX_AUDIO_PITCH_REGIONS
-    || clip.sourceFrameCount / asset.sampleRate > MAX_AUDIO_WARP_RENDER_SECONDS
-  ) {
+  if (clip.sourceFrameCount / asset.sampleRate > MAX_AUDIO_WARP_RENDER_SECONDS) {
     throw new AudioWarpPlanError('invalid-edit', clip.id, 'Elastic Audio edit exceeds its limits.');
   }
-  if (
-    asset.mediaType !== 'audio/wav'
-    || asset.sampleRate !== 48_000
-    || (asset.channelCount !== 1 && asset.channelCount !== 2)
-  ) {
-    throw new AudioWarpPlanError(
-      'unsupported-source',
-      clip.id,
-      'Elastic Audio requires canonical 48 kHz mono or stereo PCM16 WAV.',
-    );
-  }
-  const clipStartSeconds = beatToSeconds(clip.startBeat);
   const knots = compileTimingKnots(
     clip,
     asset,
     targetSampleRate,
-    beatToSeconds,
-    clipStartSeconds,
-    tempoMap,
+    musicalTime,
   );
-  assertCompiledKnots(knots, targetSampleRate, clip.id);
   const outputFrameCount = knots.at(-1)!.outputFrame;
   const derivedBytes = checkedProduct(outputFrameCount, asset.channelCount, 4, clip.id);
   if (derivedBytes > MAX_DERIVED_AUDIO_PCM_BYTES) {
@@ -620,7 +598,7 @@ function compileOne(
     ]),
   };
   const cacheKey = stableAudioWarpCacheKey(identity);
-  const request: AudioWarpRenderRequest = Object.freeze({
+  const request = Object.freeze({
     algorithmVersion: AUDIO_WARP_RENDER_ALGORITHM_VERSION,
     formantMode: warp.formantMode,
     assetId: asset.id,
@@ -659,8 +637,8 @@ function compileOne(
 
 /**
  * Persisted timing points interpolate in beat space. The shared Project Model
- * partition adds every tempo boundary as an implicit render knot so DSP and
- * schema validation use exactly the same local timing segments.
+ * partition supplies mandatory tempo boundaries. Subdivide ramps where the
+ * DSP's linear interpolation in seconds exceeds the midpoint error tolerance.
  */
 function compileTimingKnots(
   clip: Project['tracks'][number]['clips'][number] & {
@@ -670,72 +648,95 @@ function compileTimingKnots(
   },
   asset: ReadyAudioAsset,
   targetSampleRate: number,
-  beatToSeconds: (beat: number) => number,
-  clipStartSeconds: number,
-  tempoMap: readonly TempoMapEvent[],
+  musicalTime: MusicalTimeIndex,
 ): CompiledAudioWarpKnot[] {
   const { audioWarp: warp } = clip;
   const compileKnot = (
     sourceFrame: number,
-    targetBeatOffset: number,
-    timingEnabled: boolean,
-  ): CompiledAudioWarpKnot => Object.freeze({
-    sourceFrame,
-    sourceIndex: convertFramePosition(
+    targetSeconds?: number,
+  ): CompiledAudioWarpKnot => {
+    const sourceIndex = convertFramePosition(
       sourceFrame - clip.sourceStartFrame,
       asset.sampleRate,
       targetSampleRate,
       clip.id,
-    ),
-    outputFrame: timingEnabled
-      ? roundedFrame(
-          beatToSeconds(clip.startBeat + targetBeatOffset) - clipStartSeconds,
-          targetSampleRate,
-          clip.id,
-        )
-      : convertFramePosition(
-          sourceFrame - clip.sourceStartFrame,
-          asset.sampleRate,
-          targetSampleRate,
-          clip.id,
-        ),
-  });
+    );
+    return Object.freeze({
+      sourceFrame,
+      sourceIndex,
+      outputFrame: targetSeconds === undefined
+        ? sourceIndex
+        : roundedFrame(targetSeconds, targetSampleRate, clip.id),
+    });
+  };
 
   if (!warp.timingEnabled) {
     return [
-      compileKnot(warp.markers[0]!.sourceFrame, 0, false),
-      compileKnot(warp.markers.at(-1)!.sourceFrame, warp.markers.at(-1)!.targetBeatOffset, false),
+      compileKnot(warp.markers[0]!.sourceFrame),
+      compileKnot(warp.markers.at(-1)!.sourceFrame),
     ];
   }
 
-  const knots: CompiledAudioWarpKnot[] = [
-    compileKnot(
-      warp.markers[0]!.sourceFrame,
-      warp.markers[0]!.targetBeatOffset,
-      true,
-    ),
-  ];
-  let segmentCount = 0;
-  for (const segment of iterateAudioWarpTimingSegments(
-    warp,
-    clip.startBeat,
-    tempoMap,
-  )) {
-    segmentCount += 1;
-    if (audioWarpTimingSegmentIssues(segment, asset.sampleRate).length > 0) {
+  const knots = [compileKnot(warp.markers[0]!.sourceFrame, 0)];
+  const segments = Array.from(iterateAudioWarpTimingSegments(warp, clip.startBeat, musicalTime));
+  // Reserve all marker and tempo boundaries before spending any knots on ramps.
+  let remaining = MAX_COMPILED_AUDIO_WARP_KNOTS - 1 - segments.length;
+  const midpointToleranceFrames = Math.max(1, Math.floor(targetSampleRate * 0.002));
+  const checkedSegmentLength = (left: CompiledAudioWarpKnot, right: CompiledAudioWarpKnot) => {
+    const source = right.sourceIndex - left.sourceIndex;
+    const output = right.outputFrame - left.outputFrame;
+    if (source <= 0 || output <= 0) return 0;
+    const stretch = output / source;
+    if (stretch < MIN_AUDIO_WARP_STRETCH || stretch > MAX_AUDIO_WARP_STRETCH) {
       throw new AudioWarpPlanError(
         'invalid-edit',
         clip.id,
-        'Elastic Audio timing segments exceed duration or stretch limits.',
+        'The tempo ramp requires stretching audio beyond the allowed range.',
       );
     }
-    knots.push(compileKnot(
+    return Math.min(source, output);
+  };
+  const subdivideRamp = (
+    left: CompiledAudioWarpKnot,
+    right: CompiledAudioWarpKnot,
+    startBeat: number,
+    endBeat: number,
+  ) => {
+    if (remaining <= 0) return;
+    const midSource = left.sourceFrame + (right.sourceFrame - left.sourceFrame) / 2;
+    const midBeat = startBeat + (endBeat - startBeat) / 2;
+    const midSeconds = secondsBetweenBeats(musicalTime, clip.startBeat, midBeat);
+    const midpoint = compileKnot(midSource, midSeconds);
+
+    // DSP interpolates at target-rate source indices, which are rounded.
+    const fraction = (midpoint.sourceIndex - left.sourceIndex)
+      / (right.sourceIndex - left.sourceIndex);
+    const interpMidOutput = left.outputFrame + fraction * (right.outputFrame - left.outputFrame);
+    const exactMidOutput = midSeconds * targetSampleRate;
+    if (Math.abs(exactMidOutput - interpMidOutput) <= midpointToleranceFrames) return;
+
+    const shortest = Math.min(checkedSegmentLength(left, midpoint), checkedSegmentLength(midpoint, right));
+    if (shortest < MIN_AUDIO_WARP_SEGMENT_SECONDS * targetSampleRate) return;
+
+    remaining--;
+    subdivideRamp(left, midpoint, startBeat, midBeat);
+    knots.push(midpoint);
+    subdivideRamp(midpoint, right, midBeat, endBeat);
+  };
+  for (const segment of segments) {
+    const start = clip.startBeat + segment.targetStartBeatOffset;
+    const end = clip.startBeat + segment.targetEndBeatOffset;
+    const right = compileKnot(
       segment.sourceEndFrame,
-      segment.targetEndBeatOffset,
-      true,
-    ));
+      secondsBetweenBeats(musicalTime, clip.startBeat, end),
+    );
+    const tempo = musicalTime.tempoSegments.find((item) => item.endBeat > (start + end) / 2);
+    if (tempo?.curve === 'linear') {
+      subdivideRamp(knots.at(-1)!, right, start, end);
+    }
+    knots.push(right);
   }
-  if (segmentCount === 0) {
+  if (knots.length === 1) {
     throw new AudioWarpPlanError(
       'invalid-edit',
       clip.id,
@@ -779,34 +780,6 @@ function convertFramePosition(
     throw new AudioWarpPlanError('invalid-edit', clipId, 'Source frame position is invalid.');
   }
   return roundedFrame(frame / fromRate, toRate, clipId);
-}
-
-function assertCompiledKnots(
-  knots: readonly CompiledAudioWarpKnot[],
-  targetSampleRate: number,
-  clipId: string,
-): void {
-  for (let index = 0; index < knots.length; index += 1) {
-    const knot = knots[index]!;
-    if (
-      (index === 0 && (knot.sourceIndex !== 0 || knot.outputFrame !== 0))
-      || (index > 0 && (
-        knot.sourceIndex <= knots[index - 1]!.sourceIndex
-        || knot.outputFrame <= knots[index - 1]!.outputFrame
-        || !compiledTimingSegmentWithinLimits(
-          knot.sourceIndex - knots[index - 1]!.sourceIndex,
-          knot.outputFrame - knots[index - 1]!.outputFrame,
-          targetSampleRate,
-        )
-      ))
-    ) {
-      throw new AudioWarpPlanError(
-        'invalid-edit',
-        clipId,
-        'Compiled knots exceed duration or stretch limits.',
-      );
-    }
-  }
 }
 
 /**

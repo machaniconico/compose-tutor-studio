@@ -297,6 +297,11 @@
   font-weight: 650;
 }
 
+.tempo-map-editor__curve,
+.tempo-map-editor__inspector .tempo-map-editor__hint {
+  grid-column: 1 / -1;
+}
+
 .tempo-map-editor__inspector input,
 .tempo-map-editor__inspector select,
 .tempo-map-editor__inspector button {

@@ -207,7 +207,7 @@ test('edits, persists, exports, and responsively renders both musical maps', asy
     .click();
   await expect(editedTempo).toHaveAttribute(
     'aria-label',
-    'テンポ 2件目、3小節 1拍、96 BPM',
+    'テンポ 2件目、3小節 1拍、96 BPM、ステップ（即座に切替）',
   );
 
   await tempoInspector
@@ -308,12 +308,14 @@ test('edits, persists, exports, and responsively renders both musical maps', asy
   await tempoInspector
     .getByLabel('テンポ（BPM）', { exact: true })
     .fill('90');
+  const curve = tempoInspector.getByLabel('変化のしかた', { exact: true });
+  await curve.selectOption('linear');
   await tempoInspector
     .getByRole('button', { name: '変更を反映', exact: true })
     .click();
   await expect(tempoAnchor).toHaveAttribute(
     'aria-label',
-    /90 BPM、曲の先頭に固定$/,
+    /90 BPM、曲の先頭に固定、リニア（なめらかに変化）$/,
   );
   await expect(page.getByLabel('BPM', { exact: true })).toHaveValue('90');
   await expect(
@@ -361,7 +363,7 @@ test('edits, persists, exports, and responsively renders both musical maps', asy
   );
   expect(beforeReload.bpm).toBe(90);
   expect(beforeReload.tempoMap).toHaveLength(2);
-  expect(beforeReload.tempoMap[0]).toMatchObject({ beat: 0, bpm: 90 });
+  expect(beforeReload.tempoMap[0]).toMatchObject({ beat: 0, bpm: 90, curve: 'linear' });
   expect(beforeReload.tempoMap[1]).toMatchObject({ beat: 8, bpm: 96 });
   expect(beforeReload.timeSignature).toEqual([2, 4]);
   expect(beforeReload.timeSignatureMap).toHaveLength(2);
@@ -397,6 +399,8 @@ test('edits, persists, exports, and responsively renders both musical maps', asy
   await expect(panel).toBeVisible();
   await expect(addTempo).toBeVisible();
   await expect(addSignature).toBeVisible();
+  await tempoAnchor.click();
+  await expect(curve).toHaveValue('linear');
   const responsive = await timeline.evaluate((element) => {
     const marker = element.querySelector<HTMLElement>(
       '[data-tempo-map-kind="tempo"]',

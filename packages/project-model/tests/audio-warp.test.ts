@@ -1,9 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import {
   addAudioWarpTimingPoint,
+  audioWarpTimingSegmentIssues,
   audioWarpsEqual,
+  beatToSecondsAt,
   beatToSourceFrame,
+  compileMusicalTime,
   cropAudioWarp,
+  createEmptyProject,
+  iterateAudioWarpTimingSegments,
   mergeAudioPitchRegions,
   moveAudioWarpTimingPoint,
   partitionAudioWarp,
@@ -40,6 +45,28 @@ function warp(): AudioWarp {
 }
 
 describe('Audio Warp pure mapping and edits', () => {
+  it('integrates a linear tempo ramp across a preserve-warp clip', () => {
+    const project = createEmptyProject({ bpm: 60 });
+    project.tempoMap = [
+      { id: 'ramp', beat: 0, bpm: 60, curve: 'linear' },
+      { id: 'end', beat: 4, bpm: 180 },
+    ];
+    const edit: AudioWarp = {
+      ...warp(),
+      markers: [
+        { sourceFrame: 0, targetBeatOffset: 0 },
+        { sourceFrame: 72_000, targetBeatOffset: 4 },
+      ],
+    };
+    const time = compileMusicalTime(project);
+    const segments = [...iterateAudioWarpTimingSegments(edit, 0, time)];
+    expect(segments).toHaveLength(1);
+    const segment = segments[0]!;
+    expect(segment.targetSeconds).toBeCloseTo(2.20, 2);
+    expect(segment.targetSeconds).toBeCloseTo(beatToSecondsAt(time, 4), 12);
+    expect(audioWarpTimingSegmentIssues(segment, 48_000)).toEqual([]);
+  });
+
   it('interpolates and inverts every frame boundary plus or minus one', () => {
     const edit = warp();
     for (const sourceFrame of [10_000, 10_001, 57_999, 58_000, 58_001, 105_999, 106_000]) {

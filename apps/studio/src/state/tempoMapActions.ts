@@ -163,6 +163,8 @@ export function studioTempoMapErrorMessage(
       return '曲の先頭にあるテンポと拍子は移動または削除できません。値だけを編集してください。';
     case 'invalid-beat':
       return '位置が曲の範囲外です。0拍から曲の終わりより前までに設定してください。';
+    case 'invalid-curve':
+      return 'テンポの変化のしかたを選んでください。';
     case 'invalid-bpm':
       return 'テンポは20〜300 BPMの範囲で設定してください。';
     case 'invalid-time-signature':

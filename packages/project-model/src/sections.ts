@@ -14,8 +14,8 @@ import {
   MAX_PERSISTED_EFFECTIVE_SCHEDULE_EVENTS,
   preflightScheduleEventBudget,
 } from './schedule-budget';
-import { beatTick, clipTickSpan } from './ticks';
-import { barToBeatAt, beatsPerBar, compileMusicalTime } from './time';
+import { PPQ, beatTick, clipTickSpan } from './ticks';
+import { barToBeatAt, beatsPerBar, compileMusicalTime, tempoBpmAtBeat } from './time';
 import type {
   AudioTakeFolder,
   AutomationLane,
@@ -316,14 +316,18 @@ function remapTakeFolders(
   return result;
 }
 
-/** Remap a piecewise-constant map (tempoMap or timeSignatureMap) across regions. */
-function remapStepMap<T extends { id: string; beat: number }>(
+/** Remap a timeline map across regions, sampling boundaries for continuous curves. */
+function remapTimelineMap<T extends { id: string; beat: number }>(
   events: readonly T[],
   regions: readonly TimelineRegion[],
   newLengthBeats: number,
   prefix: string,
   sameValue: (a: T, b: T) => boolean,
   usedIds: Set<string>,
+  boundaries?: {
+    start: (event: T, beat: number) => T;
+    end: (event: T, region: TimelineRegion, next: TimelineRegion | undefined) => T | undefined;
+  },
 ): T[] {
   if (events.length === 0) return [];
   const activeAt = (beat: number): T => {
@@ -339,7 +343,7 @@ function remapStepMap<T extends { id: string; beat: number }>(
   const keptOriginalIds = new Set<string>();
   const raw: T[] = [];
 
-  for (const region of regions) {
+  for (const [index, region] of regions.entries()) {
     if (region.inEnd <= region.inStart) continue;
     const shift = region.outStart - region.inStart;
     const atStart = activeAt(region.inStart);
@@ -349,7 +353,7 @@ function remapStepMap<T extends { id: string; beat: number }>(
       && !keptOriginalIds.has(atStart.id);
     if (reuseStartId) keptOriginalIds.add(atStart.id);
     raw.push({
-      ...atStart,
+      ...(boundaries?.start(atStart, region.inStart) ?? atStart),
       id: reuseStartId ? atStart.id : allocateUniqueId(prefix, usedIds),
       beat: region.outStart,
     });
@@ -365,12 +369,25 @@ function remapStepMap<T extends { id: string; beat: number }>(
         beat: ev.beat + shift,
       });
     }
+
+    const last = raw.at(-1)!;
+    const closing = boundaries?.end(
+      activeAt((beatTick(region.inEnd) - 1) / PPQ),
+      region,
+      regions[index + 1],
+    );
+    if (closing && beatTick(closing.beat + shift) > beatTick(last.beat)) {
+      const id = !region.isCopy && events.at(-1) === closing
+        ? closing.id
+        : allocateUniqueId(prefix, usedIds);
+      raw.push({ ...closing, id, beat: closing.beat + shift });
+    }
   }
 
   // Coalesce duplicate beats and consecutive identical values while preserving beat 0.
   const deduped: T[] = [];
   for (const ev of raw) {
-    if (ev.beat < 0 || (ev.beat > 0 && ev.beat >= newLengthBeats)) continue;
+    if (ev.beat < 0 || ev.beat > newLengthBeats) continue;
     const last = deduped[deduped.length - 1];
     if (last && beatTick(last.beat) === beatTick(ev.beat)) {
       deduped[deduped.length - 1] = ev;
@@ -380,13 +397,59 @@ function remapStepMap<T extends { id: string; beat: number }>(
     deduped.push(ev);
   }
 
-  if (deduped.length === 0) {
-    return [{ ...(events[0] as T), beat: 0 }];
-  }
-  if (deduped[0]!.beat !== 0) {
-    deduped[0] = { ...deduped[0]!, beat: 0 };
-  }
   return deduped;
+}
+
+function remapTempoMap(
+  project: Project,
+  regions: readonly TimelineRegion[],
+  newLengthBeats: number,
+  usedIds: Set<string>,
+): TempoMapEvent[] {
+  const time = compileMusicalTime(project);
+  const finalEvent = project.tempoMap.at(-1);
+  return remapTimelineMap(
+    project.tempoMap,
+    regions,
+    newLengthBeats,
+    'tempo',
+    // A linear anchor can hold the BPM flat until another equal-BPM anchor.
+    (a, b) => a.bpm === b.bpm && (a.curve ?? 'step') === (b.curve ?? 'step') && a.curve !== 'linear',
+    usedIds,
+    {
+      start: (event, beat) => beatTick(event.beat) === beatTick(beat)
+        ? event
+        : { ...event, bpm: tempoBpmAtBeat(time, beat) },
+      end: (event, region, next) => {
+        if (finalEvent?.beat === project.lengthBeats && region.inEnd === finalEvent.beat && !next) {
+          return finalEvent;
+        }
+        if (event.curve !== 'linear' || next?.inStart === region.inEnd) return;
+        const endBpm = tempoBpmAtBeat(time, region.inEnd);
+        if (endBpm === (next ? tempoBpmAtBeat(time, next.inStart) : event.bpm)) return;
+        // A splice has one value at its boundary. Close the outgoing ramp a
+        // tick earlier when the incoming section starts at a different BPM.
+        const beat = next ? (beatTick(region.inEnd) - 1) / PPQ : region.inEnd;
+        return { ...event, beat, bpm: tempoBpmAtBeat(time, beat), curve: 'step' };
+      },
+    },
+  );
+}
+
+function remapTimeSignatureMap(
+  project: Project,
+  regions: readonly TimelineRegion[],
+  lengthBeats: number,
+  usedIds: Set<string>,
+): TimeSignatureMapEvent[] {
+  return remapTimelineMap(
+    project.timeSignatureMap,
+    regions,
+    lengthBeats,
+    'ts',
+    (a, b) => a.numerator === b.numerator && a.denominator === b.denominator,
+    usedIds,
+  );
 }
 
 function evaluateAutomationAt(points: readonly AutomationPoint[], beat: number): number | null {
@@ -556,22 +619,8 @@ export function duplicateSection(
   }
 
   const usedIds = collectEntityIds(split);
-  const tempoMap = remapStepMap(
-    split.tempoMap,
-    regions,
-    newLengthBeats,
-    'tempo',
-    (a, b) => a.bpm === b.bpm,
-    usedIds,
-  );
-  const timeSignatureMap = remapStepMap(
-    split.timeSignatureMap,
-    regions,
-    newLengthBeats,
-    'ts',
-    (a, b) => a.numerator === b.numerator && a.denominator === b.denominator,
-    usedIds,
-  );
+  const tempoMap = remapTempoMap(split, regions, newLengthBeats, usedIds);
+  const timeSignatureMap = remapTimeSignatureMap(split, regions, newLengthBeats, usedIds);
   const chordTrack = remapChords(split.chordTrack, regions, usedIds);
   const audioTakeFolders = remapTakeFolders(split.audioTakeFolders, regions, usedIds);
   const automationLanes = remapAutomationLanes(
@@ -698,22 +747,8 @@ export function moveSection(
   }
 
   const usedIds = collectEntityIds(split);
-  const tempoMap = remapStepMap(
-    split.tempoMap,
-    regions,
-    oldLengthBeats,
-    'tempo',
-    (a, b) => a.bpm === b.bpm,
-    usedIds,
-  );
-  const timeSignatureMap = remapStepMap(
-    split.timeSignatureMap,
-    regions,
-    oldLengthBeats,
-    'ts',
-    (a, b) => a.numerator === b.numerator && a.denominator === b.denominator,
-    usedIds,
-  );
+  const tempoMap = remapTempoMap(split, regions, oldLengthBeats, usedIds);
+  const timeSignatureMap = remapTimeSignatureMap(split, regions, oldLengthBeats, usedIds);
   const chordTrack = remapChords(split.chordTrack, regions, usedIds);
   const audioTakeFolders = remapTakeFolders(split.audioTakeFolders, regions, usedIds);
   const automationLanes = remapAutomationLanes(
@@ -834,24 +869,10 @@ export function deleteSection(
   const usedIds = collectEntityIds(unlinked);
   const tempoMap = removesEntireSong
     ? [{ ...unlinked.tempoMap[0]!, beat: 0 }]
-    : remapStepMap(
-        unlinked.tempoMap,
-        regions,
-        newLengthBeats,
-        'tempo',
-        (a, b) => a.bpm === b.bpm,
-        usedIds,
-      );
+    : remapTempoMap(unlinked, regions, newLengthBeats, usedIds);
   const timeSignatureMap = removesEntireSong
     ? [{ ...unlinked.timeSignatureMap[0]!, beat: 0 }]
-    : remapStepMap(
-        unlinked.timeSignatureMap,
-        regions,
-        newLengthBeats,
-        'ts',
-        (a, b) => a.numerator === b.numerator && a.denominator === b.denominator,
-        usedIds,
-      );
+    : remapTimeSignatureMap(unlinked, regions, newLengthBeats, usedIds);
   const chordTrack = removesEntireSong ? [] : remapChords(unlinked.chordTrack, regions, usedIds);
   const audioTakeFolders = removesEntireSong
     ? []

@@ -140,6 +140,74 @@ describe('compileAudioWarpRenderRequests', () => {
     });
   });
 
+  function linearRamp(startBpm: number, endBpm: number, lengthBeats: number, sourceFrameCount: number) {
+    const project = fixture();
+    project.bpm = startBpm;
+    project.tempoMap = [
+      { id: 'tempo-0', beat: 0, bpm: startBpm, curve: 'linear' },
+      { id: 'tempo-1', beat: lengthBeats, bpm: endBpm },
+    ];
+    Object.assign(project.audioAssets[0]!, {
+      frameCount: sourceFrameCount,
+      byteLength: 2 * sourceFrameCount + 44,
+    });
+    const clip = project.tracks[0]!.clips[0] as AudioClip;
+    clip.startBeat = 0;
+    clip.lengthBeats = lengthBeats;
+    clip.sourceFrameCount = sourceFrameCount;
+    clip.audioWarp = {
+      ...clip.audioWarp!,
+      markers: [
+        { sourceFrame: 0, targetBeatOffset: 0 },
+        { sourceFrame: sourceFrameCount, targetBeatOffset: lengthBeats },
+      ],
+      pitchEnabled: false,
+      pitchRegions: [],
+    };
+
+    return project;
+  }
+
+  it('maps source frame 52800 to beat 2 inside a linear 60–180 BPM ramp', () => {
+    const project = linearRamp(60, 180, 4, 105_600);
+    const { knots } = compileAudioWarpRenderRequests(project, 48_000)[0]!;
+    const index = knots.findIndex((knot) => knot.sourceIndex >= 52_800);
+    const left = knots[index - 1]!;
+    const right = knots[index]!;
+    const fraction = (52_800 - left.sourceIndex) / (right.sourceIndex - left.sourceIndex);
+    const frame = Math.round(left.outputFrame + fraction * (right.outputFrame - left.outputFrame));
+    expect(Math.abs(frame - Math.round(2 * Math.LN2 * 48_000))).toBeLessThanOrEqual(3 * 48);
+  });
+
+  it('rejects a required ramp split when the first half exceeds the stretch limit', () => {
+    // The full ramp stretches by 1.73×, but the first beat requires 2.19×.
+    const project = linearRamp(20, 60, 2, 91_200);
+    const compile = () => compileAudioWarpRenderRequests(project, 48_000);
+    expect(compile).toThrowError(AudioWarpPlanError);
+    expect(compile).toThrowError(
+      expect.objectContaining({ code: 'invalid-edit', clipId: 'clip' }) as AudioWarpPlanError,
+    );
+  });
+
+  it('keeps interpolation within 3 ms on a steep linear 20–60 BPM ramp', () => {
+    const sampleRate = 48_000;
+    const sourceFrameCount = 192_000;
+    const project = linearRamp(20, 60, 2, sourceFrameCount);
+    const clip = project.tracks[0]!.clips[0] as AudioClip;
+    const { knots } = compileAudioWarpRenderRequests(project, sampleRate)[0]!;
+    for (const beat of [0.125, 0.5, 1, 1.5]) {
+      const sourceFrame = beat / clip.lengthBeats * sourceFrameCount;
+      const index = knots.findIndex((knot) => knot.sourceIndex >= sourceFrame);
+      const left = knots[index - 1]!;
+      const right = knots[index]!;
+      const fraction = (sourceFrame - left.sourceIndex) / (right.sourceIndex - left.sourceIndex);
+      const frame = left.outputFrame + fraction * (right.outputFrame - left.outputFrame);
+      // Integrating 60 / (20 + 20 * beat) gives 3 * log(1 + beat) seconds.
+      const expectedFrame = 3 * Math.log1p(beat) * sampleRate;
+      expect(Math.abs(frame - expectedFrame), `at beat ${beat}`).toBeLessThanOrEqual(144);
+    }
+  });
+
   it('rejects a tempo-boundary subsegment beyond local stretch limits', () => {
     const project = fixture();
     const clip = project.tracks[0]!.clips[0] as AudioClip;

@@ -40,6 +40,22 @@ function base(): Project {
 }
 
 describe('tempo-map mutations', () => {
+  it('persists curve-only edits and preserves the curve when moving or changing BPM', () => {
+    const added = expectSuccess(addTempoMapEvent(base(), { beat: 4, bpm: 90, curve: 'linear' }));
+    const id = added.eventId;
+    expect(added.project.tempoMap[1]?.curve).toBe('linear');
+    const moved = expectSuccess(updateTempoMapEvent(added.project, id, { beat: 6, bpm: 100 }));
+    expect(moved.project.tempoMap[1]?.curve).toBe('linear');
+    expect(encodeProjectJson(moved.project).ok).toBe(true);
+    expect(expectSuccess(updateTempoMapEvent(moved.project, id, { curve: 'linear' })).changed).toBe(false);
+    const step = expectSuccess(updateTempoMapEvent(moved.project, id, { curve: 'step' }));
+    expect(step.changed).toBe(true);
+    expect(step.project.tempoMap[1]?.curve).toBe('step');
+    const curve = 'bogus' as never;
+    expectFailure(addTempoMapEvent(moved.project, { beat: 2, bpm: 80, curve }), 'invalid-curve', moved.project);
+    expectFailure(updateTempoMapEvent(moved.project, id, { curve }), 'invalid-curve', moved.project);
+  });
+
   it('adds a tempo event immutably with a stable injected id', () => {
     const project = base();
     const before = structuredClone(project);

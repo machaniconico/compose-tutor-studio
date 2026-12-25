@@ -237,6 +237,21 @@ describe('optional Bus and Master stems', () => {
       .toBe(plan.frames + 1);
   });
 
+  it.each([false, true])('sizes a trimmed loop with optional buses and master (%s)', (includeBuses) => {
+    const project = routed();
+    const extras = { includeBuses, includeMaster: true };
+    const format = { sampleRate: 48000, bitDepth: 24 } as const;
+    const range = { startBeat: 1, endBeat: 4, startTick: 480, endTick: 1920 };
+    const plan = planStemZip(project, format, { ...extras, range });
+    expect(plan.frames).toBeLessThan(planStemZip(project, format, extras).frames);
+    expect(plan.files).toHaveLength(includeBuses ? 7 : 5);
+    const fromStart = planStemZip(project, format, {
+      ...extras, range: { ...range, startBeat: 0, startTick: 0 },
+    });
+    expect(plan.frames).toBe(fromStart.frames - Math.round(48000 * 60 / project.bpm));
+    expect(plan.files.every((file) => file.byteLength === wavFileByteLength(plan.frames, 24))).toBe(true);
+  });
+
   it('aligns a Master-only addition and reserves its file name', () => {
     const project = routed({ Chords: { name: 'Master' } });
     const format = { sampleRate: 48000, bitDepth: 24 } as const;

@@ -23,6 +23,7 @@ import {
   renderSelectedTrackToWav,
   RENDER_CHANNELS,
   type WavFormatOptions,
+  type WavRenderRange,
 } from '../../audio/wav';
 import { audioRoutingEdgeKey, resolveAudioRoutingMix } from '../../audio/graph';
 import { safeFileStem } from './download';
@@ -92,7 +93,11 @@ export function stemZipFileName(projectName: string): string {
   return `${safeFileStem(projectName)} - stems.zip`;
 }
 
-export type StemExportOptions = Readonly<{ includeBuses?: boolean; includeMaster?: boolean }>;
+export type StemExportOptions = Readonly<{
+  includeBuses?: boolean;
+  includeMaster?: boolean;
+  range?: WavRenderRange;
+}>;
 
 /** Source Tracks and optional fed Buses on active paths to Master. */
 export function stemTracks(project: Project, options: StemExportOptions = {}): Track[] {
@@ -172,19 +177,24 @@ export function planStemZip(
   format: WavFormatOptions,
   options: StemExportOptions = {},
 ): StemZipPlan {
+  return prepareStemZip(project, format, options).plan;
+}
+
+function prepareStemZip(project: Project, format: WavFormatOptions, options: StemExportOptions = {}) {
   const tracks = stemTracks(project, options);
   if (tracks.length === 0 && !options.includeMaster) {
     throw new StemExportError('書き出せるトラックがありません。ミュートやソロの設定を確認してください。');
   }
-  const trackFrames = tracks.map((track) => (
-    track.type === 'bus'
-      ? planBusTrackWavRender(project, track.id, format)
-      : planSelectedTrackWavRender(project, track.id, format)
-  ).frames);
-  const masterFrames = options.includeMaster
-    ? planWavRender(project, undefined, undefined, undefined, format).frames
-    : 0;
-  const frames = Math.max(masterFrames, ...trackFrames);
+  const renderOptions = options.range ? { ...format, range: options.range } : format;
+  const plans = tracks.map((track) => track.type === 'bus'
+    ? planBusTrackWavRender(project, track.id, renderOptions)
+    : planSelectedTrackWavRender(project, track.id, renderOptions));
+  if (options.includeMaster) {
+    plans.push(planWavRender(project, undefined, undefined, undefined, renderOptions));
+  }
+  // Pad before trimming, but reserve only the encoded frames in the ZIP.
+  const minFrames = Math.max(...plans.map((plan) => plan.frames));
+  const frames = Math.max(...plans.map((plan) => plan.outputFrames));
   const names = stemFileNames(tracks.map((track) => track.name));
   const bitDepth = format.bitDepth ?? 16;
   const byteLength = wavFileByteLength(frames, bitDepth);
@@ -196,7 +206,7 @@ export function planStemZip(
   if (options.includeMaster) files.unshift({ name: '00_Master.wav', byteLength, trackId: null });
   assertStemZipFits(files.map((file) => file.name), byteLength);
   assertZipStoreFits(files);
-  return { files, frames };
+  return { plan: { files, frames }, renderOptions: { ...renderOptions, minFrames, normalize: false } };
 }
 
 /** Render and pack stems sequentially; each lease is released before the next render. */
@@ -206,14 +216,13 @@ export async function buildStemZip(
   progressOrOptions?: ((current: number, total: number) => void) | StemExportOptions,
   options = typeof progressOrOptions === 'function' ? {} : progressOrOptions,
 ): Promise<Blob> {
-  const { files, frames } = planStemZip(project, format, options);
+  const { plan: { files }, renderOptions } = prepareStemZip(project, format, options);
   const busIds = new Set(project.tracks.filter((track) => track.type === 'bus').map((track) => track.id));
   return zipStore(files, async (_file, index) => {
     if (typeof progressOrOptions === 'function') progressOrOptions(index + 1, files.length);
     // Let the dialog paint before the next offline graph is built.
     await new Promise<void>((resolve) => setTimeout(resolve, 0));
     const { trackId } = files[index]!;
-    const renderOptions = { ...format, minFrames: frames, normalize: false };
     const lease = trackId === null
       ? await renderProjectToWav(project, renderOptions)
       : busIds.has(trackId)

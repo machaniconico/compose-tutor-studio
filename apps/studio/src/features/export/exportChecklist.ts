@@ -76,7 +76,7 @@ export function evaluateExportChecklist(
       id: 'exportRange',
       level: 'warning',
       title: '書き出す範囲',
-      advice: 'MIDIとWAVはループ範囲だけを書き出します。曲全体を共有するなら「曲全体」を選びましょう。',
+      advice: 'MIDIとWAVはループ範囲だけを書き出します。ステムZIPも同じ範囲です。曲全体を共有するなら「曲全体」を選びましょう。',
     });
   }
   return items;

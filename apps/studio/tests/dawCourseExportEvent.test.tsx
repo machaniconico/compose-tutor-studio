@@ -149,6 +149,18 @@ describe('export menu sharing controls', () => {
     );
   });
 
+  it('applies the selected loop to the stem ZIP', async () => {
+    const user = userEvent.setup();
+    expect(useStore.getState().setLoopRange(1, 4)).toBe(true);
+    renderExportMenu();
+    await user.selectOptions(screen.getByLabelText('書き出す範囲'), 'loop');
+    await user.click(screen.getByRole('button', { name: 'ステムZIP' }));
+    expect(mocks.buildStemZip).toHaveBeenCalledWith(
+      expect.anything(), expect.anything(),
+      expect.objectContaining({ range: expect.objectContaining({ startBeat: 1, endBeat: 4 }) }),
+    );
+  });
+
   it('warns about sharing a partial loop only while it is selected', async () => {
     const user = userEvent.setup();
     expect(useStore.getState().setLoopRange(0, 4)).toBe(true);

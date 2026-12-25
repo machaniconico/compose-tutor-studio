@@ -7,6 +7,7 @@ import {
 } from 'react';
 import {
   compileMusicalTime,
+  type TempoCurve,
   type TempoMapEvent,
   type TimeSignatureMapEvent,
 } from '@cts/project-model';
@@ -22,6 +23,7 @@ import {
 } from '../../state/tempoMapActions';
 import { useStore } from '../../state/store';
 import {
+  TEMPO_CURVE_LABELS,
   TEMPO_MAP_EVENT_TARGET_SIZE,
   buildTempoMapBarMarkers,
   buildTempoStepRegions,
@@ -55,6 +57,7 @@ type TempoDraft = Readonly<{
   eventId: string;
   beat: string;
   bpm: string;
+  curve: TempoCurve;
 }>;
 
 type TimeSignatureDraft = Readonly<{
@@ -77,6 +80,7 @@ function tempoDraft(event: TempoMapEvent): TempoDraft {
     eventId: event.id,
     beat: event.beat.toString(),
     bpm: event.bpm.toString(),
+    curve: event.curve ?? 'step',
   };
 }
 
@@ -258,6 +262,7 @@ export function TempoMapEditor() {
   }, [
     selectedTempo?.beat,
     selectedTempo?.bpm,
+    selectedTempo?.curve,
     selectedTempo?.id,
     selectedTimeSignature?.beat,
     selectedTimeSignature?.denominator,
@@ -475,6 +480,7 @@ export function TempoMapEditor() {
     const result = updateStudioTempoMapEvent(selectedTempo.id, {
       ...(selectedTempo.beat === 0 ? {} : { beat }),
       bpm,
+      ...(draft.curve !== (selectedTempo.curve ?? 'step') ? { curve: draft.curve } : {}),
     });
     if (!result.ok) {
       commandFailed(result);
@@ -483,7 +489,7 @@ export function TempoMapEditor() {
     setNotice({
       kind: 'status',
       message: `${result.changed
-        ? 'テンポの位置と値を更新しました。'
+        ? 'テンポの設定を更新しました。'
         : 'テンポはすでに入力どおりです。'}${stoppedSuffix(
         result.playbackStopped,
       )}`,
@@ -625,7 +631,7 @@ export function TempoMapEditor() {
           <p className="tempo-map-editor__eyebrow">曲全体の時間設計</p>
           <h3 id="tempo-map-editor-title">テンポ / 拍子</h3>
           <p>
-            テンポの段差と拍子の切り替わりを、同じ小節位置で確認できます。
+            テンポの変化と拍子の切り替わりを、同じ小節位置で確認できます。
           </p>
         </div>
         <output
@@ -751,6 +757,7 @@ export function TempoMapEditor() {
                     }}
                   >
                     {formatTempoMapBeat(region.bpm)}
+                    {region.rampTarget !== undefined ? ` → ${formatTempoMapBeat(region.rampTarget)}` : null}
                   </span>
                 );
               })}
@@ -963,6 +970,25 @@ export function TempoMapEditor() {
               }}
             />
           </label>
+          <div className="tempo-map-editor__curve">
+            <label htmlFor="tempo-map-curve-select">変化のしかた</label>
+            <select
+              id="tempo-map-curve-select"
+              value={draft.curve}
+              disabled={disabled}
+              aria-describedby="tempo-curve-help"
+              onChange={(event) => setDraft({
+                ...draft,
+                curve: event.currentTarget.value === 'linear' ? 'linear' : 'step',
+              })}
+            >
+              <option value="step">{TEMPO_CURVE_LABELS.step}</option>
+              <option value="linear">{TEMPO_CURVE_LABELS.linear}</option>
+            </select>
+          </div>
+          <p id="tempo-curve-help" className="tempo-map-editor__hint">
+            リニアでは、ここから次のテンポまで少しずつ速さが変わります。次のテンポがないときは同じ速さで続きます。
+          </p>
           {selectedTempo.beat === 0 ? (
             <p id="tempo-map-anchor-help" className="tempo-map-editor__anchor-help">
               曲の先頭に固定されています。BPMは変更できます。
