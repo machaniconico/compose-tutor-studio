@@ -424,8 +424,8 @@ export type StoreState = {
   toggleDrumStep: (clipId: string, lane: DrumLane, stepIndex: number) => boolean;
 
   // mixer actions
-  setTrackVolume: (trackId: string, volume: number) => void;
-  setTrackPan: (trackId: string, pan: number) => void;
+  setTrackVolume: (trackId: string, volume: number, transactionToken?: object) => void;
+  setTrackPan: (trackId: string, pan: number, transactionToken?: object) => void;
   toggleMute: (trackId: string) => void;
   toggleSolo: (trackId: string) => void;
 
@@ -560,8 +560,9 @@ export type StoreState = {
    * Open an app-wide edit transaction with a fresh token.
    * Every edit keeps the normal gates. Commit records one Undo step and
    * schedules one autosave. Audio and automation recording refuse a begin.
+   * An interruptible transaction commits before edits from another owner.
    */
-  beginProjectTransaction: (token: object, pointerId?: number) => boolean;
+  beginProjectTransaction: (token: object, pointerId?: number, mode?: 'interruptible') => boolean;
   commitProjectTransaction: (token: object) => boolean;
   /** Restore the pre-gesture project without changing history or transport. */
   cancelProjectTransaction: (token: object) => boolean;
@@ -1890,6 +1891,7 @@ export function createStudioStore(
     base: Project;
     projectId: string;
     activationId: string;
+    interruptible: boolean;
     /** Read-scalar targets edited during playback, republished on cancel. */
     readScalarTargets: AutomationTarget[];
   } | null = null;
@@ -1926,8 +1928,8 @@ export function createStudioStore(
         return false;
       }
     }
-    // A gesture left open must never be applied to the next project, and its
-    // mid-drag state must not be flushed by the switch.
+    if (!commitInterruptibleProjectTransaction()) return false;
+    // A pointer gesture's mid-drag state must not be flushed by the switch.
     closeProjectTransaction('cancel');
     set({ projectOperationBusy: true });
     try {
@@ -1965,6 +1967,7 @@ export function createStudioStore(
     // A normal close cannot legitimately own the lifecycle once irreversible
     // erase has started. Never replace stronger erase evidence defensively.
     if (state.localDataErase.phase !== 'idle') return;
+    commitInterruptibleProjectTransaction();
     clearSaveTimers();
     set({
       projectOperationBusy: true,
@@ -2040,6 +2043,7 @@ export function createStudioStore(
 
     // Everything below is one-way. The busy flag, timers, renderer fence, and
     // coordinator seal all take effect synchronously before native prepare.
+    commitInterruptibleProjectTransaction();
     set((state) => ({
       projectOperationBusy: true,
       transport: {
@@ -2614,6 +2618,18 @@ export function createStudioStore(
     return mode === 'cancel';
   };
 
+  // Debounced MIDI edits are committed when another operation takes over.
+  const commitInterruptibleProjectTransaction = (owner?: object): boolean =>
+    !openProjectTransaction?.interruptible
+    || openProjectTransaction.token === owner
+    || !transactionMatchesActiveProject()
+    || get().commitProjectTransaction(openProjectTransaction.token);
+
+  const hasPendingInterruptibleEdit = (): boolean =>
+    openProjectTransaction?.interruptible === true
+    && transactionMatchesActiveProject()
+    && openProjectTransaction.base !== get().project;
+
   /**
    * Tutorial events for what a committed change did to the project's structure.
    * One shared point, so every path that creates a track or changes the song
@@ -2646,8 +2662,10 @@ export function createStudioStore(
     automationAuthorization?: AutomationRecordingOwnership,
     automationReadScalarTarget?: AutomationTarget,
     committingMidiTake = false,
+    transactionToken?: object,
   ): boolean => {
     if (get().projectOperationBusy || get().midiRecordingActive !== committingMidiTake) return false;
+    if (!commitInterruptibleProjectTransaction(transactionToken)) return false;
     if (
       openProjectTransaction !== null
       && (recordingAuthorization !== undefined || automationAuthorization !== undefined)
@@ -3165,7 +3183,7 @@ export function createStudioStore(
     },
 
     // --- mixer ---
-    setTrackVolume: (trackId, volume) => {
+    setTrackVolume: (trackId, volume, transactionToken) => {
       const state = get();
       const project = state.project;
       const track = project.tracks.find((t) => t.id === trackId);
@@ -3210,6 +3228,8 @@ export function createStudioStore(
         state.transport.phase === 'playing' && automationMode === 'read'
           ? target ?? undefined
           : undefined,
+        false,
+        transactionToken,
       );
       if (!committed) return;
       const adoptedTrack = get().project.tracks.find((candidate) => candidate.id === trackId);
@@ -3223,7 +3243,7 @@ export function createStudioStore(
         },
       });
     },
-    setTrackPan: (trackId, pan) => {
+    setTrackPan: (trackId, pan, transactionToken) => {
       const state = get();
       const project = state.project;
       const track = project.tracks.find((candidate) => candidate.id === trackId);
@@ -3266,6 +3286,8 @@ export function createStudioStore(
         state.transport.phase === 'playing' && automationMode === 'read'
           ? target ?? undefined
           : undefined,
+        false,
+        transactionToken,
       );
     },
     toggleMute: (trackId) => {
@@ -3297,6 +3319,7 @@ export function createStudioStore(
       ) {
         return false;
       }
+      if (!commitInterruptibleProjectTransaction()) return false;
       const latest = get();
       const result = automationCoordinator.setTrackMode(
         latest.project,
@@ -3390,6 +3413,7 @@ export function createStudioStore(
         return false;
       }
       if (Object.values(state.automationRecording.trackModes).some((mode) => mode !== 'read')) {
+        if (!commitInterruptibleProjectTransaction()) return false;
         closeProjectTransaction('commit');
       }
       const result = automationCoordinator.attachPlayback({
@@ -3954,6 +3978,7 @@ export function createStudioStore(
       }
       const started = startMidiTake(state.project, options);
       if (!started.ok) return started;
+      if (!commitInterruptibleProjectTransaction()) return refuseMidiRecording('project-busy');
       if (openProjectTransaction !== null && !closeProjectTransaction('commit')) {
         return refuseMidiRecording('project-busy');
       }
@@ -4126,6 +4151,7 @@ export function createStudioStore(
       }
       // Like Undo finalizing an automation pass: an open gesture becomes one
       // committed step before recording freezes its snapshot.
+      if (!commitInterruptibleProjectTransaction()) return null;
       closeProjectTransaction('commit');
       const operationId = nextAudioRecordingOperationId;
       nextAudioRecordingOperationId =
@@ -4208,9 +4234,11 @@ export function createStudioStore(
       }
       void refreshAudioAssetIssuesNow(restored);
     },
-    canUndo: () => get().audioRecordingOperationId === null && !get().midiRecordingActive && get().past.length > 0,
-    canRedo: () => get().audioRecordingOperationId === null && !get().midiRecordingActive && get().future.length > 0,
-    beginProjectTransaction: (token, pointerId) => {
+    canUndo: () => get().audioRecordingOperationId === null && !get().midiRecordingActive
+      && (get().past.length > 0 || hasPendingInterruptibleEdit()),
+    canRedo: () => get().audioRecordingOperationId === null && !get().midiRecordingActive
+      && !hasPendingInterruptibleEdit() && get().future.length > 0,
+    beginProjectTransaction: (token, pointerId, mode) => {
       const state = get();
       if (automationCoordinator.hasActivePass()) {
         set({
@@ -4229,6 +4257,7 @@ export function createStudioStore(
       ) {
         return false;
       }
+      if (!commitInterruptibleProjectTransaction(token)) return false;
       if (openProjectTransaction !== null) {
         if (transactionMatchesActiveProject()) return false;
         openProjectTransaction = null;
@@ -4236,9 +4265,10 @@ export function createStudioStore(
       openProjectTransaction = {
         token,
         pointerId,
-        base: state.project,
+        base: get().project,
         projectId: state.project.id,
         activationId: state.saveState.activationId,
+        interruptible: mode === 'interruptible',
         readScalarTargets: [],
       };
       return true;
@@ -4281,25 +4311,28 @@ export function createStudioStore(
       }
       const state = get();
       if (state.projectOperationBusy) return false;
+      if (!commitInterruptibleProjectTransaction()) return false;
+      const current = get();
       if (!coordinator.markDirty({
         // Mid-gesture, the last committed project is what gets saved.
         project: get().committedProject(),
-        activationId: state.saveState.activationId,
-        revision: state.saveState.revision,
+        activationId: current.saveState.activationId,
+        revision: current.saveState.revision,
       })) {
         exposeCoordinatorConflict();
         return false;
       }
       firstDirtyAt ??= Date.now();
-      set({ saveState: { ...state.saveState, phase: 'pending' } });
+      set({ saveState: { ...current.saveState, phase: 'pending' } });
       return flushPendingSaveNow();
     },
     flushPendingSave: () =>
-      get().localDataErase.phase === 'idle'
+      get().localDataErase.phase === 'idle' && commitInterruptibleProjectTransaction()
         ? flushPendingSaveNow()
         : Promise.resolve(false),
     flushPendingSaveSynchronously: () => {
       if (get().localDataErase.phase !== 'idle') return false;
+      if (!commitInterruptibleProjectTransaction()) return false;
       clearSaveTimers();
       const result = coordinator.flushSynchronously();
       if (!result.ok) {
@@ -4378,6 +4411,7 @@ export function createStudioStore(
         return false;
       }
       if (!finalizeAutomationPass('native-close')) return false;
+      if (!commitInterruptibleProjectTransaction()) return false;
       nativeCloseFenced = true;
       set((current) => ({
         projectOperationBusy: true,

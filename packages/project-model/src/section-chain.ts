@@ -1,7 +1,9 @@
 import { makeId } from './ids';
 import { barToBeatAt, compileMusicalTime } from './time';
 import { resolveClipContent, buildClipIndex } from './clip-resolution';
-import type { ChordEvent, Clip, Project, Section } from './types';
+import { prepareSectionCopies } from './sections';
+import { MAX_PROJECT_LENGTH_BARS, validateProject } from './validation';
+import type { Clip, Project, Section } from './types';
 
 export type SectionChainStep = Readonly<{
   id: string;
@@ -72,10 +74,25 @@ export function flattenSectionChainToProject(
   const slices = expandSectionChain(project, chain);
   if (slices.length === 0) return null;
 
-  const clipIndex = buildClipIndex(project);
+
   const totalBeats = slices.reduce((sum, s) => sum + s.lengthBeats, 0);
   const totalBars = slices.reduce((sum, s) => sum + s.lengthBars, 0);
 
+  if (totalBars > MAX_PROJECT_LENGTH_BARS) return null;
+  // Older callers may shorten the timeline while retaining full-length starter clips.
+  const source = { ...project, tracks: project.tracks.map(track => ({
+    ...track,
+    clips: track.clips.map(clip => clip.startBeat + clip.lengthBeats > project.lengthBeats
+      ? { ...clip, lengthBeats: project.lengthBeats - clip.startBeat } : clip),
+  })) };
+  const prepared = prepareSectionCopies(source, slices.map((slice) => ({
+    inStart: slice.sourceStartBeat,
+    inEnd: slice.sourceEndBeat,
+    outStart: slice.targetStartBeat,
+    isCopy: true,
+  })), totalBeats);
+  if (!prepared) return null;
+  const clipIndex = buildClipIndex(prepared);
   const nextSections: Section[] = slices.map((slice) => ({
     id: makeId('sec'),
     name: slice.repeatIndex > 0 ? `${slice.section.name} (${slice.repeatIndex + 1})` : slice.section.name,
@@ -84,62 +101,23 @@ export function flattenSectionChainToProject(
     lengthBars: slice.lengthBars,
   }));
 
-  const nextChords: ChordEvent[] = [];
-  for (const slice of slices) {
-    for (const chord of project.chordTrack) {
-      if (chord.startBeat >= slice.sourceStartBeat && chord.startBeat < slice.sourceEndBeat) {
-        const offset = chord.startBeat - slice.sourceStartBeat;
-        const duration = Math.min(chord.durationBeats, slice.lengthBeats - offset);
-        if (duration > 0) {
-          nextChords.push({
-            ...chord,
-            id: makeId('chord'),
-            startBeat: slice.targetStartBeat + offset,
-            durationBeats: duration,
-          });
-        }
-      }
-    }
-  }
-
-  const nextTracks = project.tracks.map((track) => {
+  const nextTracks = prepared.tracks.map((track) => {
     if (track.type === 'master' || track.type === 'bus') return track;
     const nextClips: Clip[] = [];
     for (const slice of slices) {
       for (const rawClip of track.clips) {
-        const clip = resolveClipContent(project, rawClip, clipIndex);
+        const clip = resolveClipContent(prepared, rawClip, clipIndex);
         if (!clip) continue;
         if (clip.startBeat >= slice.sourceStartBeat && clip.startBeat < slice.sourceEndBeat) {
           const offset = clip.startBeat - slice.sourceStartBeat;
-          const lengthBeats = Math.min(clip.lengthBeats, slice.lengthBeats - offset);
-          if (!(lengthBeats > 0)) continue;
           const cloned: Clip = {
             ...clip,
             id: makeId('clip'),
             startBeat: slice.targetStartBeat + offset,
-            lengthBeats,
-            ...(clip.notes
-              ? {
-                  notes: clip.notes
-                    .filter((n) => n.startBeat < lengthBeats)
-                    .map((n) => ({
-                      ...n,
-                      id: makeId('note'),
-                      durationBeats: Math.min(n.durationBeats, lengthBeats - n.startBeat),
-                    })),
-                }
-              : {}),
-            ...(clip.controlPoints
-              ? {
-                  controlPoints: clip.controlPoints
-                    .filter((p) => p.beat <= lengthBeats)
-                    .map((p) => ({ ...p, id: makeId('cc') })),
-                }
-              : {}),
-            ...(clip.drumEvents
-              ? { drumEvents: clip.drumEvents.map((d) => ({ ...d, id: makeId('drum') })) }
-              : {}),
           };
+          if (clip.notes) cloned.notes = clip.notes.map(n => ({ ...n, id: makeId('note') }));
+          if (clip.controlPoints) cloned.controlPoints = clip.controlPoints.map(p => ({ ...p, id: makeId('cc') }));
+          if (clip.drumEvents) cloned.drumEvents = clip.drumEvents.map(d => ({ ...d, id: makeId('drum') }));
           delete cloned.aliasOf;
           nextClips.push(cloned);
         }
@@ -148,12 +126,11 @@ export function flattenSectionChainToProject(
     return { ...track, clips: nextClips };
   });
 
-  return {
-    ...project,
+  const candidate = {
+    ...prepared,
     lengthBars: totalBars,
-    lengthBeats: totalBeats,
     sections: nextSections,
-    chordTrack: nextChords,
     tracks: nextTracks,
   };
+  return validateProject(candidate).valid ? candidate : null;
 }

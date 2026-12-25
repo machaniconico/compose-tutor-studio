@@ -461,7 +461,17 @@ function evaluateAutomationSegment(from: AutomationPoint, to: AutomationPoint, b
   return evaluateAutomationCurve(from.value, to.value, (beat - from.beat) / (to.beat - from.beat), from.curve);
 }
 
+function automationBaseValue(project: Project, target: AutomationLane['target']): number {
+  const track = project.tracks.find(candidate => candidate.id === target.trackId)!;
+  switch (target.type) {
+    case 'track-volume': return track.volume;
+    case 'track-pan': return track.pan;
+    case 'track-filter-cutoff': return 0; // Octave offset from the instrument cutoff.
+  }
+}
+
 type ClippedAutomationCurve = {
+  isCurved: boolean;
   from: AutomationPoint;
   to: AutomationPoint;
   startBeat: number;
@@ -471,17 +481,20 @@ type ClippedAutomationCurve = {
 };
 
 function remapAutomationLanes(
-  lanes: readonly AutomationLane[],
+  project: Project,
   regions: readonly TimelineRegion[],
   oldLengthBeats: number,
   newLengthBeats: number,
   usedIds: Set<string>,
+  { carryInValue = false } = {},
 ): AutomationLane[] {
-  return lanes.map((lane) => {
+  return project.automationLanes.map((lane) => {
     if (lane.points.length === 0) return lane;
     const keptOriginalIds = new Set<string>();
     const raw: AutomationPoint[] = [];
     const clippedCurves: ClippedAutomationCurve[] = [];
+    const boundaries = new Set<AutomationPoint>();
+    const firstTick = beatTick(lane.points[0]!.beat);
 
     regions.forEach((region, regionIndex) => {
       if (region.inEnd <= region.inStart) return;
@@ -491,8 +504,19 @@ function remapAutomationLanes(
       const inEndTick = beatTick(region.inEnd);
       const includesEnd = !nextRegion && inEndTick === beatTick(oldLengthBeats);
       const continuesAtEnd = nextRegion !== undefined && beatTick(nextRegion.inStart) === inEndTick;
-      const firstIndex = lane.points.findIndex(point => beatTick(point.beat) >= inStartTick);
-      if (firstIndex < 0) return;
+      const firstPointInOrAfterRegion = lane.points.findIndex(point => beatTick(point.beat) >= inStartTick);
+      if (firstPointInOrAfterRegion < 0 && !carryInValue) return;
+      const firstIndex = firstPointInOrAfterRegion < 0 ? lane.points.length : firstPointInOrAfterRegion;
+
+      const regionOffset = raw.length;
+      if (carryInValue && regionOffset > 0 && inStartTick < firstTick) {
+        raw.push({
+          id: allocateUniqueId('autopt', usedIds),
+          beat: region.outStart,
+          value: automationBaseValue(project, lane.target),
+          interpolation: 'hold',
+        });
+      }
 
       for (let index = Math.max(0, firstIndex - 1); index < lane.points.length; index += 1) {
         const from = lane.points[index]!;
@@ -501,17 +525,21 @@ function remapAutomationLanes(
         const to = lane.points[index + 1];
         const toTick = to ? beatTick(to.beat) : Infinity;
         const clippedAtStart = fromTick < inStartTick;
-        const isCurved = from.interpolation === 'linear' && Math.abs(from.curve ?? 0) >= 1e-6;
-        if (clippedAtStart && (!to || toTick <= inStartTick || from.interpolation !== 'linear'
-          || (regionIndex === 0 && !isCurved))) continue;
+        const ramps = from.interpolation === 'linear' && to !== undefined;
+        const isCurved = ramps && Math.abs(from.curve ?? 0) >= 1e-6;
+        if (clippedAtStart) {
+          // An exact boundary point already defines the incoming value.
+          if (toTick <= inStartTick) continue;
+          if (!carryInValue && (!ramps || (regionIndex === 0 && !isCurved))) continue;
+        }
 
         const startBeat = clippedAtStart ? region.inStart : from.beat;
         const clippedAtEnd = toTick > inEndTick
           || (toTick === inEndTick && !includesEnd && !continuesAtEnd);
         // Reapplying the exponent to a cropped interval changes its interior.
         const flattenCurve = isCurved && (clippedAtStart || clippedAtEnd);
-        if (to && flattenCurve) {
-          const needsEndPoint = clippedAtEnd && !continuesAtEnd;
+        const needsEndPoint = ramps && clippedAtEnd && !continuesAtEnd;
+        if (to && (flattenCurve || (carryInValue && needsEndPoint))) {
           let endBeat = Math.min(to.beat, region.inEnd);
           if (needsEndPoint && nextRegion) {
             // The incoming region owns the splice beat. Close the outgoing
@@ -519,25 +547,31 @@ function remapAutomationLanes(
             endBeat = Math.max(startBeat + (endBeat - startBeat) / 2, endBeat - 1 / PPQ);
           }
           if (endBeat > startBeat) {
-            clippedCurves.push({ from, to, startBeat, endBeat, shift, needsEndPoint });
+            clippedCurves.push({ isCurved, from, to, startBeat, endBeat, shift, needsEndPoint });
           }
         }
 
         const { curve, ...point } = from;
+        const holdsValue = !ramps && (carryInValue || clippedAtStart);
         const reuseId = !clippedAtStart && !region.isCopy && !keptOriginalIds.has(point.id);
         if (reuseId) keptOriginalIds.add(point.id);
         raw.push({
           ...point,
           id: reuseId ? point.id : allocateUniqueId('autopt', usedIds),
           beat: Math.max(0, Math.min(newLengthBeats, startBeat + shift)),
-          value: clippedAtStart ? evaluateAutomationSegment(from, to!, startBeat) : point.value,
-          ...((!to || !flattenCurve) && curve !== undefined ? { curve } : {}),
+          value: clippedAtStart && ramps ? evaluateAutomationSegment(from, to, startBeat) : point.value,
+          interpolation: holdsValue ? 'hold' : point.interpolation,
+          ...(!holdsValue && !flattenCurve && curve !== undefined ? { curve } : {}),
         });
+      }
+      if (carryInValue && raw.length > regionOffset) {
+        boundaries.add(raw[regionOffset]!);
+        boundaries.add(raw[raw.length - 1]!);
       }
     });
 
     // Enforce strictly increasing beats within [0, newLengthBeats].
-    const normalized: AutomationPoint[] = [];
+    let normalized: AutomationPoint[] = [];
     for (const pt of raw) {
       const last = normalized[normalized.length - 1];
       if (last && pt.beat <= last.beat) {
@@ -547,6 +581,23 @@ function remapAutomationLanes(
       normalized.push(pt);
     }
 
+    // A chain may repeat a full lane. Thin only interior points, evenly,
+    // reserving each slice's first and last values and its outgoing ramp end.
+    if (carryInValue) {
+      const limit = MAX_AUTOMATION_POINTS_PER_LANE - clippedCurves.filter(s => s.needsEndPoint).length;
+      if (normalized.length > limit) {
+        const interior = normalized.length - normalized.filter(point => boundaries.has(point)).length;
+        const excess = normalized.length - limit;
+        let remainder = 0;
+        normalized = normalized.filter(point => {
+          if (boundaries.has(point)) return true;
+          remainder += excess;
+          if (remainder < interior) return true;
+          remainder -= interior;
+          return false;
+        });
+      }
+    }
     if (clippedCurves.length === 0) return { ...lane, points: normalized };
     let budget = MAX_AUTOMATION_POINTS_PER_LANE - normalized.length;
     const occupiedBeats = new Set(normalized.map(point => point.beat));
@@ -566,8 +617,9 @@ function remapAutomationLanes(
     for (const segment of clippedCurves) {
       if (segment.needsEndPoint && budget > 0) addSample(segment, segment.endBeat);
     }
-    clippedCurves.forEach((segment, index) => {
-      const interiorCount = Math.min(15, Math.ceil(budget / (clippedCurves.length - index)));
+    const curved = clippedCurves.filter(segment => segment.isCurved);
+    curved.forEach((segment, index) => {
+      const interiorCount = Math.min(15, Math.ceil(budget / (curved.length - index)));
       for (let step = 1; step <= interiorCount; step += 1) {
         const beat = segment.startBeat
           + (segment.endBeat - segment.startBeat) * step / (interiorCount + 1);
@@ -661,7 +713,7 @@ export function duplicateSection(
   const chordTrack = remapChords(split.chordTrack, regions, usedIds);
   const audioTakeFolders = remapTakeFolders(split.audioTakeFolders, regions, usedIds);
   const automationLanes = remapAutomationLanes(
-    split.automationLanes,
+    split,
     regions,
     oldLengthBeats,
     newLengthBeats,
@@ -789,7 +841,7 @@ export function moveSection(
   const chordTrack = remapChords(split.chordTrack, regions, usedIds);
   const audioTakeFolders = remapTakeFolders(split.audioTakeFolders, regions, usedIds);
   const automationLanes = remapAutomationLanes(
-    split.automationLanes,
+    split,
     regions,
     oldLengthBeats,
     oldLengthBeats,
@@ -917,7 +969,7 @@ export function deleteSection(
   const automationLanes = removesEntireSong
     ? unlinked.automationLanes.map((lane) => ({ ...lane, points: [] }))
     : remapAutomationLanes(
-        unlinked.automationLanes,
+        unlinked,
         regions,
         oldLengthBeats,
         newLengthBeats,
@@ -965,4 +1017,32 @@ export function deleteSection(
   });
 
   return finalizeCandidate(project, candidate);
+}
+
+/** Split once at source boundaries, then copy the non-clip timeline in playback order. */
+export function prepareSectionCopies(
+  project: Project,
+  regions: readonly TimelineRegion[],
+  lengthBeats: number,
+): Project | null {
+  const edges = regions.flatMap(({ inStart, inEnd }) => [inStart, inEnd]);
+  const split = splitAtEdges(project, edges, systemClock);
+  if (typeof split === 'string') return null;
+  const ids = collectEntityIds(split);
+  const tempoMap = remapTempoMap(split, regions, lengthBeats, ids);
+  const timeSignatureMap = remapTimeSignatureMap(split, regions, lengthBeats, ids);
+  if (!tempoMap[0] || !timeSignatureMap[0]) return null;
+  return {
+    ...split,
+    lengthBeats,
+    bpm: tempoMap[0].bpm,
+    timeSignature: [timeSignatureMap[0].numerator, timeSignatureMap[0].denominator],
+    tempoMap,
+    timeSignatureMap,
+    chordTrack: remapChords(split.chordTrack, regions, ids),
+    audioTakeFolders: remapTakeFolders(split.audioTakeFolders, regions, ids),
+    automationLanes: remapAutomationLanes(
+      split, regions, project.lengthBeats, lengthBeats, ids, { carryInValue: true },
+    ),
+  };
 }

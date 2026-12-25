@@ -18,7 +18,9 @@ const budgets = {
   // while keeping initial gzip well under 410 KiB (382.1 KiB). Re-baselined with ~4.5% headroom.
   // 2026-12-13: Phase 1〜3 の UI/UX 改善後 (JS 1915.8 KiB raw / 589.3 KiB gzip, CSS 156.3 KiB raw / 26.8 KiB gzip)
   // に合わせて jsRaw / jsGzip / cssRaw / cssGzip を re-baseline (余裕は約 5〜12%)。jsInitialGzip は据え置き。
-  jsRaw: 2020 * KiB,
+  // 2026-12-26: Phase 7A（Section Chain 展開 UI + MIDI Learn CC 割当）で 2021 KiB に到達。
+  // 残る Phase 8A〜8B の非同期/既存モジュール UI 接続分を見込んで jsRaw / cssRaw を約 6% 余裕で re-baseline。jsInitialGzip は 410 KiB 据え置き。
+  jsRaw: 2150 * KiB,
   // 全 JS チャンクの合計(遅延読み込み分を含む)。2026-12-01: US-013(#94)・書き出しチェック/履歴(#95)・
   // チュートリアル3段階フィードバック(#96)・録音ダイアログ遅延読込(#99)で 529.5 KiB。約 6% の余裕で 560 KiB。
   // 2026-12-26: Phase 6A（ステムZIP範囲指定・linearテンポランプ・AssetPool接続・AudioWarpランプ対応）後の
@@ -27,7 +29,7 @@ const budgets = {
   // 起動時に読み込む JS(index.html の entry + modulepreload)の gzip。2026-11-29: エディタタブ遅延読込で
   // 433.8 -> 379.8 KiB。2026-12-01: 録音ダイアログ遅延読込(#99)で 368.9 KiB に縮小したため 430 -> 410 KiB へ引き締め。
   jsInitialGzip: 410 * KiB,
-  cssRaw: 170 * KiB, // 2026-12-01: 122.2 KiB after UI enhancement phases (dark/light/high-contrast + panel layout + hover guide); 2026-12-13: 156.3 KiB
+  cssRaw: 180 * KiB, // 2026-12-01: 122.2 KiB; 2026-12-13: 156.3 KiB; 2026-12-26: Phase 7A 168.6 KiB (+~6.5% headroom)
   cssGzip: 30 * KiB,
 };
 

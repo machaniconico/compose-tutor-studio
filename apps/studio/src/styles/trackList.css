@@ -37,12 +37,13 @@
   font-size: var(--fs-xs);
 }
 
-.midi-keyboard__panel {
+.pr__popover.midi-keyboard__panel {
   position: fixed;
   right: auto;
   display: grid;
   gap: var(--sp-2);
-  width: 220px;
+  width: 320px;
+  grid-template-columns: minmax(0, 1fr);
 }
 
 .midi-keyboard__panel p {
@@ -487,5 +488,27 @@
   padding: var(--sp-3);
   border-left: 3px solid var(--accent);
   background: var(--bg-panel-2);
+}
+
+.midi-learn {
+  display: grid;
+  gap: var(--sp-2);
+  border-top: 1px solid var(--border);
+  padding-top: var(--sp-2);
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+
+.midi-learn > div,
+.midi-learn > div > div {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+}
+
+.midi-learn > div > div {
+  width: 100%;
 }
 }

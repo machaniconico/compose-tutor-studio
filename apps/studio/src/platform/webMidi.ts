@@ -4,7 +4,16 @@
 // Web MIDI, so `requestMIDIAccess` is absent there; that is detected by feature
 // (never by crashing) and explained in Japanese by the caller.
 // Channels: every channel (1-16) is accepted; there is no channel filter.
-// Sustain pedal (CC64) and every other control change are ignored.
+// CCs are routed separately so the note-only API stays unchanged.
+
+export function parseMidiCc(status: number, ccNumber: number, value7Bit: number) {
+  if (!Number.isInteger(status) || status < 0xb0 || status > 0xbf
+    || !Number.isInteger(ccNumber) || ccNumber < 0 || ccNumber > 127
+    || !Number.isInteger(value7Bit) || value7Bit < 0 || value7Bit > 127) return null;
+  return { channel: status & 0x0f, ccNumber, value7Bit };
+}
+
+type CcHandler = (channel: number, ccNumber: number, value7Bit: number) => void;
 
 export type MidiNoteMessage =
   | { type: 'noteOn'; channel: number; pitch: number; velocity: number }
@@ -63,7 +72,7 @@ export type MidiParser = {
  * not disturb the state. A system or sysex status byte (0xF0-0xF7), an
  * out-of-range byte or reset() clears the state.
  */
-export function createMidiParser(): MidiParser {
+export function createMidiParser(onCc?: CcHandler): MidiParser {
   let status = 0;
   let pending: number[] = [];
   const clear = () => {
@@ -107,6 +116,9 @@ export function createMidiParser(): MidiParser {
         );
       } else if (kind === 0x80) {
         out.push({ type: 'noteOff', channel, pitch });
+      } else if (onCc && kind === 0xb0) {
+        const cc = parseMidiCc(status, pitch, velocity);
+        if (cc) onCc(cc.channel, cc.ccNumber, cc.value7Bit);
       }
     }
     return out;
@@ -162,6 +174,7 @@ export type MidiListener = {
   /** A listened input went away (unplugged). */
   onDisconnect: () => void;
   onNote: (inputId: string, note: MidiNoteMessage) => void;
+  onCc?: CcHandler;
   /** Optional callback for CC64 sustain, CC1 modulation, CC11 expression, and Pitch Bend. */
   onControl?: (inputId: string, control: MidiControlMessage) => void;
 };
@@ -199,7 +212,11 @@ export function listenForMidi(
     if (lost) listener.onDisconnect();
     for (const input of connected) {
       if (listening.has(input)) continue;
-      const parser = createMidiParser();
+      const parser = createMidiParser((channel, cc, value) => {
+        if (listener.onCc && accepts({ id: input.id, name: input.name ?? '' })) {
+          listener.onCc(channel, cc, value);
+        }
+      });
       const handler = (event: Event) => {
         if (input.state !== 'connected') return;
         const info = { id: input.id, name: input.name ?? '' };

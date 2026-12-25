@@ -1,4 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { MidiLearnPanel } from "./MidiLearnPanel";
+import { cancelMidiLearnArm, processIncomingMidiCc } from "../input/midiLearnStore";
 import { createPortal } from "react-dom";
 import { useStore } from "../../state/store";
 import {
@@ -78,7 +80,7 @@ export function MidiKeyboardControl() {
       if (rect)
         setAnchor({
           top: rect.bottom + 4,
-          left: Math.max(8, Math.min(rect.left, window.innerWidth - 236)),
+          left: Math.max(8, Math.min(rect.left, window.innerWidth - 336)),
         });
     };
     place();
@@ -88,6 +90,7 @@ export function MidiKeyboardControl() {
 
   const teardown = () => {
     epochRef.current += 1;
+    cancelMidiLearnArm();
     listeningRef.current?.stop();
     listeningRef.current = null;
     releaseHeldNotesMatching(MIDI_ID_PREFIX);
@@ -132,6 +135,7 @@ export function MidiKeyboardControl() {
             releaseHeldNotesMatching(MIDI_ID_PREFIX);
             releaseAllRecentNotes(MIDI_ID_PREFIX);
           },
+          onCc: processIncomingMidiCc,
           onNote: (inputId, note) => {
             // One id per device, channel and key: held independently, and never clashes with PC-key ids (event.code).
             const id = `${MIDI_ID_PREFIX}${inputId}:${note.channel}:${note.pitch}`;
@@ -187,7 +191,7 @@ export function MidiKeyboardControl() {
         createPortal(
           <div
             className="pr__popover midi-keyboard__panel"
-            style={{ top: anchor.top, left: anchor.left }}
+            style={{ top: anchor.top, left: anchor.left, maxHeight: `calc(100vh - ${anchor.top + 8}px)` }}
             role="group"
             aria-label="MIDI キーボード"
           >
@@ -224,6 +228,7 @@ export function MidiKeyboardControl() {
                 </button>
               </>
             )}
+            {active && <MidiLearnPanel />}
             {message && <p role="status">{message}</p>}
             {active && (
               <p className="midi-keyboard__hint">

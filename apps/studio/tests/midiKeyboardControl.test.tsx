@@ -147,3 +147,31 @@ it('persists only a non-empty device name, never a port id', async () => {
   fireEvent.change(select, { target: { value: options[2]!.value } });
   expect(localStorage.getItem('cts.midiInputName')).toBe('Keys');
 });
+
+it('arms, cancels, learns only the selected input, dispatches and unbinds a knob', async () => {
+  const access = new Access();
+  const kb = new Input('private-port-id', 'Keys');
+  const other = new Input('second', 'Other');
+  access.inputs.set(kb.id, kb);
+  access.inputs.set(other.id, other);
+  localStorage.setItem('cts.midiInputName', kb.name);
+  nav.requestMIDIAccess = vi.fn(async () => access);
+  await open();
+  const track = useStore.getState().project.tracks.find(t => t.id === useStore.getState().editor.selectedTrackId)!;
+  const volume = () => useStore.getState().project.tracks.find(t => t.id === track.id)?.volume;
+  const arm = () => fireEvent.click(screen.getByRole('button', { name: track.name + ' 音量 割り当て待機' }));
+  arm();
+  fireEvent.click(screen.getByText('キャンセル'));
+  arm();
+  act(() => other.send([0xb0, 11, 0]));
+  expect(screen.getByText('キャンセル')).toBeTruthy();
+  act(() => kb.send([0xb0, 7, 127]));
+  expect(screen.getByText('Ch 1 CC 7 → ' + track.name + ' 音量')).toBeTruthy();
+  expect(volume()).toBe(1);
+  act(() => kb.send([0xb0, 7, 40]));
+  expect(volume()).toBeCloseTo(40 / 127);
+  fireEvent.click(screen.getByText('解除'));
+  act(() => kb.send([0xb0, 7, 0]));
+  expect(volume()).toBeCloseTo(40 / 127);
+  expect(JSON.stringify([localStorage, useStore.getState().project])).not.toContain(kb.id);
+});

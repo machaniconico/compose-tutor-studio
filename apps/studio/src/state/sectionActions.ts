@@ -1,4 +1,7 @@
 import {
+  flattenSectionChainToProject,
+  validateProject,
+  type SectionChainStep,
   deleteSection,
   duplicateSection,
   moveSection,
@@ -29,7 +32,7 @@ function applySectionEdit(
   computeLoopUpdate?: (before: Project, after: Project, loopStart: number, loopEnd: number) => LoopUpdate,
 ): boolean {
   const store = useStore.getState();
-  if (store.audioRecordingOperationId !== null || store.midiRecordingActive) {
+  if (store.audioRecordingOperationId !== null || store.midiRecordingActive || store.automationRecording.ownership !== null) {
     pushToast('録音中はセクションを編集できません。録音を止めてから試してください。', 'error');
     return false;
   }
@@ -137,4 +140,22 @@ export function loopSection(sectionId: string): boolean {
   const range = sectionBeatRange(store.project, sectionId);
   if (!range) return false;
   return store.setLoopRange(range.startBeat, range.endBeat);
+}
+
+export function flattenSectionChainInSong(chain: readonly SectionChainStep[]): boolean {
+  const applied = applySectionEdit((project) => {
+    const candidate = flattenSectionChainToProject(project, chain);
+    if (!candidate || !validateProject(candidate).valid) {
+      return {
+        ok: false, project, code: 'invalidResult',
+        reason: '曲を展開できません。曲の長さや、区切りをまたぐ音やクリップを確認してください。',
+      };
+    }
+    return { ok: true, project: candidate };
+  }, () => ({ kind: 'clear' }));
+  if (!applied) return false;
+  const state = useStore.getState();
+  if (state.transport.phase !== 'stopped') state.stop(true);
+  pushToast('指定した順番で曲を展開しました。「元に戻す」で前の曲に戻せます。', 'success');
+  return true;
 }

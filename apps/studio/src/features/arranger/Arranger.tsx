@@ -1,3 +1,4 @@
+import { SectionChainEditor } from './SectionChainEditor';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type {
   AudioClip,
@@ -505,6 +506,7 @@ export function Arranger() {
         </button>
       </div>
 
+      <SectionChainEditor key={project.id} sections={orderedSections} />
       <div className="arranger__timeline" style={{ width: laneWidth }}>
         {loopEnabled && loopEndBeat > loopStartBeat ? (
           <div

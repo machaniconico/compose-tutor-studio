@@ -466,4 +466,17 @@
   font-size: 11px;
   color: var(--text-faint);
 }
+
+.section-chain {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+  margin-top: var(--sp-2);
+  overflow-wrap: anywhere;
+  color: var(--text);
+}
+
+.section-chain select {
+  max-width: 100%;
+}
 }
