@@ -1,4 +1,7 @@
+import { canSidechain, isSidechainSource, setSidechain, sidechainStore } from './sidechainStore';
+import { freezeBlocked, trackFreezeStore } from './trackFreezeStore';
 import {
+  useSyncExternalStore,
   useCallback,
   useEffect,
   useId,
@@ -639,11 +642,68 @@ function ChannelStrip(props: {
       ) : null}
 
       {!isMaster ? (
+        <SessionControls track={track} name={accessibleName} />
+      ) : null}
+      {!isMaster ? (
         <RoutingControls track={track} accessibleName={accessibleName} buses={buses} />
       ) : null}
 
       {!isMaster ? <EffectRack track={track} accessibleName={accessibleName} /> : null}
     </div>
+  );
+}
+
+function SessionControls({ track, name }: { track: Track; name: string }) {
+  const project = useStore(s => s.project);
+  const blocked = useStore(freezeBlocked);
+  const id = useId();
+  const config = useSyncExternalStore(sidechainStore.subscribe,
+    sidechainStore.getSnapshot, sidechainStore.getSnapshot).get(track.id);
+  const freeze = trackFreezeStore;
+  useSyncExternalStore(freeze.subscribe, freeze.getSnapshot, freeze.getSnapshot);
+  const frozen = freeze.isFrozen(project, track.id);
+  const pending = freeze.isFreezing(track.id);
+  return (
+    <>
+      <details className="mix-ch__sidechain">
+        <summary>サイドチェイン</summary>
+        <div className="mix-ch__routing-field">
+          <label htmlFor={id}>音量を下げるきっかけ</label>
+          <select id={id} aria-label={`${name} 音量を下げるきっかけ（サイドチェイン）`} value={config?.sourceTrackId ?? ''}
+            onChange={e => setSidechain(track.id, e.target.value ? {
+              amount: 0.5, attackSeconds: 0.01, releaseSeconds: 0.2,
+              ...config, sourceTrackId: e.target.value,
+            } : null)}>
+            <option value="">なし</option>
+            {project.tracks.filter(t => isSidechainSource(t) && canSidechain(track.id, t.id))
+              .map(t => <option key={t.id} value={t.id}>{accessibleTrackName(project.tracks, t)}</option>)}
+          </select>
+          {config && <>
+            <label>深さ {Math.round(config.amount * 100)}%
+              <input type="range" aria-label={`${name} サイドチェイン 深さ`} min={0} max={100}
+                value={Math.round(config.amount * 100)}
+                onChange={e => setSidechain(track.id, { ...config, amount: +e.target.value / 100 })} />
+            </label>
+            <label>戻り {Math.round(config.releaseSeconds * 1000)}ms
+              <input type="range" aria-label={`${name} サイドチェイン 戻り`} min={30} max={600}
+                value={Math.round(config.releaseSeconds * 1000)}
+                onChange={e => setSidechain(track.id, { ...config, releaseSeconds: +e.target.value / 1000 })} />
+            </label>
+          </>}
+          <span>この設定は今回のセッションのみ有効です。</span>
+        </div>
+      </details>
+      {(track.type === 'instrument' || track.type === 'drum') && <>
+        <button type="button" className="mini-btn" disabled={blocked || pending}
+          aria-label={`${name} フリーズ`} aria-pressed={frozen} aria-busy={pending}
+          onClick={() => {
+            if (frozen) freeze.unfreezeTrack(track.id);
+            else void freeze.freezeTrack(project, track.id).catch(() =>
+              pushToast('フリーズできませんでした。', 'error'));
+          }}>フリーズ</button>
+        {frozen && <span className="mix-ch__routing-title">フリーズ中（編集すると自動解除）</span>}
+      </>}
+    </>
   );
 }
 

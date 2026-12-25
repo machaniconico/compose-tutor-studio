@@ -29,6 +29,10 @@ export function computeTrackFreezeKey(project: Project, trackId: string): string
     clips: track.clips,
     automation: trackAutomation,
     automationRead: project.automationReadState,
+    bpm: project.bpm,
+    role: track.role,
+    chordTrack: track.role === 'learning.chords' ? project.chordTrack : null,
+    timeSignature: project.timeSignature,
     swing: project.swing,
     hiHatChoke: project.hiHatChoke,
     tempoMap: project.tempoMap,
@@ -64,6 +68,7 @@ export class TrackFreezeManager {
     trackId: string,
     renderTrack: (project: Project, trackId: string) => Promise<{
       sampleRate: number;
+      channelCount?: 1 | 2;
       pcmLeft: Float32Array;
       pcmRight: Float32Array;
     }>,
@@ -79,7 +84,7 @@ export class TrackFreezeManager {
       cacheKey,
       sampleRate: rendered.sampleRate,
       frameCount: rendered.pcmLeft.length,
-      channelCount: 2,
+      channelCount: rendered.channelCount ?? 2,
       pcmLeft: rendered.pcmLeft,
       pcmRight: rendered.pcmRight,
     };

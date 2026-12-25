@@ -5,6 +5,8 @@
 // carries a monotonically increasing request id; late work is disposed instead
 // of being allowed to attach itself to a newer play request.
 
+import { sidechainStore } from '../features/mixer/sidechainStore';
+import { getFrozenEntry, trackFreezeStore } from '../features/mixer/trackFreezeStore';
 import {
   beatTick,
   compileAudioRouting,
@@ -71,6 +73,8 @@ import {
   AudioRoutingGraphError,
   assertRoutingGraphNodeBudget,
   buildTrackGraphs,
+  configureSidechains,
+  scheduleSidechains,
   disposeMasterMeter,
   resolveAudioRoutingMix,
   type TrackGraph,
@@ -140,6 +144,8 @@ type RuntimeSession = PlaybackSession & {
   engineMaster: GainNode;
   masterAutomation: MasterAutomationGraph;
   graphs: Map<string, TrackGraph>;
+  frozenSources: Map<string, AudioBufferSourceNode>;
+  frozenDue: DueEvent[];
   synths: Map<string, SynthVoiceManager>;
   drums: Map<string, DrumVoiceManager>;
   audioVoices: Map<string, AudioClipVoiceManager>;
@@ -1794,6 +1800,14 @@ async function createRuntimeSessionImpl(
 
   let graphs = new Map<string, TrackGraph>();
   let sessionMasterGraph: SessionMasterGraph | null = null;
+  const frozenSources = new Map<string, AudioBufferSourceNode>();
+  let unsubscribeFreeze = () => {};
+  let unsubscribeSidechains = () => {};
+  function stopFrozen(id: string, source: AudioBufferSourceNode) {
+    try { source.stop(); } catch { /* Startup may have failed before start(). */ }
+    source.disconnect();
+    frozenSources.delete(id);
+  }
   const synths = new Map<string, SynthVoiceManager>();
   const drums = new Map<string, DrumVoiceManager>();
   const audioVoices = new Map<string, AudioClipVoiceManager>();
@@ -1882,6 +1896,9 @@ async function createRuntimeSessionImpl(
     stopPositionUpdates();
     session?.scheduler.stop();
     cancelMetronomeClicks();
+    unsubscribeFreeze();
+    unsubscribeSidechains();
+    for (const [id, source] of frozenSources) stopFrozen(id, source);
     for (const synth of synths.values()) {
       try {
         synth.dispose();
@@ -1937,6 +1954,9 @@ async function createRuntimeSessionImpl(
       tracks: startupTracks,
       audioRouting: startupStore.project.audioRouting,
     }, now, 'live', routingPlan, undefined, runtimeMasterFader);
+    const refreshSidechains = () => configureSidechains(graphs, sidechainStore.getSnapshot());
+    if (sidechainStore.getSnapshot().size) refreshSidechains();
+    unsubscribeSidechains = sidechainStore.subscribe(refreshSidechains);
     let sharedDrumNoise: AudioBuffer | undefined;
     for (const track of startupTracks) {
       const graph = graphs.get(track.id);
@@ -2000,6 +2020,27 @@ async function createRuntimeSessionImpl(
         ? {}
         : { onEnd: schedulerEnd }),
     });
+
+    // Synchronized capture uses scheduled voices so no frozen loop can
+    // continue through the natural drain after a finite recording.
+    if (!synchronizedIntent) {
+      for (const [id, graph] of graphs) {
+        const entry = getFrozenEntry(project, id);
+        if (!entry || entry.frameCount < Math.ceil(tempo.beatToSeconds(lengthBeats) * entry.sampleRate)) continue;
+        const buffer = context.createBuffer(entry.channelCount, entry.frameCount, entry.sampleRate);
+        buffer.getChannelData(0).set(entry.pcmLeft);
+        if (entry.channelCount === 2) buffer.getChannelData(1).set(entry.pcmRight);
+        const source = context.createBufferSource();
+        source.buffer = buffer;
+        if (loop) {
+          source.loop = true;
+          source.loopStart = tempo.beatToSeconds(loop.startBeat);
+          source.loopEnd = tempo.beatToSeconds(loop.endBeat);
+        }
+        source.connect(graph.input);
+        frozenSources.set(id, source);
+      }
+    }
 
     let anchorTime = engine.now();
     let synchronizedClock: SynchronizedRecordingPlaybackClock | null = null;
@@ -2168,6 +2209,8 @@ async function createRuntimeSessionImpl(
       engineMaster,
       masterAutomation: runtimeMasterAutomation,
       graphs,
+      frozenSources,
+      frozenDue: [],
       synths,
       drums,
       audioVoices,
@@ -2238,6 +2281,24 @@ async function createRuntimeSessionImpl(
         throw synchronizedError('start-deadline-missed');
       }
     }
+    for (const [id, source] of frozenSources) {
+      if (getFrozenEntry(project, id)) source.start(anchorTime, tempo.beatToSeconds(startBeat));
+      else stopFrozen(id, source);
+    }
+    unsubscribeFreeze = trackFreezeStore.subscribe(() => {
+      const released = new Set<string>();
+      for (const [id, source] of frozenSources) {
+        if (getFrozenEntry(project, id)) continue;
+        stopFrozen(id, source);
+        released.add(id);
+      }
+      // The scheduler has already advanced past these pending onsets.
+      if (released.size && scheduler.isRunning) {
+        const pending = runtimeSession.frozenDue.filter(event =>
+          event.time >= engine.now() && released.has((event.payload as SchedulePayload).trackId));
+        if (pending.length) fireEvents(runtimeSession, pending, false);
+      }
+    });
     startupAnchorTime = anchorTime;
     try {
       scheduler.startIndexedAt(scheduleIndex, tempo, startBeat, endBeat, anchorTime);
@@ -2382,6 +2443,8 @@ function scheduleAudioForWindow(
     transportLoop: session.loop,
     index: session.audioClipIndex,
   });
+  const configs = sidechainStore.getSnapshot();
+  const onsets: { trackId: string; time: number }[] = [];
   for (const plan of plans) {
     const voice = session.audioVoices.get(plan.trackId);
     const buffer = session.audioBuffers.bufferForPlan(plan);
@@ -2399,25 +2462,32 @@ function scheduleAudioForWindow(
         'A preflighted Audio Clip buffer is unavailable.',
       );
     }
-    voice.schedule(
-      plan,
-      buffer,
-      beatToTime(
-        plan.startBeat,
-        session.transportTempo,
-        session.anchorBeat,
-        session.anchorTime,
-      ),
-    );
+    const time = beatToTime(plan.startBeat, session.transportTempo, session.anchorBeat, session.anchorTime);
+    if (voice.schedule(plan, buffer, time) && configs.size) {
+      onsets.push({ trackId: plan.trackId, time });
+    }
   }
+  if (onsets.length) scheduleSidechains(session.graphs, configs, onsets);
 }
 
 /** Schedule a batch of due note/drum events for one generation only. */
-function fireEvents(session: RuntimeSession, due: DueEvent[]): void {
+function fireEvents(session: RuntimeSession, due: DueEvent[], triggerSidechains = true): void {
   const now = getAudioEngine().now();
   session.firedVoices = session.firedVoices.filter((voice) => voice.endTime >= now);
+  const configs = sidechainStore.getSnapshot();
+  if (session.frozenDue?.length) {
+    session.frozenDue = session.frozenDue.filter(event =>
+      event.time >= now && session.frozenSources.has((event.payload as SchedulePayload).trackId));
+  }
+  if (triggerSidechains && configs.size) scheduleSidechains(session.graphs, configs, due.map(event => ({
+    trackId: (event.payload as SchedulePayload).trackId, time: event.time,
+  })));
   for (const event of due) {
     const payload = event.payload as SchedulePayload;
+    if (session.frozenSources?.has(payload.trackId)) {
+      session.frozenDue.push(event);
+      continue;
+    }
     const source = payload.kind === 'note' ? noteSourceOf(session.noteSources, payload) : null;
     const key = scheduleEventKey(payload, event.beat, source);
     if (payload.kind === 'note') {

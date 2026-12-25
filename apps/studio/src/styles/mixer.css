@@ -318,6 +318,7 @@
   justify-content: center;
 }
 
+.mix-ch__sidechain,
 .mix-ch__routing {
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
@@ -325,6 +326,7 @@
   font-size: var(--fs-xs);
 }
 
+.mix-ch__sidechain > summary,
 .mix-ch__routing > summary {
   min-height: 28px;
   display: flex;
@@ -335,10 +337,12 @@
   font-weight: 600;
 }
 
+.mix-ch__sidechain[open],
 .mix-ch__routing[open] {
   padding: 0 var(--sp-1) var(--sp-1);
 }
 
+.mix-ch__sidechain[open] > summary,
 .mix-ch__routing[open] > summary {
   margin: 0 calc(-1 * var(--sp-1)) var(--sp-1);
   border-bottom: 1px solid var(--border);
@@ -353,6 +357,7 @@
   gap: 3px;
 }
 
+.mix-ch__routing-field input[type="range"],
 .mix-ch__routing-field select,
 .mix-ch__send select,
 .mix-ch__send input[type='range'] {

@@ -5,6 +5,7 @@
 // function (no Web Audio) so the RIFF/WAVE header, chunk sizes and sample
 // clamping are unit testable.
 
+import { sidechainStore } from '../features/mixer/sidechainStore';
 import {
   assertScheduleEventBudget,
   compileAudioRouting,
@@ -67,6 +68,8 @@ import { buildScheduleEvents, type SchedulePayload } from './events';
 import {
   assertRoutingGraphNodeBudget,
   buildTrackGraphs,
+  configureSidechains,
+  scheduleSidechains,
   clampVolume,
   resolveAudioRoutingMix,
   audioRoutingEdgeKey,
@@ -814,6 +817,10 @@ export async function renderSelectedTrackToWav(
   trackId: string | null,
   options: WavRenderOptions = {},
 ): Promise<WavRenderLease> {
+  return renderWavWithRouting(...selectedTrackInputs(project, trackId), options);
+}
+
+function selectedTrackInputs(project: Project, trackId: string | null) {
   const sourceProject = resolveWavRenderProject(project, {
     kind: 'selected-track',
     trackId,
@@ -830,13 +837,7 @@ export async function renderSelectedTrackToWav(
     trackId as string,
     compiledRouting.plan,
   );
-  return renderWavWithRouting(
-    project,
-    sourceProject,
-    compiledRouting.plan,
-    routingMix,
-    options,
-  );
+  return [project, sourceProject, compiledRouting.plan, routingMix] as const;
 }
 
 /** Plan one selected-Track render without allocating audio, for stem sizing. */
@@ -959,13 +960,44 @@ function prepareWavRender(
   return { project, sourceProject, events, audioClipPlans, plan };
 }
 
+// Capture dry voices before the track inserts, sends and master limiter.
+// Playback feeds these mono voices into the normal live channel input.
+export async function renderFrozenTrackPcm(project: Project, trackId: string) {
+  const buffer = await renderWavWithRouting(...selectedTrackInputs(project, trackId), {}, trackId);
+  const mono = buffer.getChannelData(0);
+  return {
+    sampleRate: buffer.sampleRate,
+    channelCount: 1 as const,
+    pcmLeft: mono,
+    pcmRight: mono,
+  };
+}
+
 async function renderWavWithRouting(
   fullProject: Project,
   fullSourceProject: Project,
   routingPlan: CompiledAudioRoutingPlan,
   routingMix: ResolvedAudioRoutingMix,
   options: WavRenderOptions,
-): Promise<WavRenderLease> {
+): Promise<WavRenderLease>;
+async function renderWavWithRouting(
+  fullProject: Project,
+  fullSourceProject: Project,
+  routingPlan: CompiledAudioRoutingPlan,
+  routingMix: ResolvedAudioRoutingMix,
+  options: WavRenderOptions,
+  dryTrackId: string,
+): Promise<AudioBuffer>;
+async function renderWavWithRouting(
+  fullProject: Project,
+  fullSourceProject: Project,
+  routingPlan: CompiledAudioRoutingPlan,
+  routingMix: ResolvedAudioRoutingMix,
+  options: WavRenderOptions,
+  dryTrackId?: string,
+): Promise<WavRenderLease | AudioBuffer> {
+  const sidechains = sidechainStore.getSnapshot();
+
   const { project, sourceProject, events, audioClipPlans, plan } = prepareWavRender(
     fullProject, fullSourceProject, routingPlan, routingMix, options,
   );
@@ -1023,7 +1055,7 @@ async function renderWavWithRouting(
       preparedPeakBytes - warpResources.retainedDerivedBytes,
     );
 
-    const ctx = new OfflineAudioContext(RENDER_CHANNELS, plan.frames, plan.sampleRate);
+    const ctx = new OfflineAudioContext(dryTrackId ? 1 : RENDER_CHANNELS, plan.frames, plan.sampleRate);
 
     // Master bus topology and gain policy are shared with live playback.
     const { master, limiter } = buildMasterBus(ctx, ctx.destination);
@@ -1077,6 +1109,19 @@ async function renderWavWithRouting(
         routingPlan,
         routingMix,
       );
+      if (!dryTrackId && sidechains.size) {
+        configureSidechains(graphs, sidechains);
+        // Stems also need trigger times from tracks outside the exported mix.
+        const triggers = fullSourceProject === fullProject
+          ? events : wavEventsThroughEnd(buildWavScheduleEvents(project), range);
+        const clips = fullSourceProject === fullProject ? audioClipPlans : buildWavAudioClipPlans(project);
+        scheduleSidechains(graphs, sidechains, [
+          ...triggers.map(e => ({
+            trackId: (e.payload as SchedulePayload).trackId, time: tempo.beatToSeconds(e.beat),
+          })),
+          ...clips.map(c => ({ trackId: c.trackId, time: tempo.beatToSeconds(c.startBeat) })),
+        ]);
+      }
       const audibleTrackIds = routingMix.audibleChannelIds;
       const tracksById = new Map(project.tracks.map((track) => [track.id, track]));
       const effectiveMasterId = effectiveMasterTrackId(project);
@@ -1123,14 +1168,15 @@ async function renderWavWithRouting(
       for (const track of project.tracks) {
         const graph = graphs.get(track.id);
         if (!graph) continue;
+        const input = track.id === dryTrackId ? ctx.destination : graph.input;
         if (track.type === 'drum') {
           sharedDrumNoise ??= createNoiseBuffer(ctx);
           drums.set(
             track.id,
-            new DrumVoiceManager(ctx, graph.input, sharedDrumNoise),
+            new DrumVoiceManager(ctx, input, sharedDrumNoise),
           );
         } else if (track.type === 'instrument') {
-          synths.set(track.id, new SynthVoiceManager(ctx, graph.input, track.instrument));
+          synths.set(track.id, new SynthVoiceManager(ctx, input, track.instrument));
         } else if (track.type === 'audio') {
           audioVoices.set(track.id, new AudioClipVoiceManager(ctx, graph.input));
         }
@@ -1215,6 +1261,7 @@ async function renderWavWithRouting(
       }
 
       const rendered = await ctx.startRendering();
+      if (dryTrackId) return rendered;
       // Range exports trim first, so measurement and gain see only the exported range.
       let source: AudioBuffer | Float32Array[] = range
         ? trimLeadingFrames(

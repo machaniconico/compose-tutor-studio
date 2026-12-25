@@ -6,6 +6,7 @@
 // always wins") is unit-testable without any audio nodes, then applied to the
 // live gain nodes.
 
+import { applySidechainRamps, compileSidechainGainRamps, type SidechainConfig } from './sidechain';
 import {
   compileAudioRouting,
   type AutomationTarget,
@@ -471,6 +472,8 @@ export class TrackGraph {
   readonly input: GainNode;
   private readonly ctx: BaseAudioContext;
   private readonly audibilityGate: GainNode | null;
+  private ducking: GainNode | null = null;
+  private releaseEnd = 0;
   private readonly fader: GainNode;
   private readonly panner: StereoPannerNode;
   private readonly output: AudioNode;
@@ -835,11 +838,44 @@ export class TrackGraph {
 
   private connectEffectChain(chain: BuiltEffectChain): void {
     if (chain.isBypassed || chain.input === null || chain.output === null) {
-      this.fader.connect(this.panner);
+      this.fader.connect(this.ducking ?? this.panner);
       return;
     }
     this.fader.connect(chain.input);
-    chain.output.connect(this.panner);
+    chain.output.connect(this.ducking ?? this.panner);
+  }
+
+  setDucking(enabled: boolean) {
+    if (!!this.ducking === enabled) return;
+    const tail = this.effectChain?.output ?? this.fader;
+    if (this.ducking) {
+      tail.disconnect(this.ducking);
+      this.ducking.disconnect();
+      this.ducking = null;
+      this.releaseEnd = 0;
+      tail.connect(this.panner);
+    } else {
+      this.ducking = this.ctx.createGain();
+      this.ducking.gain.value = 1;
+      this.ducking.connect(this.panner);
+      tail.disconnect(this.panner);
+      tail.connect(this.ducking);
+    }
+  }
+
+  duck(config: SidechainConfig, times: number[]) {
+    const param = this.ducking?.gain;
+    if (!param) return;
+    const ramps = compileSidechainGainRamps([...new Set(times)], config);
+    const first = ramps[0];
+    if (!first) return;
+    // A new lookahead batch may overlap the preceding release.
+    if (first.timeSeconds < this.releaseEnd) {
+      param.cancelScheduledValues(first.timeSeconds);
+      param.linearRampToValueAtTime(1, Math.max(0, first.timeSeconds - 0.0001));
+    }
+    applySidechainRamps(param, ramps);
+    this.releaseEnd = ramps[ramps.length - 1]!.timeSeconds;
   }
 
   /** Allocate and connect one independently gated main/send edge. */
@@ -888,6 +924,7 @@ export class TrackGraph {
     }
     this.routeEdges.clear();
     try { this.audibilityGate?.disconnect(); } catch { /* already disconnected */ }
+    this.ducking?.disconnect();
     try { this.fader.disconnect(); } catch { /* already disconnected */ }
     this.effectChain?.dispose();
     try { this.panner.disconnect(); } catch { /* already disconnected */ }
@@ -1120,5 +1157,23 @@ export function applyRoutingMixState(
       when,
       'smoothed',
     );
+  }
+}
+
+export function configureSidechains(
+  graphs: ReadonlyMap<string, TrackGraph>,
+  configs: ReadonlyMap<string, SidechainConfig>,
+) {
+  for (const [id, graph] of graphs) graph.setDucking(configs.has(id));
+}
+
+export function scheduleSidechains(
+  graphs: ReadonlyMap<string, TrackGraph>,
+  configs: ReadonlyMap<string, SidechainConfig>,
+  onsets: readonly { trackId: string; time: number }[],
+) {
+  for (const [id, config] of configs) {
+    const times = onsets.filter(o => o.trackId === config.sourceTrackId).map(o => o.time);
+    if (times.length) graphs.get(id)?.duck(config, times);
   }
 }
