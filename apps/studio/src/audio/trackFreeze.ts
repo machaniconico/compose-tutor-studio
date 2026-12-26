@@ -1,3 +1,4 @@
+import { isPlaybackTarget } from '@cts/project-model';
 import type { Project } from '@cts/project-model';
 
 export type FrozenTrackCacheEntry = Readonly<{
@@ -19,7 +20,7 @@ export function computeTrackFreezeKey(project: Project, trackId: string): string
   const track = project.tracks.find((t) => t.id === trackId);
   if (!track || (track.type !== 'instrument' && track.type !== 'drum')) return null;
   const trackAutomation = project.automationLanes.filter(
-    (lane) => lane.target.trackId === trackId,
+    (lane) => isPlaybackTarget(lane.target) && lane.target.trackId === trackId,
   );
   return JSON.stringify({
     trackId: track.id,

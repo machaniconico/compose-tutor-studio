@@ -46,16 +46,16 @@ function expectRejected(input: unknown, path: string): void {
 describe('schema-v8 effective-Master volume automation', () => {
   it('migrates v7 with the v11 groove defaults', () => {
     const { project } = projectWithCompatibilityMaster();
-    const { swing, hiHatChoke, ...legacy } = structuredClone(project);
+    const { swing, hiHatChoke, vcaGroups, sidechains, trackFreezes, ...legacy } = structuredClone(project);
     const v7 = { ...legacy, schemaVersion: 7 };
     const migrated = migrateProject(v7);
-    expect(CURRENT_SCHEMA_VERSION).toBe(13);
-    expect(migrated).toEqual({ ...v7, schemaVersion: 13, swing: 0, hiHatChoke: false });
+    expect(CURRENT_SCHEMA_VERSION).toBe(14);
+    expect(migrated).toEqual({ ...v7, schemaVersion: 14, vcaGroups: [], sidechains: [], trackFreezes: [], swing: 0, hiHatChoke: false });
   });
 
   it('rejects every Master automation lane and Read id during legacy-v7 inspection', () => {
     const { project, effectiveMaster, compatibilityMaster } = projectWithCompatibilityMaster();
-    const { swing, hiHatChoke, ...legacy } = structuredClone(project);
+    const { swing, hiHatChoke, vcaGroups, sidechains, trackFreezes, ...legacy } = structuredClone(project);
     for (const master of [effectiveMaster, compatibilityMaster]) {
       expectRejected({
         ...legacy,
@@ -72,7 +72,7 @@ describe('schema-v8 effective-Master volume automation', () => {
 
   it('accepts only effective-Master volume and its canonical Read gate in v8', () => {
     const { project, effectiveMaster, compatibilityMaster } = projectWithCompatibilityMaster();
-    const { swing, hiHatChoke, ...legacy } = project;
+    const { swing, hiHatChoke, vcaGroups, sidechains, trackFreezes, ...legacy } = project;
     const canonical = {
       ...legacy,
       schemaVersion: 8,

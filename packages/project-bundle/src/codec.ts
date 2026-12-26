@@ -202,33 +202,22 @@ function serializePortableProject(
   return encoded.json;
 }
 
-/**
- * Frozen top-level key order of main's schema v10 canonical encoder.
- * v11 only inserts `swing` and `hiHatChoke` after `schemaVersion`; nested
- * objects are unchanged. Pinned by fixtures/main-v10-two-assets.ctsbundle.
- */
-const V10_PROJECT_KEYS = Object.freeze([
-  'id', 'schemaVersion', 'title', 'bpm', 'timeSignature', 'key', 'scale', 'lengthBars',
-  'lengthBeats', 'tempoMap', 'timeSignatureMap', 'audioAssets', 'audioTakeFolders',
-  'automationLanes', 'automationReadState', 'audioRouting', 'tracks', 'chordTrack',
-  'sections', 'createdAt', 'updatedAt',
-] as const);
-
-/** Re-encode a migrated v10 Project with the v10 canonical encoder; null if not v10-representable. */
-function serializeV10PortableProject(project: Project): string | null {
-  if (project.swing !== 0 || project.hiHatChoke !== false) return null;
-  // The size limit applies to the source bytes stored in the bundle (already
-  // checked), not to this intermediate v11 text, which carries 2 more fields.
-  const current = JSON.parse(
-    serializePortableProject(project, Number.MAX_SAFE_INTEGER),
-  ) as Record<string, unknown>;
-  const keys = Object.keys(current).filter((key) => key !== 'swing' && key !== 'hiHatChoke');
-  if (keys.length !== V10_PROJECT_KEYS.length || keys.some((key) => !V10_PROJECT_KEYS.includes(key as never))) {
-    return null;
+/** Compare the source bytes using the canonical key order of that build. */
+function serializeLegacyPortableProject(project: Project, version: number): string | null {
+  if (version < 10 || version > 13 || project.vcaGroups.length || project.sidechains.length
+    || project.trackFreezes.length) return null;
+  // The size limit applies to the original bytes, before migration adds fields.
+  const current = JSON.parse(serializePortableProject(project, Number.MAX_SAFE_INTEGER)) as Record<string, unknown>;
+  delete current.vcaGroups;
+  delete current.sidechains;
+  delete current.trackFreezes;
+  if (version === 10) {
+    if (project.swing !== 0 || project.hiHatChoke !== false) return null;
+    delete current.swing;
+    delete current.hiHatChoke;
   }
-  const v10: Record<string, unknown> = {};
-  for (const key of V10_PROJECT_KEYS) v10[key] = key === 'schemaVersion' ? 10 : current[key];
-  return JSON.stringify(v10);
+  current.schemaVersion = version;
+  return JSON.stringify(current);
 }
 
 function distinctReadyAssets(project: Project): PortableProjectBundleAssetReference[] {
@@ -587,13 +576,7 @@ export async function decodePortableProjectBundle(
   }
   const normalizedProject = canonicalProject(decodedProject.project);
   if (decodedProject.migrated) {
-    // A bundle exported by an older build holds the canonical JSON of its own
-    // schema. The legacy bundle exception applies only to schema v10, whose
-    // decoded project must re-encode to exactly the same v10 bytes.
-    if (
-      decodedProject.sourceSchemaVersion !== 10
-      || serializeV10PortableProject(normalizedProject) !== projectText
-    ) {
+    if (serializeLegacyPortableProject(normalizedProject, decodedProject.sourceSchemaVersion) !== projectText) {
       throw new PortableProjectBundleError('non-canonical');
     }
   } else if (serializePortableProject(normalizedProject) !== projectText) {

@@ -108,6 +108,9 @@ function projectWithFolder(): Project {
 function schemaV4Record(project: Project): Record<string, unknown> {
   const legacy = structuredClone(project) as unknown as Record<string, unknown>;
   legacy.schemaVersion = 4;
+  Reflect.deleteProperty(legacy, 'vcaGroups');
+  Reflect.deleteProperty(legacy, 'sidechains');
+  Reflect.deleteProperty(legacy, 'trackFreezes');
   delete legacy.swing;
   delete legacy.hiHatChoke;
   delete legacy.audioTakeFolders;
@@ -175,6 +178,7 @@ describe('schema-v5 Audio take folders', () => {
     expect(first).toEqual({
       ...legacy,
       schemaVersion: CURRENT_SCHEMA_VERSION,
+      vcaGroups: [], sidechains: [], trackFreezes: [],
       swing: 0,
       hiHatChoke: false,
       audioTakeFolders: [],

@@ -181,6 +181,7 @@ export type Track = {
   mute: boolean;
   solo: boolean;
   instrument?: InstrumentConfig;
+  sampler?: TrackSampler;
   effects: EffectConfig[];
 };
 
@@ -269,10 +270,33 @@ export type AutomationPoint = {
   curve?: number;
 };
 
-export type AutomationTarget = {
-  type: 'track-volume' | 'track-pan' | 'track-filter-cutoff';
-  trackId: string;
+export type VcaGroup = {
+  id: string; name: string; gain: number; mute: boolean; memberTrackIds: string[];
 };
+export type SidechainRoute = {
+  id: string; targetTrackId: string; sourceTrackId: string; enabled: boolean;
+  amount: number; attackSeconds: number; releaseSeconds: number;
+};
+export type TrackFreezeRecord = { trackId: string; contentKeySha256: string };
+
+export type SamplerLoop = { enabled: boolean; startFrame: number; endFrame: number };
+export type SamplerEnvelope = { attack: number; decay: number; sustain: number; release: number };
+export type TrackSampler = {
+  audioAssetId: string; rootNote: number; gain: number;
+  trimStartFrame: number; trimEndFrame: number;
+  loop: SamplerLoop; envelope: SamplerEnvelope;
+};
+
+export type TrackAutomationTarget = {
+  type: 'track-volume' | 'track-pan' | 'track-filter-cutoff'; trackId: string };   // v13 と同一形
+export type SendLevelAutomationTarget = { type: 'track-send-level'; trackId: string; sendId: string };
+export type InsertParamAutomationTarget = {
+  type: 'track-insert-param'; trackId: string; effectId: string; param: import('./automation-targets').InsertAutomationParam };
+export type MasterPanAutomationTarget = { type: 'master-pan'; trackId: string };
+export type TempoAutomationTarget = { type: 'tempo'; trackId: string };
+export type AutomationTarget =
+  | TrackAutomationTarget | SendLevelAutomationTarget | InsertParamAutomationTarget
+  | MasterPanAutomationTarget | TempoAutomationTarget;
 
 export type AutomationLane = {
   id: string;
@@ -338,6 +362,9 @@ export type Project = {
   automationLanes: AutomationLane[];
   automationReadState: AutomationReadState;
   audioRouting: AudioRouting;
+  vcaGroups: VcaGroup[];
+  sidechains: SidechainRoute[];
+  trackFreezes: TrackFreezeRecord[];
   tracks: Track[];
   chordTrack: ChordEvent[];
   sections: Section[];

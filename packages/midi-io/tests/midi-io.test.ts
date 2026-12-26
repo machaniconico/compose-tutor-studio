@@ -345,6 +345,7 @@ describe('exportProjectToMidi', () => {
     audioTakeFolders: [],
     automationLanes: [],
     automationReadState: { globalEnabled: true, disabledTrackIds: [] },
+    vcaGroups: [], sidechains: [], trackFreezes: [],
     audioRouting: {
       outputs: [{ sourceTrackId: 'track-1', destination: { type: 'master' } }],
       sends: [],

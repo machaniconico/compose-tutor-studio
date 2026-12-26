@@ -1,10 +1,11 @@
+import { collectReferencedAudioAssetIds } from './mixer';
 // Pure, immutable Audio Track / Clip mutations. Binary ownership stays outside
 // the project aggregate; this module only adopts already-verified ready asset
 // metadata and keeps every timeline/source edit codec-valid and atomic.
 
 import type { Clock } from './clock';
 import { nowIso, systemClock } from './clock';
-import { makeId } from './ids';
+import { collectProjectEntityIds, makeId } from './ids';
 import { MAX_CLIPS_PER_TRACK, MIN_EVENT_DURATION_BEATS } from './limits';
 import {
   addAudioWarpTimingPoint,
@@ -275,35 +276,6 @@ function defaultTrackName(originalName: string): string {
   return codePoints(candidate).slice(0, MAX_AUDIO_TRACK_NAME_CODE_POINTS).join('');
 }
 
-function allEntityIds(project: Project): Set<string> {
-  const ids = new Set<string>([project.id]);
-  for (const event of project.tempoMap) ids.add(event.id);
-  for (const event of project.timeSignatureMap) ids.add(event.id);
-  for (const asset of project.audioAssets) ids.add(asset.id);
-  for (const folder of project.audioTakeFolders) {
-    ids.add(folder.id);
-    for (const take of folder.takes) ids.add(take.id);
-    for (const segment of folder.compSegments) ids.add(segment.id);
-  }
-  for (const lane of project.automationLanes) {
-    ids.add(lane.id);
-    for (const point of lane.points) ids.add(point.id);
-  }
-  for (const track of project.tracks) {
-    ids.add(track.id);
-    for (const effect of track.effects) ids.add(effect.id);
-    for (const clip of track.clips) {
-      ids.add(clip.id);
-      for (const note of clip.notes ?? []) ids.add(note.id);
-      for (const event of clip.drumEvents ?? []) ids.add(event.id);
-    }
-  }
-  for (const chord of project.chordTrack) ids.add(chord.id);
-  for (const section of project.sections) ids.add(section.id);
-  for (const send of project.audioRouting.sends) ids.add(send.id);
-  return ids;
-}
-
 function allocateId(
   kind: AudioClipEntityIdKind,
   idFactory: AudioClipIdFactory,
@@ -565,7 +537,7 @@ export function createAudioTrackClip(
     if (project.tracks.length >= MAX_PROJECT_TRACKS) {
       return failure('track-limit', `A project can contain at most ${MAX_PROJECT_TRACKS} tracks.`);
     }
-    const reserved = allEntityIds(project);
+    const reserved = collectProjectEntityIds(project);
     if (
       typeof asset.id !== 'string'
       || asset.id.length === 0
@@ -727,7 +699,7 @@ export function appendAudioTrackClip(
       return failure('audio-asset-limit', `A project can contain at most ${MAX_AUDIO_ASSETS} audio assets.`);
     }
 
-    const reserved = allEntityIds(project);
+    const reserved = collectProjectEntityIds(project);
     if (
       typeof asset.id !== 'string'
       || asset.id.length === 0
@@ -1364,7 +1336,7 @@ export function splitAudioClip(
         'The split point must fall inside the non-looping source range.',
       );
     }
-    const reserved = allEntityIds(project);
+    const reserved = collectProjectEntityIds(project);
     let rightClipId = options.rightClipId;
     if (rightClipId !== undefined) {
       if (
@@ -1492,7 +1464,7 @@ export function duplicateAudioClip(
     if (!Number.isFinite(options.startBeat) || options.startBeat < 0) {
       return failure('invalid-position', 'Audio Clip startBeat must be a non-negative finite number.');
     }
-    const reserved = allEntityIds(project);
+    const reserved = collectProjectEntityIds(project);
     let duplicateId = options.id;
     if (duplicateId !== undefined) {
       if (duplicateId.length === 0 || duplicateId.length > MAX_PROJECT_STRING_LENGTH) {
@@ -1551,13 +1523,7 @@ export function deleteAudioClip(
         ? { ...track, clips: track.clips.filter((clip) => clip.id !== clipId) }
         : track,
     );
-    const assetStillReferenced = tracks.some((track) =>
-      track.clips.some(
-        (clip) => clip.type === 'audio' && clip.audioAssetId === context.clip.audioAssetId,
-      ),
-    ) || project.audioTakeFolders.some((folder) =>
-      folder.takes.some((take) => take.audioAssetId === context.clip.audioAssetId),
-    );
+    const assetStillReferenced = collectReferencedAudioAssetIds({ ...project, tracks }).has(context.clip.audioAssetId);
     const candidate: Project = {
       ...project,
       tracks,

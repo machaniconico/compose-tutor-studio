@@ -133,6 +133,7 @@ export function createDefaultProject(opts: CreateDefaultProjectOpts = {}): Proje
 
   return {
     id: makeId('project'),
+    vcaGroups: [], sidechains: [], trackFreezes: [],
     schemaVersion: CURRENT_SCHEMA_VERSION,
     swing: 0,
     hiHatChoke: true,

@@ -224,6 +224,7 @@ describe('diagnoseNoSound with the engine routing (compileAudioRouting + resolve
   const routedProject = (tracks: Track[], audioRouting: AudioRouting): Project => ({
     id: 'no-sound-routing',
     schemaVersion: CURRENT_SCHEMA_VERSION,
+    vcaGroups: [], sidechains: [], trackFreezes: [],
     swing: 0,
     hiHatChoke: false,
     title: 'No sound routing',
@@ -625,6 +626,7 @@ describe('diagnoseNoSound: track-volume automation that is silent over the whole
   ): Project => ({
     id: 'auto-silent',
     schemaVersion: CURRENT_SCHEMA_VERSION,
+    vcaGroups: [], sidechains: [], trackFreezes: [],
     swing: 0,
     hiHatChoke: false,
     title: 'Automation silent',

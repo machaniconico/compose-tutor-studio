@@ -1,3 +1,4 @@
+import { reconcileMixerReferences } from '@cts/project-model';
 // Composite project mutations used by the wave-2 editor UIs.
 //
 // These build on the store's `applyProjectChange(fn)` escape hatch and the
@@ -171,10 +172,10 @@ export function applyTrackChannelPreset(
   const preset = getChannelPreset(presetId);
   const nextEffects = buildChannelPresetEffects(presetId, () => uid('fx'));
   const committed = useStore.getState().applyProjectChange((project) =>
-    mapTracks(project, (track) => {
+    reconcileMixerReferences(mapTracks(project, (track) => {
       if (track.id !== trackId || track.type === 'master') return track;
       return { ...track, effects: nextEffects };
-    }),
+    })),
   );
   if (!committed) return { ok: false };
   const adoptedTrack = useStore.getState().project.tracks.find(
@@ -193,11 +194,11 @@ export function applyTrackChannelPreset(
 /** Remove one insert effect from a track. */
 export function removeTrackEffect(trackId: string, effectId: string): void {
   useStore.getState().applyProjectChange((project) =>
-    mapTracks(project, (track) =>
+    reconcileMixerReferences(mapTracks(project, (track) =>
       track.id === trackId
         ? { ...track, effects: track.effects.filter((effect) => effect.id !== effectId) }
         : track,
-    ),
+    )),
   );
 }
 

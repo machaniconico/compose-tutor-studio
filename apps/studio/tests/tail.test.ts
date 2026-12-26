@@ -116,6 +116,7 @@ function project(track: Track): Project {
   return {
     id: 'tail-project',
     schemaVersion: CURRENT_SCHEMA_VERSION,
+    vcaGroups: [], sidechains: [], trackFreezes: [],
     swing: 0,
     hiHatChoke: false,
     title: 'Tail test',

@@ -76,6 +76,7 @@ function fixture(edited = true): Project {
   return {
     id: 'project',
     schemaVersion: CURRENT_SCHEMA_VERSION,
+    vcaGroups: [], sidechains: [], trackFreezes: [],
     swing: 0,
     hiHatChoke: false,
     title: 'Warp',

@@ -49,14 +49,20 @@ function projectWithMidiClip() {
 
 describe('schema v13: MIDI controlPoints (CC64 sustain / CC1 mod / CC11 expr / pitchBend)', () => {
   it('migrates v12 cleanly to v13 and rejects pre-v13 controlPoints smuggling', () => {
-    expect(CURRENT_SCHEMA_VERSION).toBe(13);
+    expect(CURRENT_SCHEMA_VERSION).toBe(14);
     const v12 = structuredClone(createEmptyProject({ clock: fixedClock })) as unknown as Record<string, unknown>;
     v12.schemaVersion = 12;
+    Reflect.deleteProperty(v12, 'vcaGroups');
+    Reflect.deleteProperty(v12, 'sidechains');
+    Reflect.deleteProperty(v12, 'trackFreezes');
     const migrated = migrateProject(v12);
-    expect(migrated.schemaVersion).toBe(13);
+    expect(migrated.schemaVersion).toBe(14);
 
     const smuggled = structuredClone(projectWithMidiClip().project) as unknown as Record<string, unknown>;
     smuggled.schemaVersion = 12;
+    Reflect.deleteProperty(smuggled, 'vcaGroups');
+    Reflect.deleteProperty(smuggled, 'sidechains');
+    Reflect.deleteProperty(smuggled, 'trackFreezes');
     const tracks = smuggled.tracks as Array<{ clips: Array<Record<string, unknown>> }>;
     tracks[0]!.clips[0]!.controlPoints = [
       { id: 'cp1', control: 'sustain', beat: 0, value: 1 },

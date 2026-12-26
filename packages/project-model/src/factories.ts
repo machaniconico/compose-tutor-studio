@@ -16,7 +16,7 @@ import type {
   TrackType,
 } from './types';
 
-export const CURRENT_SCHEMA_VERSION = 13;
+export const CURRENT_SCHEMA_VERSION = 14;
 
 export type CreateProjectOptions = {
   title?: string;
@@ -151,6 +151,7 @@ export function createEmptyProject(options: CreateProjectOptions = {}): Project 
 
   return {
     id: makeId('project'),
+    vcaGroups: [], sidechains: [], trackFreezes: [],
     schemaVersion: CURRENT_SCHEMA_VERSION,
     swing: 0,
     hiHatChoke: true,

@@ -62,6 +62,9 @@ describe('schema-v10 formantMode', () => {
     const current = currentProject();
     const v9 = structuredClone(current) as unknown as Record<string, unknown>;
     v9.schemaVersion = 9;
+    Reflect.deleteProperty(v9, 'vcaGroups');
+    Reflect.deleteProperty(v9, 'sidechains');
+    Reflect.deleteProperty(v9, 'trackFreezes');
     delete v9.swing;
     delete v9.hiHatChoke;
     const legacyWarp = warpRecord(v9 as unknown as ReturnType<typeof currentProject>);
@@ -69,7 +72,7 @@ describe('schema-v10 formantMode', () => {
     const before = structuredClone(v9);
 
     const migrated = migrateProject(v9);
-    expect(CURRENT_SCHEMA_VERSION).toBe(13);
+    expect(CURRENT_SCHEMA_VERSION).toBe(14);
     expect(v9).toEqual(before);
     expect(warpRecord(migrated as unknown as ReturnType<typeof currentProject>).formantMode)
       .toBe('off');

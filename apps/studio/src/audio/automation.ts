@@ -1,4 +1,4 @@
-import { evaluateAutomationCurve, MAX_AUTOMATION_POINTS_PER_LANE } from '@cts/project-model';
+import { isPlaybackTarget, evaluateAutomationCurve, MAX_AUTOMATION_POINTS_PER_LANE } from '@cts/project-model';
 import type {
   AutomationLane,
   AutomationPoint,
@@ -20,7 +20,8 @@ export function isAutomationReadEnabled(
   readState: AutomationReadState,
   lane: AutomationLane,
 ): boolean {
-  return readState.globalEnabled
+  return isPlaybackTarget(lane.target)
+    && readState.globalEnabled
     && !readState.disabledTrackIds.includes(lane.target.trackId)
     && !lane.bypassed;
 }
@@ -268,7 +269,7 @@ export function automationBaseValue(track: Track, target: AutomationTarget): num
   switch (target.type) {
     case 'track-volume': return track.volume;
     case 'track-pan': return track.pan;
-    case 'track-filter-cutoff': return 0;
+    default: return 0;
   }
 }
 
@@ -278,7 +279,7 @@ export function automationLaneForTrack(
   trackId: string,
   type: AutomationTarget['type'],
 ): AutomationLane | null {
-  return lanes.find((lane) => lane.target.trackId === trackId && lane.target.type === type)
+  return lanes.find((lane) => isPlaybackTarget(lane.target) && lane.target.trackId === trackId && lane.target.type === type)
     ?? null;
 }
 

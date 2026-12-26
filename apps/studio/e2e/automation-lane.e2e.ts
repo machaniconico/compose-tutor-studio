@@ -223,6 +223,9 @@ function maximumAutomationLaneProject(): Project {
         }),
       ),
     }],
+    vcaGroups: [],
+    sidechains: [],
+    trackFreezes: [],
     audioRouting: {
       outputs: [{ sourceTrackId: trackId, destination: { type: 'master' } }],
       sends: [],

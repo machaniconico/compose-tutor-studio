@@ -1,6 +1,6 @@
-import type { AutomationTarget, Track } from './types';
+import type { AutomationTarget, Track, EffectType, Project, TrackAutomationTarget } from './types';
 
-type AutomationTargetProject = Readonly<{ tracks: readonly Track[] }>;
+type AutomationTargetProject = Readonly<{ tracks: readonly Track[] }> & Partial<Pick<Project, 'audioRouting' | 'schemaVersion'>>;
 
 const TRACK_AUTOMATION_TARGET_TYPES = Object.freeze([
   'track-volume',
@@ -16,7 +16,37 @@ const MASTER_AUTOMATION_TARGET_TYPES = Object.freeze([
 // Pinned literal: Math.log2(10) is not guaranteed identical across platforms; Rust uses std::f64::consts::LOG2_10.
 export const MAX_FILTER_CUTOFF_OCTAVES = 3.321928094887362;
 
+export const INSERT_AUTOMATION_PARAMS = {
+  filter: ['cutoff', 'resonance'],
+  delay: ['delayTime', 'feedback', 'mix'],
+  reverb: ['wet', 'decay'],
+  eq: ['lowGain', 'midGain', 'highGain'],
+  compressor: ['threshold', 'ratio', 'attack', 'release'],
+} as const satisfies Record<EffectType, readonly string[]>;
+export type InsertAutomationParam = (typeof INSERT_AUTOMATION_PARAMS)[EffectType][number];
+
+export function automationTargetExtraKeys(kind: unknown): readonly string[] {
+  if (kind === 'track-send-level') return ['sendId'];
+  if (kind === 'track-insert-param') return ['effectId', 'param'];
+  return [];
+}
+
+export function automationTargetKey(target: AutomationTarget): string {
+  const parts = [target.type, target.trackId];
+  if (target.type === 'track-send-level') parts.push(target.sendId);
+  if (target.type === 'track-insert-param') parts.push(target.effectId, target.param);
+  return parts.join('\u0000');
+}
+
+export function isPlaybackTarget(target: AutomationTarget): target is TrackAutomationTarget {
+  return target.type === 'track-volume' || target.type === 'track-pan' || target.type === 'track-filter-cutoff';
+}
+
 const AUTOMATION_VALUE_RANGES = {
+  'track-send-level': [0, 2],
+  'track-insert-param': [0, 1],
+  'master-pan': [-1, 1],
+  tempo: [20, 300],
   'track-volume': [0, 2],
   'track-pan': [-1, 1],
   'track-filter-cutoff': [-MAX_FILTER_CUTOFF_OCTAVES, MAX_FILTER_CUTOFF_OCTAVES],
@@ -33,7 +63,7 @@ export function automationValueRange(
 }
 
 const NO_AUTOMATION_TARGET_TYPES = Object.freeze(
-  [] as AutomationTarget['type'][],
+  [] as TrackAutomationTarget['type'][],
 );
 
 /** The first Master in canonical project order is the effective output sink. */
@@ -42,13 +72,13 @@ export function effectiveMasterTrackId(project: AutomationTargetProject): string
 }
 
 /**
- * Persistable automation targets for one Track.
+ * Playback automation targets for one Track.
  * Compatibility Masters after the effective Master intentionally expose none.
  */
 export function automationTargetTypesForTrack(
   project: AutomationTargetProject,
   trackId: string,
-): readonly AutomationTarget['type'][] {
+): readonly TrackAutomationTarget['type'][] {
   const track = project.tracks.find((candidate) => candidate.id === trackId);
   if (track === undefined) return NO_AUTOMATION_TARGET_TYPES;
   if (track.type === 'instrument') return INSTRUMENT_AUTOMATION_TARGET_TYPES;
@@ -73,5 +103,34 @@ export function isSupportedAutomationTarget(
   ) {
     return false;
   }
-  return automationTargetTypesForTrack(project, target.trackId).includes(target.type);
+  return unsupportedTargetField(project, target) === null;
+}
+
+export function unsupportedTargetField(project: AutomationTargetProject, target: AutomationTarget): string | null {
+  const { trackId } = target;
+  if (!isPlaybackTarget(target) && project.schemaVersion !== undefined && project.schemaVersion < 14) {
+    return 'type';
+  }
+  const extra = automationTargetExtraKeys(target.type);
+  const unexpected = Object.keys(target).find(key => key !== 'trackId' && key !== 'type' && !extra.includes(key));
+  if (unexpected !== undefined) return unexpected;
+  for (const key of extra) if (!Object.hasOwn(target, key)) return key;
+  const types = automationTargetTypesForTrack(project, trackId);
+  if (!types.length) return 'trackId';
+  switch (target.type) {
+    case 'tempo':
+    case 'master-pan':
+      return trackId === effectiveMasterTrackId(project) ? null : 'trackId';
+    case 'track-send-level': {
+      const send = project.audioRouting?.sends.find(item => item.id === target.sendId);
+      if (!send) return 'sendId';
+      return send.sourceTrackId === trackId ? null : 'trackId';
+    }
+    case 'track-insert-param': {
+      const effect = project.tracks.find(track => track.id === trackId)?.effects.find(item => item.id === target.effectId);
+      if (!effect) return 'effectId';
+      return INSERT_AUTOMATION_PARAMS[effect.type]?.some(param => param === target.param) ? null : 'param';
+    }
+    default: return types.includes(target.type) ? null : 'trackId';
+  }
 }

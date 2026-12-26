@@ -84,12 +84,15 @@ describe('schema-v9 Audio Warp', () => {
     const { project } = fixture();
     const v8 = structuredClone(project) as unknown as Record<string, unknown>;
     v8.schemaVersion = 8;
+    Reflect.deleteProperty(v8, 'vcaGroups');
+    Reflect.deleteProperty(v8, 'sidechains');
+    Reflect.deleteProperty(v8, 'trackFreezes');
     delete v8.swing;
     delete v8.hiHatChoke;
     const tracks = v8.tracks as Array<{ clips: Array<Record<string, unknown>> }>;
     delete tracks.at(-1)!.clips[0]!.audioWarp;
-    expect(CURRENT_SCHEMA_VERSION).toBe(13);
-    expect(migrateProject(v8)).toEqual({ ...v8, schemaVersion: 13, swing: 0, hiHatChoke: false });
+    expect(CURRENT_SCHEMA_VERSION).toBe(14);
+    expect(migrateProject(v8)).toEqual({ ...v8, schemaVersion: 14, vcaGroups: [], sidechains: [], trackFreezes: [], swing: 0, hiHatChoke: false });
 
     tracks.at(-1)!.clips[0]!.audioWarp = {};
     const smuggled = decodeProject(v8);

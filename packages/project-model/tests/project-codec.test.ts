@@ -24,6 +24,9 @@ function projectRecord(): Record<string, unknown> {
 function legacyProjectRecord(project: Project, schemaVersion: 1 | 2): Record<string, unknown> {
   const legacy = structuredClone(project) as unknown as Record<string, unknown>;
   legacy.schemaVersion = schemaVersion;
+  Reflect.deleteProperty(legacy, 'vcaGroups');
+  Reflect.deleteProperty(legacy, 'sidechains');
+  Reflect.deleteProperty(legacy, 'trackFreezes');
   delete legacy.swing;
   delete legacy.hiHatChoke;
   delete legacy.lengthBeats;
@@ -128,6 +131,9 @@ describe('canonical project codec', () => {
       clock,
     });
     legacy.schemaVersion = 1;
+    Reflect.deleteProperty(legacy, 'vcaGroups');
+    Reflect.deleteProperty(legacy, 'sidechains');
+    Reflect.deleteProperty(legacy, 'trackFreezes');
     const melody = legacy.tracks.find((track) => track.name === 'Melody');
     if (!melody) throw new Error('Melody fixture is missing');
     melody.clips = Array.from({ length: 6 }, (_, clipIndex) => ({

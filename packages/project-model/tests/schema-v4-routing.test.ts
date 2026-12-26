@@ -45,6 +45,9 @@ function addBus(project: Project, id: string): Track {
 function schemaV3Record(project: Project): Record<string, unknown> {
   const legacy = structuredClone(project) as unknown as Record<string, unknown>;
   legacy.schemaVersion = 3;
+  Reflect.deleteProperty(legacy, 'vcaGroups');
+  Reflect.deleteProperty(legacy, 'sidechains');
+  Reflect.deleteProperty(legacy, 'trackFreezes');
   delete legacy.swing;
   delete legacy.hiHatChoke;
   delete legacy.audioRouting;

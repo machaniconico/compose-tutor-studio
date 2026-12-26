@@ -1,3 +1,4 @@
+import { isPlaybackTarget } from '@cts/project-model';
 import {
   beginAutomationPass,
   cancelAutomationPass,
@@ -408,6 +409,7 @@ export class AutomationRecordingCoordinator {
     target: AutomationTarget,
     value: number,
   ): AutomationRecordingResult {
+    if (!isPlaybackTarget(target)) return this.fail('invalid-target');
     const ready = this.requireOwnedPass(ownership);
     if (!ready.ok) return ready;
     const beat = this.readCurrentPassBeat();
@@ -435,6 +437,7 @@ export class AutomationRecordingCoordinator {
     target: AutomationTarget,
     value: number,
   ): AutomationRecordingResult {
+    if (!isPlaybackTarget(target)) return this.fail('invalid-target');
     const ready = this.requireOwnedPass(ownership);
     if (!ready.ok) return ready;
     const beat = this.readCurrentPassBeat();
@@ -457,6 +460,7 @@ export class AutomationRecordingCoordinator {
     ownership: AutomationRecordingOwnership,
     target: AutomationTarget,
   ): AutomationRecordingResult {
+    if (!isPlaybackTarget(target)) return this.fail('invalid-target');
     const ready = this.requireOwnedPass(ownership);
     if (!ready.ok) return ready;
     const beat = this.readCurrentPassBeat();

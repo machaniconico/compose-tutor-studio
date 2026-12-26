@@ -1,3 +1,4 @@
+import { isPlaybackTarget } from '@cts/project-model';
 // Per-track audio routing graph and mute/solo resolution.
 //
 // Each non-master track gets: trackGain (volume) -> insert effects -> panner (pan) -> master bus.
@@ -1097,6 +1098,7 @@ export function applyReadScalarMixState(
     graph: TrackGraph;
   }>> = [];
   for (const target of targets) {
+    if (!isPlaybackTarget(target)) continue;
     const track = project.tracks.find((candidate) =>
       candidate.id === target.trackId && candidate.type !== 'master');
     const graph = graphs.get(target.trackId);

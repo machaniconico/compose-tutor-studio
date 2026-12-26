@@ -1,4 +1,5 @@
 export * from './types';
+export * from './mixer';
 export * from './clock';
 export * from './time';
 export * from './theory';

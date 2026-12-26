@@ -8,7 +8,7 @@ import {
   type PointerEventHandler,
 } from 'react';
 import type {
-  AutomationTarget,
+  TrackAutomationTarget,
   AutomationWriteMode,
   Project,
 } from '@cts/project-model';
@@ -147,7 +147,7 @@ export type AutomationGestureInputProps = Readonly<{
 
 export function automationDisplayValue(
   project: Project,
-  target: AutomationTarget,
+  target: TrackAutomationTarget,
   phase: 'stopped' | 'starting' | 'playing',
   beat: number,
   followReadAutomation: boolean,
@@ -195,7 +195,7 @@ export function shouldFollowAutomationRead(
 
 export function useAutomationGesture(input: Readonly<{
   trackId: string;
-  targetType: AutomationTarget['type'];
+  targetType: TrackAutomationTarget['type'];
   scalarValue: number;
   followReadAutomation?: boolean;
   setScalar: (value: number) => void;
@@ -240,7 +240,7 @@ export function useAutomationGesture(input: Readonly<{
   });
   const [previewValue, setPreviewValue] = useState<number | null>(null);
   const latest = useRef({
-    target: { trackId, type: targetType } satisfies AutomationTarget,
+    target: { trackId, type: targetType } satisfies TrackAutomationTarget,
     setScalar,
     beginAutomationGesture,
     updateAutomationGesture,

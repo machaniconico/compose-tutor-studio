@@ -21,6 +21,7 @@ import {
   type AutomationPassTransitionResult,
   type AutomationRecordingErrorCode,
   type AutomationRecordingSample,
+  type TrackAutomationTarget,
   type AutomationTarget,
   type Project,
 } from '../src/index';
@@ -72,7 +73,7 @@ function idFactory() {
 
 function target(
   trackId: string,
-  type: AutomationTarget['type'] = 'track-volume',
+  type: TrackAutomationTarget['type'] = 'track-volume',
 ): AutomationTarget {
   return { type, trackId };
 }
@@ -80,7 +81,7 @@ function target(
 function laneFor(
   project: Project,
   trackId: string,
-  type: AutomationTarget['type'],
+  type: TrackAutomationTarget['type'],
 ): AutomationLane {
   const lane = project.automationLanes.find((candidate) =>
     candidate.target.trackId === trackId && candidate.target.type === type);

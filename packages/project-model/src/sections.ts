@@ -1,3 +1,4 @@
+import { collectReferencedAudioAssetIds } from './mixer';
 // Section-level edits: duplicate a section, swap it with a neighbour, or
 // delete it, together with clips (MIDI, drum, audio), chords, audio take
 // folders, tempo/time-signature maps, and automation lanes in its bars.
@@ -5,11 +6,12 @@
 // with a beginner-friendly Japanese reason.
 
 import { evaluateAutomationCurve } from './automation-mutations';
+import { automationValueRange } from './automation-targets';
 import { duplicateAudioClip } from './audio-clips';
 import type { Clock } from './clock';
 import { nowIso, systemClock } from './clock';
 import { duplicateClip, splitClip, unlinkClip } from './clip-content';
-import { makeId } from './ids';
+import { collectProjectEntityIds, makeId } from './ids';
 import { encodeProjectJson } from './project-codec';
 import {
   MAX_PERSISTED_EFFECTIVE_SCHEDULE_EVENTS,
@@ -139,36 +141,6 @@ export function sectionBeatRange(
   return { startBeat: range.start, endBeat: range.end };
 }
 
-function collectEntityIds(project: Project): Set<string> {
-  const ids = new Set<string>([project.id]);
-  for (const track of project.tracks) {
-    ids.add(track.id);
-    for (const effect of track.effects) ids.add(effect.id);
-    for (const clip of track.clips) {
-      ids.add(clip.id);
-      if (clip.notes) for (const n of clip.notes) ids.add(n.id);
-      if (clip.controlPoints) for (const cp of clip.controlPoints) ids.add(cp.id);
-      if (clip.drumEvents) for (const d of clip.drumEvents) ids.add(d.id);
-    }
-  }
-  for (const chord of project.chordTrack) ids.add(chord.id);
-  for (const section of project.sections) ids.add(section.id);
-  for (const ev of project.tempoMap) ids.add(ev.id);
-  for (const ev of project.timeSignatureMap) ids.add(ev.id);
-  for (const asset of project.audioAssets) ids.add(asset.id);
-  for (const folder of project.audioTakeFolders) {
-    ids.add(folder.id);
-    for (const take of folder.takes) ids.add(take.id);
-    for (const seg of folder.compSegments) ids.add(seg.id);
-  }
-  for (const lane of project.automationLanes) {
-    ids.add(lane.id);
-    for (const pt of lane.points) ids.add(pt.id);
-  }
-  for (const send of project.audioRouting.sends) ids.add(send.id);
-  return ids;
-}
-
 function allocateUniqueId(prefix: string, used: Set<string>): string {
   for (;;) {
     const id = makeId(prefix);
@@ -204,7 +176,7 @@ function splitAtEdges(
   }
 
   let next = project;
-  const usedIds = collectEntityIds(next);
+  const usedIds = collectProjectEntityIds(next);
 
   for (const edge of uniqueEdges) {
     const at = beatTick(edge);
@@ -465,7 +437,15 @@ function automationBaseValue(project: Project, target: AutomationLane['target'])
   const track = project.tracks.find(candidate => candidate.id === target.trackId)!;
   switch (target.type) {
     case 'track-volume': return track.volume;
+    case 'master-pan':
     case 'track-pan': return track.pan;
+    case 'tempo': return project.bpm;
+    case 'track-send-level': return project.audioRouting.sends.find(send => send.id === target.sendId)?.gain ?? 0;
+    case 'track-insert-param': {
+      const raw = track.effects.find(effect => effect.id === target.effectId)?.params[target.param] ?? 0;
+      const [min, max] = automationValueRange(target.type);
+      return Number.isFinite(raw) ? Math.min(max, Math.max(min, raw)) : 0;
+    }
     case 'track-filter-cutoff': return 0; // Octave offset from the instrument cutoff.
   }
 }
@@ -632,15 +612,7 @@ function remapAutomationLanes(
 }
 
 function pruneUnreferencedAudioAssets(project: Project): Project {
-  const referenced = new Set<string>();
-  for (const track of project.tracks) {
-    for (const clip of track.clips) {
-      if (clip.type === 'audio' && clip.audioAssetId) referenced.add(clip.audioAssetId);
-    }
-  }
-  for (const folder of project.audioTakeFolders) {
-    for (const take of folder.takes) referenced.add(take.audioAssetId);
-  }
+  const referenced = collectReferencedAudioAssetIds(project);
   const audioAssets = project.audioAssets.filter((asset) => referenced.has(asset.id));
   return audioAssets.length === project.audioAssets.length
     ? project
@@ -707,7 +679,7 @@ export function duplicateSection(
     });
   }
 
-  const usedIds = collectEntityIds(split);
+  const usedIds = collectProjectEntityIds(split);
   const tempoMap = remapTempoMap(split, regions, newLengthBeats, usedIds);
   const timeSignatureMap = remapTimeSignatureMap(split, regions, newLengthBeats, usedIds);
   const chordTrack = remapChords(split.chordTrack, regions, usedIds);
@@ -835,7 +807,7 @@ export function moveSection(
     regions.push({ inStart: b1, inEnd: oldLengthBeats, outStart: b1, isCopy: false });
   }
 
-  const usedIds = collectEntityIds(split);
+  const usedIds = collectProjectEntityIds(split);
   const tempoMap = remapTempoMap(split, regions, oldLengthBeats, usedIds);
   const timeSignatureMap = remapTimeSignatureMap(split, regions, oldLengthBeats, usedIds);
   const chordTrack = remapChords(split.chordTrack, regions, usedIds);
@@ -955,7 +927,7 @@ export function deleteSection(
     }
   }
 
-  const usedIds = collectEntityIds(unlinked);
+  const usedIds = collectProjectEntityIds(unlinked);
   const tempoMap = removesEntireSong
     ? [{ ...unlinked.tempoMap[0]!, beat: 0 }]
     : remapTempoMap(unlinked, regions, newLengthBeats, usedIds);
@@ -1028,7 +1000,7 @@ export function prepareSectionCopies(
   const edges = regions.flatMap(({ inStart, inEnd }) => [inStart, inEnd]);
   const split = splitAtEdges(project, edges, systemClock);
   if (typeof split === 'string') return null;
-  const ids = collectEntityIds(split);
+  const ids = collectProjectEntityIds(split);
   const tempoMap = remapTempoMap(split, regions, lengthBeats, ids);
   const timeSignatureMap = remapTimeSignatureMap(split, regions, lengthBeats, ids);
   if (!tempoMap[0] || !timeSignatureMap[0]) return null;

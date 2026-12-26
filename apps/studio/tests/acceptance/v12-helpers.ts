@@ -20,13 +20,13 @@ import {
   createEmptyProject,
   type AutomationLane,
   type AutomationPoint,
-  type AutomationTarget,
+  type TrackAutomationTarget,
   type Project,
   type Track,
 } from '@cts/project-model';
 
 export const clock = () => new Date('2026-01-01T00:00:00.000Z');
-export const CUTOFF_TYPE = 'track-filter-cutoff' as AutomationTarget['type'];
+export const CUTOFF_TYPE = 'track-filter-cutoff' as TrackAutomationTarget['type'];
 
 type Cmd = { kind: string; value?: number; time: number };
 

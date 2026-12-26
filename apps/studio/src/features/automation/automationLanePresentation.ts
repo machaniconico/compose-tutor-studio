@@ -3,7 +3,7 @@ import {
   evaluateAutomationCurve,
   type AutomationInterpolation,
   type AutomationPoint,
-  type AutomationTarget,
+  type TrackAutomationTarget,
 } from '@cts/project-model';
 import { automationCurveSteps } from '../../audio/automation';
 
@@ -11,7 +11,7 @@ export const AUTOMATION_LANE_HEIGHT = 240;
 export const AUTOMATION_LANE_MIN_WIDTH = 720;
 export const AUTOMATION_POINT_SIZE = 44;
 
-export type AutomationTargetType = AutomationTarget['type'];
+export type AutomationTargetType = TrackAutomationTarget['type'];
 
 export type AutomationTargetPresentation = Readonly<{
   label: string;

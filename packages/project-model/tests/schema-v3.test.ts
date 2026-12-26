@@ -21,6 +21,9 @@ const clock = () => new Date('2026-07-16T00:00:00.000Z');
 function toLegacyRecord(project: Project, schemaVersion: 1 | 2): Record<string, unknown> {
   const legacy = structuredClone(project) as unknown as Record<string, unknown>;
   legacy.schemaVersion = schemaVersion;
+  Reflect.deleteProperty(legacy, 'vcaGroups');
+  Reflect.deleteProperty(legacy, 'sidechains');
+  Reflect.deleteProperty(legacy, 'trackFreezes');
   delete legacy.swing;
   delete legacy.hiHatChoke;
   delete legacy.lengthBeats;
@@ -357,6 +360,9 @@ describe('schema-v3 audio and automation', () => {
 
     const legacy = structuredClone(project) as unknown as Record<string, unknown>;
     legacy.schemaVersion = 3;
+    Reflect.deleteProperty(legacy, 'vcaGroups');
+    Reflect.deleteProperty(legacy, 'sidechains');
+    Reflect.deleteProperty(legacy, 'trackFreezes');
     delete legacy.swing;
     delete legacy.hiHatChoke;
     delete legacy.audioTakeFolders;

@@ -68,6 +68,9 @@ function schedulerLoadProject(): Project {
     audioTakeFolders: [],
     automationLanes: [],
     automationReadState: { globalEnabled: true, disabledTrackIds: [] },
+    vcaGroups: [],
+    sidechains: [],
+    trackFreezes: [],
     audioRouting: {
       outputs: [{ sourceTrackId: trackId, destination: { type: 'master' } }],
       sends: [],
@@ -134,6 +137,9 @@ function shortLoopDensityProject(noteCount: number): Project {
     audioTakeFolders: [],
     automationLanes: [],
     automationReadState: { globalEnabled: true, disabledTrackIds: [] },
+    vcaGroups: [],
+    sidechains: [],
+    trackFreezes: [],
     audioRouting: {
       outputs: [{ sourceTrackId: trackId, destination: { type: 'master' } }],
       sends: [],

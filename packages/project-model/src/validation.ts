@@ -32,16 +32,18 @@ import {
   MAX_CLIPS_PER_TRACK,
   MAX_MIDI_CONTROL_POINTS_PER_CLIP,
   MIN_AUDIO_WARP_SEGMENT_SECONDS,
+  MAX_PROJECT_STRING_LENGTH,
   MIN_AUDIO_WARP_STRETCH,
   MIN_EVENT_DURATION_BEATS,
 } from './limits';
+import { MAX_VCA_GROUPS, MAX_SIDECHAIN_ROUTES, MAX_TRACK_FREEZES, canFreeze, canTriggerSidechain } from './mixer';
 import { validateAudioRouting } from './audio-routing';
 import {
   automationTargetTypesForTrack,
   automationValueRange,
   isAutomationTargetType,
   effectiveMasterTrackId,
-  isSupportedAutomationTarget,
+  unsupportedTargetField, automationTargetKey,
 } from './automation-targets';
 import {
   isMidiControlType,
@@ -650,6 +652,86 @@ export function validateProject(project: Project): ValidationResult {
     }
   });
 
+  const checkRange = (path: string, value: number, min: number, max: number) => {
+    if (!inRange(value, min, max)) push(path, `value must be between ${min} and ${max}`);
+  };
+  const members = new Set<string>();
+  if (project.vcaGroups.length > MAX_VCA_GROUPS) push('vcaGroups', 'too many VCA groups');
+  project.vcaGroups.forEach((group, i) => {
+    const path = `vcaGroups[${i}]`;
+    markId(group.id, `${path}.id`);
+    if (typeof group.name !== 'string' || group.name.length > MAX_PROJECT_STRING_LENGTH) {
+      push(`${path}.name`, 'Choose a group name of up to 4096 characters.');
+    }
+    checkRange(`${path}.gain`, group.gain, 0, 2);
+    if (typeof group.mute !== 'boolean') push(`${path}.mute`, 'mute must be a boolean');
+    group.memberTrackIds.forEach((id, j) => {
+      if (!tracksById.has(id) || tracksById.get(id)?.type === 'master' || members.has(id)) {
+        push(`${path}.memberTrackIds[${j}]`, 'Choose a non-master track that is not already grouped.');
+      }
+      members.add(id);
+    });
+  });
+  const sources = new Map<string, string>();
+  if (project.sidechains.length > MAX_SIDECHAIN_ROUTES) push('sidechains', 'too many sidechains');
+  project.sidechains.forEach((route, i) => {
+    const path = `sidechains[${i}]`;
+    markId(route.id, `${path}.id`);
+    const { targetTrackId, sourceTrackId } = route;
+    if (!tracksById.has(targetTrackId) || tracksById.get(targetTrackId)?.type === 'master' || sources.has(targetTrackId)) {
+      push(`${path}.targetTrackId`, 'Choose a non-master track with no other sidechain.');
+    }
+    if (!canTriggerSidechain(tracksById.get(sourceTrackId))) {
+      push(`${path}.sourceTrackId`, 'Choose an instrument, drum or audio track.');
+    }
+    // Each target has at most one source. Follow incoming edges, even for disabled routes.
+    let cursor: string | undefined = sourceTrackId;
+    const visited = new Set<string>();
+    while (cursor !== undefined && !visited.has(cursor)) {
+      if (cursor === targetTrackId) {
+        push(`${path}.sourceTrackId`, 'This sidechain creates a loop.');
+        break;
+      }
+      visited.add(cursor);
+      cursor = sources.get(cursor);
+    }
+    sources.set(targetTrackId, sourceTrackId);
+    if (typeof route.enabled !== 'boolean') push(`${path}.enabled`, 'enabled must be a boolean');
+    checkRange(`${path}.amount`, route.amount, 0, 1);
+    checkRange(`${path}.attackSeconds`, route.attackSeconds, 0.002, 0.05);
+    checkRange(`${path}.releaseSeconds`, route.releaseSeconds, 0.03, 0.6);
+  });
+  const frozen = new Set<string>();
+  if (project.trackFreezes.length > MAX_TRACK_FREEZES) push('trackFreezes', 'too many frozen tracks');
+  project.trackFreezes.forEach(({ trackId, contentKeySha256 }, i) => {
+    if (!canFreeze(tracksById.get(trackId)) || frozen.has(trackId)) {
+      push(`trackFreezes[${i}].trackId`, 'Choose an instrument or drum track only once.');
+    }
+    frozen.add(trackId);
+    if (!SHA256_PATTERN.test(contentKeySha256)) push(`trackFreezes[${i}].contentKeySha256`, 'Invalid SHA-256 key.');
+  });
+  project.tracks.forEach(({ sampler, type }, i) => {
+    if (sampler === undefined) return;
+    const path = `tracks[${i}].sampler`;
+    if (type !== 'instrument') push(path, 'Only instrument tracks can use a sampler.');
+    const asset = audioAssetsById.get(sampler.audioAssetId);
+    if (asset?.availability !== 'ready') push(`${path}.audioAssetId`, 'Choose a ready audio asset.');
+    const { trimStartFrame, trimEndFrame, loop, envelope } = sampler;
+    const frame = (field: string, value: number, min: number, max: number) => {
+      if (!Number.isSafeInteger(value) || !inRange(value, min, max)) push(`${path}.${field}`, 'Frame outside the allowed range.');
+    };
+    frame('rootNote', sampler.rootNote, 0, 127);
+    frame('trimStartFrame', trimStartFrame, 0, trimEndFrame - 1);
+    frame('trimEndFrame', trimEndFrame, trimStartFrame + 1, asset?.availability === 'ready' ? asset.frameCount : Number.MAX_SAFE_INTEGER);
+    if (typeof loop.enabled !== 'boolean') push(`${path}.loop.enabled`, 'enabled must be a boolean');
+    frame('loop.startFrame', loop.startFrame, trimStartFrame, loop.endFrame);
+    frame('loop.endFrame', loop.endFrame, loop.startFrame + Number(loop.enabled), trimEndFrame);
+    checkRange(`${path}.gain`, sampler.gain, 0, 2);
+    for (const key of ['attack', 'decay', 'sustain', 'release'] as const) {
+      checkRange(`${path}.envelope.${key}`, envelope[key], 0, key === 'sustain' ? 1 : 10);
+    }
+  });
+
   if (project.automationLanes.length > MAX_AUTOMATION_LANES) {
     push(
       'automationLanes',
@@ -671,14 +753,13 @@ export function validateProject(project: Project): ValidationResult {
       push(`${lanePath}.target.trackId`, 'automation target must reference a track ID');
     } else if (!trackIds.has(trackId)) {
       push(`${lanePath}.target.trackId`, `automation target references missing track "${trackId}"`);
-    } else if (!isSupportedAutomationTarget(project, lane.target)) {
-      push(
-        `${lanePath}.target.trackId`,
-        'automation target is not supported for this track',
-      );
+    } else {
+      const field = isAutomationTargetType(targetType) ? unsupportedTargetField(project, target) : 'type';
+      if (field !== null) push(`${lanePath}.target.${field}`, 'automation target is not supported for this track');
     }
     if (!isAutomationTargetType(targetType) || typeof trackId !== 'string') return;
-    const targetKey = `${targetType}\u0000${trackId}`;
+    if (targetType === 'tempo' && lane.points.length) push(`${lanePath}.points`, 'Edit tempo in the tempo map.');
+    const targetKey = automationTargetKey(target);
     if (automationTargets.has(targetKey)) {
       push(`${lanePath}.target`, 'only one automation lane is allowed per target');
     } else {

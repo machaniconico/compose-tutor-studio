@@ -1,5 +1,6 @@
 import {
   addAutomationPoint,
+  automationTargetKey,
   clearAutomationLane,
   removeAutomationPoint,
   setAutomationLaneBypassed,
@@ -219,7 +220,7 @@ export function trimStudioAutomationLane(
 ): StudioAutomationCommandResult {
   return runAutomationCommand((project) => {
     const lane = project.automationLanes.find(candidate =>
-      candidate.target.trackId === target.trackId && candidate.target.type === target.type);
+      automationTargetKey(candidate.target) === automationTargetKey(target));
     if (!lane) {
       return { ok: false, error: { code: 'lane-not-found', message: 'Automation lane not found.' } };
     }

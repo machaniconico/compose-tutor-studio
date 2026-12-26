@@ -50,6 +50,9 @@ function projectWithLane(): Project {
 function legacyRecord(project: Project, schemaVersion: 1 | 2 | 3 | 4 | 5) {
   const legacy = structuredClone(project) as unknown as Record<string, unknown>;
   legacy.schemaVersion = schemaVersion;
+  Reflect.deleteProperty(legacy, 'vcaGroups');
+  Reflect.deleteProperty(legacy, 'sidechains');
+  Reflect.deleteProperty(legacy, 'trackFreezes');
   delete legacy.swing;
   delete legacy.hiHatChoke;
   delete legacy.automationReadState;
@@ -96,8 +99,8 @@ describe('schema-v6 Automation lane bypass', () => {
   it('keeps schema-v6 lane bypass in the current schema and creates every new lane active', () => {
     const project = projectWithLane();
 
-    expect(CURRENT_SCHEMA_VERSION).toBe(13);
-    expect(project.schemaVersion).toBe(13);
+    expect(CURRENT_SCHEMA_VERSION).toBe(14);
+    expect(project.schemaVersion).toBe(14);
     expect(project.automationLanes).toEqual([{
       id: 'schema-v6-lane',
       bypassed: false,
@@ -119,7 +122,8 @@ describe('schema-v6 Automation lane bypass', () => {
     const legacy = legacyRecord(current, 5);
     const before = structuredClone(legacy);
     const expected = structuredClone(legacy);
-    expected.schemaVersion = 13;
+    expected.schemaVersion = 14;
+    Object.assign(expected, { vcaGroups: [], sidechains: [], trackFreezes: [] });
     expected.swing = 0;
     expected.hiHatChoke = false;
     expected.automationReadState = { globalEnabled: true, disabledTrackIds: [] };
@@ -145,7 +149,7 @@ describe('schema-v6 Automation lane bypass', () => {
     expect(decoded.ok).toBe(true);
     if (!decoded.ok) return;
     expect(decoded).toMatchObject({ sourceSchemaVersion: 1, migrated: true });
-    expect(decoded.project.schemaVersion).toBe(13);
+    expect(decoded.project.schemaVersion).toBe(14);
     expect(decoded.project.automationLanes).toEqual([]);
     expect(decoded.project.automationReadState).toEqual({
       globalEnabled: true,

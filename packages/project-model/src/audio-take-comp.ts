@@ -1,10 +1,11 @@
+import { collectReferencedAudioAssetIds } from './mixer';
 // Pure, immutable Audio take-folder / comp mutations. These operations only
 // rearrange persistable metadata; decoding and binary asset ownership remain
 // outside this package.
 
 import type { Clock } from './clock';
 import { nowIso, systemClock } from './clock';
-import { makeId } from './ids';
+import { collectProjectEntityIds, makeId } from './ids';
 import {
   MAX_AUDIO_COMP_SEGMENTS_PER_FOLDER,
   MAX_AUDIO_TAKE_FOLDERS,
@@ -203,35 +204,7 @@ function runMutation<Success extends AudioTakeCompMutationSuccess>(
   }
 }
 
-/** Collect every globally unique persisted entity id. */
-export function collectProjectEntityIds(project: Project): Set<string> {
-  const ids = new Set<string>([project.id]);
-  for (const event of project.tempoMap) ids.add(event.id);
-  for (const event of project.timeSignatureMap) ids.add(event.id);
-  for (const asset of project.audioAssets) ids.add(asset.id);
-  for (const folder of project.audioTakeFolders) {
-    ids.add(folder.id);
-    for (const take of folder.takes) ids.add(take.id);
-    for (const segment of folder.compSegments) ids.add(segment.id);
-  }
-  for (const lane of project.automationLanes) {
-    ids.add(lane.id);
-    for (const point of lane.points) ids.add(point.id);
-  }
-  for (const track of project.tracks) {
-    ids.add(track.id);
-    for (const effect of track.effects) ids.add(effect.id);
-    for (const clip of track.clips) {
-      ids.add(clip.id);
-      for (const note of clip.notes ?? []) ids.add(note.id);
-      for (const event of clip.drumEvents ?? []) ids.add(event.id);
-    }
-  }
-  for (const chord of project.chordTrack) ids.add(chord.id);
-  for (const section of project.sections) ids.add(section.id);
-  for (const send of project.audioRouting.sends) ids.add(send.id);
-  return ids;
-}
+export { collectProjectEntityIds } from './ids';
 
 function allocateId(
   kind: AudioTakeCompEntityIdKind,
@@ -1009,14 +982,6 @@ export function moveAudioCompBoundary(
   });
 }
 
-function assetIsReferenced(project: Project, assetId: string): boolean {
-  return project.tracks.some((track) => track.clips.some(
-    (clip) => clip.type === 'audio' && clip.audioAssetId === assetId,
-  )) || project.audioTakeFolders.some((folder) => folder.takes.some(
-    (take) => take.audioAssetId === assetId,
-  ));
-}
-
 export function deleteUnusedAudioTake(
   project: Project,
   folderId: string,
@@ -1039,7 +1004,7 @@ export function deleteUnusedAudioTake(
         : item
     ));
     const withoutTake: Project = { ...project, audioTakeFolders };
-    const audioAssets = assetIsReferenced(withoutTake, take.audioAssetId)
+    const audioAssets = collectReferencedAudioAssetIds(withoutTake).has(take.audioAssetId)
       ? project.audioAssets
       : project.audioAssets.filter((asset) => asset.id !== take.audioAssetId);
     return success({ ...withoutTake, audioAssets }, folderId, true);

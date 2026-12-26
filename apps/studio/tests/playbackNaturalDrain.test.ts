@@ -67,6 +67,7 @@ function project(track: Track): Project {
   return {
     id: 'live-tail-project',
     schemaVersion: CURRENT_SCHEMA_VERSION,
+    vcaGroups: [], sidechains: [], trackFreezes: [],
     swing: 0,
     hiHatChoke: false,
     title: 'Live tail test',

@@ -163,6 +163,9 @@ function corpusProject(index: number): string {
   project.chordTrack = chordTrack;
 
   // v10 document: main has no v11 keys; P20's factory adds them, so drop them here.
+  delete project.vcaGroups;
+  delete project.sidechains;
+  delete project.trackFreezes;
   delete project.swing;
   delete project.hiHatChoke;
   project.schemaVersion = 10;

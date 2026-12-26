@@ -205,6 +205,7 @@ function tinyProject(): Project {
     audioTakeFolders: [],
     automationLanes: [],
     automationReadState: { globalEnabled: true, disabledTrackIds: [] },
+    vcaGroups: [], sidechains: [], trackFreezes: [],
     audioRouting: {
       outputs: [
         { sourceTrackId: 'inst', destination: { type: 'master' } },

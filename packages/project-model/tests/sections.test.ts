@@ -17,6 +17,7 @@ import {
   duplicateSection,
   encodeProjectJson,
   evaluateAutomationCurve,
+  flattenSectionChainToProject,
   groupAudioClipsIntoTakeFolder,
   MAX_PROJECT_LENGTH_BARS,
   moveSection,
@@ -138,6 +139,47 @@ function makeTwoSectionProject(): Project {
   expect(validateProject(p).errors).toEqual([]);
   return p;
 }
+
+describe('section edits with insert automation in v14', () => {
+  function insertProject() {
+    const project = makeTwoSectionProject();
+    const track = project.tracks.find(t => t.type === 'instrument')!;
+    track.effects = [
+      { id: 'filter', type: 'filter', enabled: true, params: { cutoff: 2000 } },
+      { id: 'compressor', type: 'compressor', enabled: true, params: { threshold: -18 } },
+    ];
+    project.automationLanes = ([['filter', 'cutoff'], ['compressor', 'threshold']] as const)
+      .map(([effectId, param]) => ({
+        id: `lane-${param}`,
+        target: { type: 'track-insert-param', trackId: track.id, effectId, param },
+        bypassed: false,
+        points: [{ id: `point-${param}`, beat: 8, value: 0.5, interpolation: 'hold' }],
+      }));
+    expect(validateProject(project).errors).toEqual([]);
+    return project;
+  }
+
+  it.each([
+    ['duplicate', (p: Project) => duplicateSection(p, 'sec-a', fixedClock)],
+    ['move', (p: Project) => moveSection(p, 'sec-a', 1, fixedClock)],
+  ] as const)('keeps insert lanes valid after %s', (_, edit) => {
+    const result = edit(insertProject());
+    expect(result.ok).toBe(true);
+    expect(validateProject(result.project).errors).toEqual([]);
+    expect(encodeProjectJson(result.project).ok).toBe(true);
+  });
+
+  it('clamps insert values before the first point when repeating a section', () => {
+    const result = flattenSectionChainToProject(insertProject(), [
+      { id: 'repeat', sectionId: 'sec-a', repeats: 2 },
+    ]);
+    expect(result).not.toBeNull();
+    expect(result!.automationLanes.map(lane => lane.points.find(p => p.beat === 16)?.value))
+      .toEqual([1, 0]);
+    expect(validateProject(result!).errors).toEqual([]);
+    expect(encodeProjectJson(result!).ok).toBe(true);
+  });
+});
 
 let audioSeq = 0;
 function addReadyAudio(project: Project, startBeat: number, lengthBeats: number): { project: Project; clipId: string; trackId: string } {

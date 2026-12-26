@@ -1,3 +1,5 @@
+import { automationTargetExtraKeys, type InsertAutomationParam } from './automation-targets';
+import { MAX_PROJECT_STRING_LENGTH } from './limits';
 import { CURRENT_SCHEMA_VERSION } from './factories';
 import { migrateProject, ProjectMigrationError } from './migrations';
 import { detectProjectFormat, LEGACY_WAVE5_FORMAT_MESSAGE } from './project-format';
@@ -15,7 +17,7 @@ import type {
   AutomationLane,
   AutomationPoint,
   AutomationReadState,
-  AutomationTarget,
+  AutomationTarget, TrackSampler, SamplerLoop, SamplerEnvelope, VcaGroup, SidechainRoute, TrackFreezeRecord,
   ChordEvent,
   Clip,
   DrumEvent,
@@ -39,7 +41,7 @@ export const DEFAULT_MAX_PROJECT_JSON_BYTES = 16 * 1024 * 1024;
 export const MAX_PROJECT_CODEC_ISSUES = 100;
 export const MAX_PROJECT_COLLECTION_ITEMS = 100_000;
 export const MAX_PROJECT_TOTAL_ITEMS = 200_000;
-export const MAX_PROJECT_STRING_LENGTH = 4_096;
+export { MAX_PROJECT_STRING_LENGTH } from './limits';
 export type ProjectCodecIssueCode =
   | 'required'
   | 'invalid-type'
@@ -609,6 +611,70 @@ function decodeClip(
   };
 }
 
+function decodeSamplerLoop(decoder: StructureDecoder, value: unknown, path: string): SamplerLoop {
+  const record = decoder.record(value, path, ['enabled', 'startFrame', 'endFrame']) ?? {};
+  return {
+    enabled: decoder.boolean(decoder.required(record, 'enabled', `${path}.enabled`), `${path}.enabled`),
+    startFrame: decoder.safeInteger(decoder.required(record, 'startFrame', `${path}.startFrame`), `${path}.startFrame`),
+    endFrame: decoder.safeInteger(decoder.required(record, 'endFrame', `${path}.endFrame`), `${path}.endFrame`),
+  };
+}
+
+function decodeSamplerEnvelope(decoder: StructureDecoder, value: unknown, path: string): SamplerEnvelope {
+  const record = decoder.record(value, path, ['attack', 'decay', 'sustain', 'release']) ?? {};
+  return {
+    attack: decoder.number(decoder.required(record, 'attack', `${path}.attack`), `${path}.attack`),
+    decay: decoder.number(decoder.required(record, 'decay', `${path}.decay`), `${path}.decay`),
+    sustain: decoder.number(decoder.required(record, 'sustain', `${path}.sustain`), `${path}.sustain`),
+    release: decoder.number(decoder.required(record, 'release', `${path}.release`), `${path}.release`),
+  };
+}
+
+function decodeTrackSampler(decoder: StructureDecoder, value: unknown, path: string): TrackSampler {
+  const record = decoder.record(value, path, ['audioAssetId', 'rootNote', 'gain', 'trimStartFrame', 'trimEndFrame', 'loop', 'envelope']) ?? {};
+  return {
+    audioAssetId: decoder.string(decoder.required(record, 'audioAssetId', `${path}.audioAssetId`), `${path}.audioAssetId`),
+    rootNote: decoder.safeInteger(decoder.required(record, 'rootNote', `${path}.rootNote`), `${path}.rootNote`),
+    gain: decoder.number(decoder.required(record, 'gain', `${path}.gain`), `${path}.gain`),
+    trimStartFrame: decoder.safeInteger(decoder.required(record, 'trimStartFrame', `${path}.trimStartFrame`), `${path}.trimStartFrame`),
+    trimEndFrame: decoder.safeInteger(decoder.required(record, 'trimEndFrame', `${path}.trimEndFrame`), `${path}.trimEndFrame`),
+    loop: decodeSamplerLoop(decoder, decoder.required(record, 'loop', `${path}.loop`), `${path}.loop`),
+    envelope: decodeSamplerEnvelope(decoder, decoder.required(record, 'envelope', `${path}.envelope`), `${path}.envelope`),
+  };
+}
+
+function decodeVcaGroup(decoder: StructureDecoder, value: unknown, path: string): VcaGroup {
+  const record = decoder.record(value, path, ['id', 'name', 'gain', 'mute', 'memberTrackIds']) ?? {};
+  return {
+    id: decoder.string(decoder.required(record, 'id', `${path}.id`), `${path}.id`),
+    name: decoder.string(decoder.required(record, 'name', `${path}.name`), `${path}.name`),
+    gain: decoder.number(decoder.required(record, 'gain', `${path}.gain`), `${path}.gain`),
+    mute: decoder.boolean(decoder.required(record, 'mute', `${path}.mute`), `${path}.mute`),
+    memberTrackIds: decoder.array(decoder.required(record, 'memberTrackIds', `${path}.memberTrackIds`), `${path}.memberTrackIds`, (id, idPath) => decoder.string(id, idPath)),
+  };
+}
+
+function decodeSidechainRoute(decoder: StructureDecoder, value: unknown, path: string): SidechainRoute {
+  const record = decoder.record(value, path, ['id', 'targetTrackId', 'sourceTrackId', 'enabled', 'amount', 'attackSeconds', 'releaseSeconds']) ?? {};
+  return {
+    id: decoder.string(decoder.required(record, 'id', `${path}.id`), `${path}.id`),
+    targetTrackId: decoder.string(decoder.required(record, 'targetTrackId', `${path}.targetTrackId`), `${path}.targetTrackId`),
+    sourceTrackId: decoder.string(decoder.required(record, 'sourceTrackId', `${path}.sourceTrackId`), `${path}.sourceTrackId`),
+    enabled: decoder.boolean(decoder.required(record, 'enabled', `${path}.enabled`), `${path}.enabled`),
+    amount: decoder.number(decoder.required(record, 'amount', `${path}.amount`), `${path}.amount`),
+    attackSeconds: decoder.number(decoder.required(record, 'attackSeconds', `${path}.attackSeconds`), `${path}.attackSeconds`),
+    releaseSeconds: decoder.number(decoder.required(record, 'releaseSeconds', `${path}.releaseSeconds`), `${path}.releaseSeconds`),
+  };
+}
+
+function decodeTrackFreezeRecord(decoder: StructureDecoder, value: unknown, path: string): TrackFreezeRecord {
+  const record = decoder.record(value, path, ['trackId', 'contentKeySha256']) ?? {};
+  return {
+    trackId: decoder.string(decoder.required(record, 'trackId', `${path}.trackId`), `${path}.trackId`),
+    contentKeySha256: decoder.string(decoder.required(record, 'contentKeySha256', `${path}.contentKeySha256`), `${path}.contentKeySha256`),
+  };
+}
+
 function decodeTrack(
   decoder: StructureDecoder,
   value: unknown,
@@ -627,6 +693,7 @@ function decodeTrack(
     'mute',
     'solo',
     'instrument',
+    ...(schemaVersion >= 14 ? ['sampler'] : []),
     'effects',
   ]) ?? {};
   const color = decoder.optionalString(record, 'color', `${path}.color`);
@@ -655,6 +722,7 @@ function decodeTrack(
     mute: decoder.boolean(decoder.required(record, 'mute', `${path}.mute`), `${path}.mute`),
     solo: decoder.boolean(decoder.required(record, 'solo', `${path}.solo`), `${path}.solo`),
     ...(instrument !== undefined ? { instrument } : {}),
+    ...(Object.hasOwn(record, 'sampler') ? { sampler: decodeTrackSampler(decoder, record.sampler, `${path}.sampler`) } : {}),
     effects: decoder.array(
       decoder.required(record, 'effects', `${path}.effects`),
       `${path}.effects`,
@@ -982,20 +1050,21 @@ function decodeAutomationTarget(
   decoder: StructureDecoder,
   value: unknown,
   path: string,
-  targetTypes: readonly AutomationTarget['type'][] = AUTOMATION_TARGET_TYPES,
+  targetTypes: readonly AutomationTarget['type'][] = [
+    ...AUTOMATION_TARGET_TYPES, 'track-send-level', 'track-insert-param', 'master-pan', 'tempo',
+  ],
 ): AutomationTarget {
-  const record = decoder.record(value, path, ['type', 'trackId']) ?? {};
-  return {
-    type: decoder.member(
-      decoder.required(record, 'type', `${path}.type`),
-      targetTypes,
-      `${path}.type`,
-    ),
-    trackId: decoder.string(
-      decoder.required(record, 'trackId', `${path}.trackId`),
-      `${path}.trackId`,
-    ),
-  };
+  const kind = (value as UnknownRecord | null)?.type;
+  const extra = automationTargetExtraKeys(kind);
+  const record = decoder.record(value, path, ['type', 'trackId', ...extra]) ?? {};
+  const field = (key: string) => decoder.string(decoder.required(record, key, `${path}.${key}`), `${path}.${key}`);
+  const type = decoder.member(decoder.required(record, 'type', `${path}.type`), targetTypes, `${path}.type`);
+  const trackId = field('trackId');
+  if (type === 'track-send-level') return { type, trackId, sendId: field('sendId') };
+  if (type === 'track-insert-param') {
+    return { type, trackId, effectId: field('effectId'), param: field('param') as InsertAutomationParam };
+  }
+  return { type, trackId };
 }
 
 function decodeAutomationPoint(
@@ -1056,7 +1125,7 @@ function inspectLegacyAutomationLane(
   decoder: StructureDecoder,
   value: unknown,
   path: string,
-  schemaVersion: 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12,
+  schemaVersion: 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13,
 ): AutomationTarget {
   const record = decoder.record(
     value,
@@ -1226,6 +1295,7 @@ function decodeCurrentProject(input: unknown): ProjectDecodeResult {
       'automationLanes',
       'automationReadState',
       'audioRouting',
+      'vcaGroups', 'sidechains', 'trackFreezes',
       'tracks',
       'chordTrack',
       'sections',
@@ -1306,6 +1376,18 @@ function decodeCurrentProject(input: unknown): ProjectDecodeResult {
         decoder.required(record, 'audioRouting', 'audioRouting'),
         'audioRouting',
       ),
+      vcaGroups: decoder.array(
+        decoder.required(record, 'vcaGroups', 'vcaGroups'), 'vcaGroups',
+        (item, itemPath) => decodeVcaGroup(decoder, item, itemPath),
+      ),
+      sidechains: decoder.array(
+        decoder.required(record, 'sidechains', 'sidechains'), 'sidechains',
+        (item, itemPath) => decodeSidechainRoute(decoder, item, itemPath),
+      ),
+      trackFreezes: decoder.array(
+        decoder.required(record, 'trackFreezes', 'trackFreezes'), 'trackFreezes',
+        (item, itemPath) => decodeTrackFreezeRecord(decoder, item, itemPath),
+      ),
       tracks: decoder.array(
         decoder.required(record, 'tracks', 'tracks'),
         'tracks',
@@ -1364,7 +1446,7 @@ function decodeCurrentProject(input: unknown): ProjectDecodeResult {
 /** Reject fields that were not part of the declared legacy transport shape. */
 function inspectLegacyProjectStructure(
   input: unknown,
-  schemaVersion: 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12,
+  schemaVersion: 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13,
 ): ProjectCodecIssue[] {
   const decoder = new StructureDecoder();
   const record = decoder.record(input, '', [
@@ -1613,7 +1695,7 @@ function decodeProjectValue(input: unknown): ProjectDecodeResult {
   if (version.version < CURRENT_SCHEMA_VERSION) {
     const legacyIssues = inspectLegacyProjectStructure(
       input,
-      version.version as 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12,
+      version.version as 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13,
     );
     if (legacyIssues.length > 0) {
       return { ok: false, error: { code: 'invalid-project', issues: legacyIssues } };

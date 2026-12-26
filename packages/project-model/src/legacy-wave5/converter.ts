@@ -104,6 +104,7 @@ function convert(input: LegacyProject): Wave5ConvertResult {
   const audioAssets: AudioAsset[] = [];
   const assetsByReference = new Map<string, string>();
   const project: Project = {
+    vcaGroups: [], sidechains: [], trackFreezes: [],
     schemaVersion: CURRENT_SCHEMA_VERSION, swing: legacy.swing ?? 0, hiHatChoke: true,
     id, title, key, scale, bpm, timeSignature, lengthBars, lengthBeats, createdAt, updatedAt,
     tempoMap: [{ id: ids.make(`${id}-tempo`), beat: 0, bpm }],

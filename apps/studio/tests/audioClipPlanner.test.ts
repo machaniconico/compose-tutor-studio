@@ -66,6 +66,7 @@ function project(
   return {
     id: 'audio-project',
     schemaVersion: CURRENT_SCHEMA_VERSION,
+    vcaGroups: [], sidechains: [], trackFreezes: [],
     swing: 0,
     hiHatChoke: false,
     title: 'Audio planner test',

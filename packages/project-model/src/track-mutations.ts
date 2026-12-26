@@ -1,7 +1,8 @@
+import { collectReferencedAudioAssetIds, reconcileMixerReferences } from './mixer';
 // Pure, immutable track-management mutations. These helpers deliberately do
 // not stamp Project.updatedAt; the application store owns revision timestamps.
 
-import { makeId } from './ids';
+import { collectProjectEntityIds, makeId } from './ids';
 import { isLearningTrack } from './learning-track';
 import { effectiveMasterTrackId } from './automation-targets';
 import { encodeProjectJson, MAX_PROJECT_STRING_LENGTH } from './project-codec';
@@ -158,36 +159,6 @@ function runMutation(project: Project, build: () => MutationBuild): TrackMutatio
   }
 }
 
-function allEntityIds(project: Project): Set<string> {
-  const ids = new Set<string>([project.id]);
-  for (const track of project.tracks) {
-    ids.add(track.id);
-    for (const effect of track.effects) ids.add(effect.id);
-    for (const clip of track.clips) {
-      ids.add(clip.id);
-      for (const note of clip.notes ?? []) ids.add(note.id);
-      for (const point of clip.controlPoints ?? []) ids.add(point.id);
-      for (const event of clip.drumEvents ?? []) ids.add(event.id);
-    }
-  }
-  for (const chord of project.chordTrack) ids.add(chord.id);
-  for (const section of project.sections) ids.add(section.id);
-  for (const event of project.tempoMap) ids.add(event.id);
-  for (const event of project.timeSignatureMap) ids.add(event.id);
-  for (const asset of project.audioAssets) ids.add(asset.id);
-  for (const folder of project.audioTakeFolders) {
-    ids.add(folder.id);
-    for (const take of folder.takes) ids.add(take.id);
-    for (const segment of folder.compSegments) ids.add(segment.id);
-  }
-  for (const lane of project.automationLanes) {
-    ids.add(lane.id);
-    for (const point of lane.points) ids.add(point.id);
-  }
-  for (const send of project.audioRouting.sends) ids.add(send.id);
-  return ids;
-}
-
 type AllocateIdResult =
   | Readonly<{ ok: true; id: string }>
   | Readonly<{ ok: false; result: TrackMutationResult }>;
@@ -287,7 +258,7 @@ export function addTrack(
         `Track names must contain text and be at most ${MAX_TRACK_NAME_CODE_POINTS} Unicode characters.`,
       );
     }
-    const reserved = allEntityIds(project);
+    const reserved = collectProjectEntityIds(project);
     const idFactory = options.idFactory ?? defaultIdFactory;
     const trackId = allocateId('track', idFactory, reserved);
     if (!trackId.ok) return trackId.result;
@@ -463,7 +434,7 @@ export function duplicateTrack(
         `Track names must contain text and be at most ${MAX_TRACK_NAME_CODE_POINTS} Unicode characters.`,
       );
     }
-    const reserved = allEntityIds(project);
+    const reserved = collectProjectEntityIds(project);
     const idFactory = options.idFactory ?? defaultIdFactory;
     const newTrackId = allocateId('track', idFactory, reserved);
     if (!newTrackId.ok) return newTrackId.result;
@@ -648,28 +619,10 @@ export function removeTrack(project: Project, trackId: string): TrackMutationRes
     const audioTakeFolders = project.audioTakeFolders.filter(
       (folder) => folder.trackId !== trackId,
     );
-    const removedAudioAssetIds = new Set(
-      [
-        ...track.clips
-          .filter((clip) => clip.type === 'audio')
-          .map((clip) => clip.audioAssetId),
-        ...project.audioTakeFolders
-          .filter((folder) => folder.trackId === trackId)
-          .flatMap((folder) => folder.takes.map((take) => take.audioAssetId)),
-      ],
-    );
-    const remainingAudioAssetIds = new Set(
-      [
-        ...tracks.flatMap((candidate) =>
-          candidate.clips
-            .filter((clip) => clip.type === 'audio')
-            .map((clip) => clip.audioAssetId),
-        ),
-        ...audioTakeFolders.flatMap((folder) =>
-          folder.takes.map((take) => take.audioAssetId),
-        ),
-      ],
-    );
+    const removedAudioAssetIds = collectReferencedAudioAssetIds({
+      tracks: [track], audioTakeFolders: project.audioTakeFolders.filter(folder => folder.trackId === trackId),
+    });
+    const remainingAudioAssetIds = collectReferencedAudioAssetIds({ tracks, audioTakeFolders });
     const audioAssets = project.audioAssets.filter(
       (asset) => !removedAudioAssetIds.has(asset.id) || remainingAudioAssetIds.has(asset.id),
     );
@@ -685,7 +638,7 @@ export function removeTrack(project: Project, trackId: string): TrackMutationRes
         (send) => send.sourceTrackId !== trackId && send.targetBusId !== trackId,
       ),
     };
-    return success({
+    return success(reconcileMixerReferences({
       ...project,
       tracks,
       automationLanes,
@@ -693,7 +646,7 @@ export function removeTrack(project: Project, trackId: string): TrackMutationRes
       audioTakeFolders,
       audioAssets,
       audioRouting,
-    }, trackId, true);
+    }), trackId, true);
   });
 }
 

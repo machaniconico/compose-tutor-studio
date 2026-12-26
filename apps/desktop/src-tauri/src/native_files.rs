@@ -34,7 +34,7 @@ const MAX_PROJECT_BUNDLE_ASSETS: usize = 4_096;
 const MAX_SOURCE_AUDIO_STRUCTURE_ITEMS: usize = 100_000;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum FileFormat {
+pub(crate) enum FileFormat {
     Project,
     ProjectBundle,
     Midi,
@@ -987,7 +987,7 @@ fn validate_project_bundle_bytes(bytes: &[u8]) -> FileResult<()> {
     Ok(())
 }
 
-fn validate_file_bytes(format: FileFormat, bytes: &[u8]) -> FileResult<()> {
+pub(crate) fn validate_file_bytes(format: FileFormat, bytes: &[u8]) -> FileResult<()> {
     validate_payload_size(format, bytes.len())?;
     let valid = match format {
         FileFormat::Project => {

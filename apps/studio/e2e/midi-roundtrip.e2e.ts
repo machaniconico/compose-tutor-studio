@@ -69,6 +69,9 @@ function sourceProject(): Project {
     audioTakeFolders: [],
     automationLanes: [],
     automationReadState: { globalEnabled: true, disabledTrackIds: [] },
+    vcaGroups: [],
+    sidechains: [],
+    trackFreezes: [],
     audioRouting: {
       outputs: [
         { sourceTrackId: 'source-drums', destination: { type: 'master' } },

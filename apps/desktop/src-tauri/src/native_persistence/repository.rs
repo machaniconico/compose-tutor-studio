@@ -42,9 +42,14 @@ const AUDIO_ASSET_OBJECTS_DIRECTORY: &str = "sha256";
 const AUDIO_ASSET_STAGING_DIRECTORY: &str = ".staging";
 const ERASE_MARKER_VERSION: u64 = 1;
 const MAX_ERASE_MARKER_BYTES: u64 = 4 * 1024;
-const DATABASE_SCHEMA_VERSION: i64 = 2;
-const PROJECT_SCHEMA_VERSION: u64 = 13;
-const MIN_PROJECT_SCHEMA_VERSION: u64 = 1;
+pub(super) const DATABASE_SCHEMA_VERSION: i64 = 2;
+pub(super) const PROJECT_SCHEMA_VERSION: u64 = 14;
+const MAX_STRING_CHARS: usize = 4_096;
+const MAX_VCA_GROUPS: usize = 32;
+const MAX_SIDECHAIN_ROUTES: usize = 128;
+const MAX_TRACK_FREEZES: usize = 128;
+const MIXER_FIELDS: [&str; 3] = ["vcaGroups", "sidechains", "trackFreezes"];
+pub(super) const MIN_PROJECT_SCHEMA_VERSION: u64 = 1;
 const V3_PROJECT_FIELDS: &[&str] = &[
     "lengthBeats",
     "tempoMap",
@@ -55,7 +60,7 @@ const V3_PROJECT_FIELDS: &[&str] = &[
 const MAX_PERSISTED_EFFECTIVE_SCHEDULE_EVENTS: usize = 200_000;
 const CRASH_DRAFT_FORMAT_VERSION: i64 = 1;
 const LEGACY_STORAGE_VERSION: u64 = 1;
-const LEGACY_MIGRATION_VERSION: u64 = 5;
+pub(super) const LEGACY_MIGRATION_VERSION: u64 = 5;
 const JS_MAX_SAFE_INTEGER: u64 = 9_007_199_254_740_991;
 const APPLICATION_ID: i64 = 0x4354_5331; // "CTS1"
 const MAX_PROJECT_JSON_BYTES: usize = 16 * 1024 * 1024;
@@ -242,7 +247,7 @@ enum EraseMarkerRemovalError {
 }
 
 #[derive(Clone, Debug)]
-struct CanonicalProject {
+pub(super) struct CanonicalProject {
     value: Value,
     json: Vec<u8>,
     project_id: String,
@@ -252,7 +257,7 @@ struct CanonicalProject {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum GenerationKind {
+pub(super) enum GenerationKind {
     Save,
     Delete,
 }
@@ -275,24 +280,24 @@ impl GenerationKind {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-struct GenerationRow {
-    seq: i64,
-    project_id: String,
-    kind: String,
-    operation_id: String,
-    head_version: String,
-    parent_head_version: Option<String>,
-    activation_id: Option<String>,
-    revision: Option<i64>,
-    predecessor_write_id: Option<String>,
-    saved_at: String,
-    payload_json: Option<Vec<u8>>,
-    payload_crc32: Option<String>,
-    payload_bytes: i64,
-    title: Option<String>,
-    updated_at: Option<String>,
-    record_crc32: String,
-    branch_source: Option<String>,
+pub(super) struct GenerationRow {
+    pub(super) seq: i64,
+    pub(super) project_id: String,
+    pub(super) kind: String,
+    pub(super) operation_id: String,
+    pub(super) head_version: String,
+    pub(super) parent_head_version: Option<String>,
+    pub(super) activation_id: Option<String>,
+    pub(super) revision: Option<i64>,
+    pub(super) predecessor_write_id: Option<String>,
+    pub(super) saved_at: String,
+    pub(super) payload_json: Option<Vec<u8>>,
+    pub(super) payload_crc32: Option<String>,
+    pub(super) payload_bytes: i64,
+    pub(super) title: Option<String>,
+    pub(super) updated_at: Option<String>,
+    pub(super) record_crc32: String,
+    pub(super) branch_source: Option<String>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -330,7 +335,7 @@ enum ValidatedGeneration {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum GenerationIssue {
+pub(super) enum GenerationIssue {
     Corrupt,
     Unsupported,
 }
@@ -384,21 +389,21 @@ struct PredecessorExpectation<'a> {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-struct GenerationDigest<'a> {
-    project_id: &'a str,
-    kind: &'a str,
-    operation_id: &'a str,
-    head_version: &'a str,
-    parent_head_version: Option<&'a str>,
-    activation_id: Option<&'a str>,
-    revision: Option<i64>,
-    predecessor_write_id: Option<&'a str>,
-    saved_at: &'a str,
-    payload_crc32: Option<&'a str>,
-    payload_bytes: i64,
-    title: Option<&'a str>,
-    updated_at: Option<&'a str>,
-    branch_source: Option<&'a str>,
+pub(super) struct GenerationDigest<'a> {
+    pub(super) project_id: &'a str,
+    pub(super) kind: &'a str,
+    pub(super) operation_id: &'a str,
+    pub(super) head_version: &'a str,
+    pub(super) parent_head_version: Option<&'a str>,
+    pub(super) activation_id: Option<&'a str>,
+    pub(super) revision: Option<i64>,
+    pub(super) predecessor_write_id: Option<&'a str>,
+    pub(super) saved_at: &'a str,
+    pub(super) payload_crc32: Option<&'a str>,
+    pub(super) payload_bytes: i64,
+    pub(super) title: Option<&'a str>,
+    pub(super) updated_at: Option<&'a str>,
+    pub(super) branch_source: Option<&'a str>,
 }
 
 #[derive(Serialize)]
@@ -597,6 +602,9 @@ struct ProjectDto {
     automation_read_state: Option<AutomationReadStateDto>,
     audio_routing: Option<AudioRoutingDto>,
     audio_take_folders: Option<Vec<AudioTakeFolderDto>>,
+    vca_groups: Option<Vec<VcaGroupDto>>,
+    sidechains: Option<Vec<SidechainRouteDto>>,
+    track_freezes: Option<Vec<TrackFreezeDto>>,
     tracks: Vec<TrackDto>,
     chord_track: Vec<ChordDto>,
     sections: Vec<SectionDto>,
@@ -682,6 +690,67 @@ struct AudioSendDto {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct VcaGroupDto {
+    id: String,
+    name: String,
+    gain: f64,
+    #[serde(rename = "mute")]
+    _mute: bool,
+    member_track_ids: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SidechainRouteDto {
+    id: String,
+    target_track_id: String,
+    source_track_id: String,
+    #[serde(rename = "enabled")]
+    _enabled: bool,
+    amount: f64,
+    attack_seconds: f64,
+    release_seconds: f64,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct TrackFreezeDto {
+    track_id: String,
+    content_key_sha256: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SamplerDto {
+    audio_asset_id: String,
+    root_note: u64,
+    gain: f64,
+    trim_start_frame: u64,
+    trim_end_frame: u64,
+    #[serde(rename = "loop")]
+    looping: SamplerLoopDto,
+    envelope: SamplerEnvelopeDto,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SamplerLoopDto {
+    enabled: bool,
+    start_frame: u64,
+    end_frame: u64,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SamplerEnvelopeDto {
+    attack: f64,
+    decay: f64,
+    sustain: f64,
+    release: f64,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct TrackDto {
     id: String,
     name: String,
@@ -697,6 +766,7 @@ struct TrackDto {
     #[serde(rename = "solo")]
     _solo: bool,
     instrument: Option<InstrumentDto>,
+    sampler: Option<SamplerDto>,
     effects: Vec<EffectDto>,
 }
 
@@ -905,6 +975,9 @@ struct AutomationLaneDto {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct AutomationTargetDto {
+    send_id: Option<String>,
+    effect_id: Option<String>,
+    param: Option<String>,
     #[serde(rename = "type")]
     kind: String,
     track_id: String,
@@ -3475,7 +3548,10 @@ fn legacy_project_matches_migrated(source: &str, expected: &str) -> bool {
     migrate_project_for_legacy_proof(source, target_version).is_some_and(|value| value == expected)
 }
 
-fn migrate_project_for_legacy_proof(mut project: Value, target_version: u64) -> Option<Value> {
+pub(super) fn migrate_project_for_legacy_proof(
+    mut project: Value,
+    target_version: u64,
+) -> Option<Value> {
     let record = project.as_object()?;
     let mut version = record.get("schemaVersion")?.as_u64()?;
     if version == 3
@@ -3520,6 +3596,15 @@ fn migrate_project_for_legacy_proof(mut project: Value, target_version: u64) -> 
                 project
                     .as_object_mut()?
                     .insert("schemaVersion".to_owned(), Value::from(13));
+                project
+            }
+            13 => {
+                validate_project(&project).ok()?;
+                let map = project.as_object_mut()?;
+                for key in MIXER_FIELDS {
+                    map.insert(key.to_owned(), Value::Array(Vec::new()));
+                }
+                map.insert("schemaVersion".to_owned(), Value::from(14));
                 project
             }
             _ => return None,
@@ -7474,7 +7559,9 @@ fn validate_project_file_json(bytes: &[u8]) -> bool {
     check_project_file_json(bytes).is_ok()
 }
 
-fn canonical_project_for_validation(value: Value) -> Result<CanonicalProject, GenerationIssue> {
+pub(super) fn canonical_project_for_validation(
+    value: Value,
+) -> Result<CanonicalProject, GenerationIssue> {
     let record = value.as_object().ok_or(GenerationIssue::Corrupt)?;
     let schema_version = record
         .get("schemaVersion")
@@ -7538,9 +7625,12 @@ fn validate_project_versioned_presence(
     let has_v7_read_state = schema_version >= 7;
     let has_v9_audio_warp = schema_version >= 9;
     let has_v13_control_points = schema_version >= 13;
-    if V3_PROJECT_FIELDS
+    if MIXER_FIELDS
         .iter()
-        .any(|key| project.contains_key(*key) != has_v3_fields)
+        .any(|key| project.contains_key(*key) != (schema_version >= 14))
+        || V3_PROJECT_FIELDS
+            .iter()
+            .any(|key| project.contains_key(*key) != has_v3_fields)
         || project.contains_key("audioRouting") != has_v4_fields
         || project.contains_key("audioTakeFolders") != has_v5_fields
         || project.contains_key("automationReadState") != has_v7_read_state
@@ -7556,7 +7646,21 @@ fn validate_project_versioned_presence(
             .ok_or(GenerationIssue::Corrupt)?;
         for lane in lanes {
             let lane = lane.as_object().ok_or(GenerationIssue::Corrupt)?;
-            if lane.contains_key("bypassed") != has_v6_lane_fields
+            let target = lane
+                .get("target")
+                .and_then(Value::as_object)
+                .ok_or(GenerationIssue::Corrupt)?;
+            let kind = target
+                .get("type")
+                .and_then(Value::as_str)
+                .ok_or(GenerationIssue::Corrupt)?;
+            let send = kind == "track-send-level";
+            let insert = kind == "track-insert-param";
+            if (schema_version < 14 && (send || insert || matches!(kind, "master-pan" | "tempo")))
+                || target.contains_key("sendId") != send
+                || target.contains_key("effectId") != insert
+                || target.contains_key("param") != insert
+                || lane.contains_key("bypassed") != has_v6_lane_fields
                 || (has_v6_lane_fields && lane.get("bypassed").and_then(Value::as_bool).is_none())
             {
                 return Err(GenerationIssue::Corrupt);
@@ -7569,7 +7673,9 @@ fn validate_project_versioned_presence(
         .ok_or(GenerationIssue::Corrupt)?;
     for track in tracks {
         let track = track.as_object().ok_or(GenerationIssue::Corrupt)?;
-        if track.contains_key("role") != has_v3_fields {
+        if (schema_version < 14 && track.contains_key("sampler"))
+            || track.contains_key("role") != has_v3_fields
+        {
             return Err(GenerationIssue::Corrupt);
         }
         let clips = track
@@ -7691,8 +7797,86 @@ fn drum_step_to_beat_on_timeline(
         .project(step_index)
 }
 
+fn validate_mixer<'a>(
+    project: &'a ProjectDto,
+    kinds: &HashMap<&str, &str>,
+    ids: &mut HashSet<&'a str>,
+) -> Result<usize, GenerationIssue> {
+    let groups = project
+        .vca_groups
+        .as_deref()
+        .ok_or(GenerationIssue::Corrupt)?;
+    let routes = project
+        .sidechains
+        .as_deref()
+        .ok_or(GenerationIssue::Corrupt)?;
+    let freezes = project
+        .track_freezes
+        .as_deref()
+        .ok_or(GenerationIssue::Corrupt)?;
+    if groups.len() > MAX_VCA_GROUPS
+        || routes.len() > MAX_SIDECHAIN_ROUTES
+        || freezes.len() > MAX_TRACK_FREEZES
+    {
+        return Err(GenerationIssue::Corrupt);
+    }
+    let non_master = |id: &str| kinds.get(id).is_some_and(|kind| *kind != "master");
+    let mut members = HashSet::new();
+    for group in groups {
+        if !valid_project_string(&group.id, MAX_STRING_CHARS, false)
+            || !ids.insert(&group.id)
+            || !valid_project_string(&group.name, MAX_STRING_CHARS, true)
+            || !(0.0..=2.0).contains(&group.gain)
+            || group
+                .member_track_ids
+                .iter()
+                .any(|id| !non_master(id) || !members.insert(id))
+        {
+            return Err(GenerationIssue::Corrupt);
+        }
+    }
+    let mut sources = HashMap::new();
+    for route in routes {
+        let target = route.target_track_id.as_str();
+        let source = route.source_track_id.as_str();
+        if !valid_project_string(&route.id, MAX_STRING_CHARS, false)
+            || !ids.insert(&route.id)
+            || !non_master(target)
+            || !matches!(
+                kinds.get(source).copied(),
+                Some("instrument" | "drum" | "audio")
+            )
+            || sources.insert(target, source).is_some()
+            || !(0.0..=1.0).contains(&route.amount)
+            || !(0.002..=0.05).contains(&route.attack_seconds)
+            || !(0.03..=0.6).contains(&route.release_seconds)
+        {
+            return Err(GenerationIssue::Corrupt);
+        }
+        // Each target has one source. Only the new edge can close a cycle.
+        let mut cursor = source;
+        while let Some(next) = sources.get(cursor) {
+            if cursor == target {
+                return Err(GenerationIssue::Corrupt);
+            }
+            cursor = next;
+        }
+    }
+    let mut frozen = HashSet::new();
+    for record in freezes {
+        if !matches!(
+            kinds.get(record.track_id.as_str()).copied(),
+            Some("instrument" | "drum")
+        ) || !frozen.insert(&record.track_id)
+            || !valid_sha256(&record.content_key_sha256)
+        {
+            return Err(GenerationIssue::Corrupt);
+        }
+    }
+    Ok(groups.len() + members.len() + routes.len() + freezes.len())
+}
+
 fn validate_project(value: &Value) -> Result<(), GenerationIssue> {
-    const MAX_STRING_CHARS: usize = 4_096;
     const MAX_ARRAY_ITEMS: usize = 100_000;
     const MAX_TOTAL_ITEMS: usize = 200_000;
     const MAX_TIMELINE_BEATS: f64 = 8_192.0;
@@ -7945,6 +8129,31 @@ fn validate_project(value: &Value) -> Result<(), GenerationIssue> {
     let mut track_kinds_by_id = HashMap::new();
     let mut learning_roles = HashSet::new();
     for track in &project.tracks {
+        if let Some(s) = &track.sampler {
+            let Some(AudioAssetDto::Ready { frame_count, .. }) =
+                audio_assets_by_id.get(s.audio_asset_id.as_str())
+            else {
+                return Err(GenerationIssue::Corrupt);
+            };
+            let l = &s.looping;
+            let env = &s.envelope;
+            if track.kind != "instrument"
+                || s.root_note > 127
+                || !(0.0..=2.0).contains(&s.gain)
+                || s.trim_start_frame >= s.trim_end_frame
+                || s.trim_end_frame > *frame_count
+                || l.start_frame < s.trim_start_frame
+                || l.end_frame > s.trim_end_frame
+                || l.start_frame > l.end_frame
+                || (l.enabled && l.start_frame == l.end_frame)
+                || ![env.attack, env.decay, env.release]
+                    .iter()
+                    .all(|v| (0.0..=10.0).contains(v))
+                || !(0.0..=1.0).contains(&env.sustain)
+            {
+                return Err(GenerationIssue::Corrupt);
+            }
+        }
         if !valid_project_string(&track.id, MAX_STRING_CHARS, false)
             || !valid_project_string(&track.name, MAX_STRING_CHARS, true)
             || !matches!(
@@ -8199,10 +8408,44 @@ fn validate_project(value: &Value) -> Result<(), GenerationIssue> {
             .automation_lanes
             .as_deref()
             .ok_or(GenerationIssue::Corrupt)?;
+        if schema_version >= 14 {
+            total_items += validate_mixer(&project, &track_kinds_by_id, &mut ids)?;
+        }
         let mut automation_targets = HashSet::new();
         for lane in automation_lanes {
             let target_track_kind = track_kinds_by_id.get(lane.target.track_id.as_str());
+            let target = &lane.target;
             let valid_target = match lane.target.kind.as_str() {
+                "track-send-level" => project.audio_routing.as_ref().is_some_and(|r| {
+                    r.sends.iter().any(|send| {
+                        Some(&send.id) == target.send_id.as_ref()
+                            && send.source_track_id == target.track_id
+                    })
+                }),
+                "track-insert-param" => project
+                    .tracks
+                    .iter()
+                    .find(|t| t.id == target.track_id)
+                    .is_some_and(|t| {
+                        t.effects.iter().any(|fx| {
+                            Some(&fx.id) == target.effect_id.as_ref()
+                                && matches!(
+                                    (fx.kind.as_str(), target.param.as_deref()),
+                                    ("filter", Some("cutoff" | "resonance"))
+                                        | ("delay", Some("delayTime" | "feedback" | "mix"))
+                                        | ("reverb", Some("wet" | "decay"))
+                                        | ("eq", Some("lowGain" | "midGain" | "highGain"))
+                                        | (
+                                            "compressor",
+                                            Some("threshold" | "ratio" | "attack" | "release")
+                                        )
+                                )
+                        })
+                    }),
+                "master-pan" | "tempo" => {
+                    effective_master_id == Some(target.track_id.as_str())
+                        && (target.kind != "tempo" || lane.points.is_empty())
+                }
                 "track-volume" | "track-pan" => true,
                 "track-filter-cutoff" => {
                     project.schema_version >= 12 && target_track_kind == Some(&"instrument")
@@ -8217,10 +8460,18 @@ fn validate_project(value: &Value) -> Result<(), GenerationIssue> {
                 || !valid_target
                 || (target_track_kind == Some(&"master")
                     && (project.schema_version < 8
-                        || lane.target.kind != "track-volume"
+                        || !matches!(
+                            lane.target.kind.as_str(),
+                            "track-volume" | "master-pan" | "tempo" | "track-insert-param"
+                        )
                         || effective_master_id != Some(lane.target.track_id.as_str())))
-                || !automation_targets
-                    .insert((lane.target.track_id.as_str(), lane.target.kind.as_str()))
+                || !automation_targets.insert((
+                    &target.track_id,
+                    &target.kind,
+                    &target.send_id,
+                    &target.effect_id,
+                    &target.param,
+                ))
                 || lane.points.len() > MAX_AUTOMATION_POINTS
             {
                 return Err(GenerationIssue::Corrupt);
@@ -8231,7 +8482,9 @@ fn validate_project(value: &Value) -> Result<(), GenerationIssue> {
             let mut previous_beat = None;
             for point in &lane.points {
                 let valid_value = match lane.target.kind.as_str() {
-                    "track-volume" => (0.0..=2.0).contains(&point.value),
+                    "track-volume" | "track-send-level" => (0.0..=2.0).contains(&point.value),
+                    "master-pan" => (-1.0..=1.0).contains(&point.value),
+                    "track-insert-param" => (0.0..=1.0).contains(&point.value),
                     "track-pan" => (-1.0..=1.0).contains(&point.value),
                     "track-filter-cutoff" => {
                         let max_octaves = std::f64::consts::LOG2_10;
@@ -8881,6 +9134,22 @@ fn project_has_explicit_null_optionals(value: &Value) -> bool {
     ) {
         return true;
     }
+    if MIXER_FIELDS
+        .iter()
+        .any(|key| project.get(*key).is_some_and(Value::is_null))
+        || project
+            .get("automationLanes")
+            .and_then(Value::as_array)
+            .is_some_and(|lanes| {
+                lanes.iter().any(|lane| {
+                    lane.get("target")
+                        .and_then(Value::as_object)
+                        .is_some_and(|t| has_null(t, &["sendId", "effectId", "param"]))
+                })
+            })
+    {
+        return true;
+    }
     if let Some(Value::Object(routing)) = project.get("audioRouting") {
         if let Some(Value::Array(outputs)) = routing.get("outputs") {
             for output in outputs {
@@ -8900,7 +9169,7 @@ fn project_has_explicit_null_optionals(value: &Value) -> bool {
             let Some(track) = track.as_object() else {
                 continue;
             };
-            if has_null(track, &["role", "color", "instrument"]) {
+            if has_null(track, &["role", "color", "instrument", "sampler"]) {
                 return true;
             }
             if let Some(Value::Object(instrument)) = track.get("instrument") {
@@ -9086,7 +9355,7 @@ fn read_generation_by_seq(
         .optional()
 }
 
-fn read_generation_by_operation(
+pub(super) fn read_generation_by_operation(
     connection: &Connection,
     project_id: &str,
     kind: GenerationKind,
@@ -9341,11 +9610,11 @@ fn save_receipt(
     }
 }
 
-fn crc32(bytes: &[u8]) -> String {
+pub(super) fn crc32(bytes: &[u8]) -> String {
     format!("crc32:{:08x}", crc32fast::hash(bytes))
 }
 
-fn digest_crc32(value: &impl Serialize) -> String {
+pub(super) fn digest_crc32(value: &impl Serialize) -> String {
     let bytes = serde_json::to_vec(value).expect("checksum DTO serialization cannot fail");
     crc32(&bytes)
 }
@@ -11122,7 +11391,10 @@ fn recover_audio_asset_staging(app_directory: &Path) -> Result<(), PersistenceEr
         .map_err(|error| audio_asset_initialization_error(audio_asset_io_error(error, true)))
 }
 
-fn collect_project_audio_checksums(bytes: &[u8], reachable: &mut HashSet<String>) -> Option<()> {
+pub(super) fn collect_project_audio_checksums(
+    bytes: &[u8],
+    reachable: &mut HashSet<String>,
+) -> Option<()> {
     if bytes.len() > MAX_PROJECT_JSON_BYTES {
         return None;
     }

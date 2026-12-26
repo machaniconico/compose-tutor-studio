@@ -22,6 +22,7 @@ import {
   clipContentOwnerId,
   adoptRecordedAudioPunch,
   automationTargetTypesForTrack,
+  automationTargetKey,
   isSupportedAutomationTarget,
   createEmptyProject,
   decodeProject,
@@ -809,8 +810,7 @@ function automationTopologyEqual(left: Project, right: Project): boolean {
       return (
         candidate?.id === lane.id &&
         candidate.bypassed === lane.bypassed &&
-        candidate.target.type === lane.target.type &&
-        candidate.target.trackId === lane.target.trackId &&
+        automationTargetKey(candidate.target) === automationTargetKey(lane.target) &&
         candidate.points.length === lane.points.length &&
         lane.points.every((point, pointIndex) => {
           const nextPoint = candidate.points[pointIndex];

@@ -2,7 +2,7 @@
 // owns timestamps and turns each successful Project replacement into one Undo
 // history entry.
 
-import { makeId } from './ids';
+import { collectProjectEntityIds, makeId } from './ids';
 import {
   encodeProjectJson,
   MAX_PROJECT_STRING_LENGTH,
@@ -238,35 +238,6 @@ function validateTimeSignature(
   return null;
 }
 
-function allEntityIds(project: Project): Set<string> {
-  const ids = new Set<string>([project.id]);
-  for (const event of project.tempoMap) ids.add(event.id);
-  for (const event of project.timeSignatureMap) ids.add(event.id);
-  for (const asset of project.audioAssets) ids.add(asset.id);
-  for (const folder of project.audioTakeFolders) {
-    ids.add(folder.id);
-    for (const take of folder.takes) ids.add(take.id);
-    for (const segment of folder.compSegments) ids.add(segment.id);
-  }
-  for (const lane of project.automationLanes) {
-    ids.add(lane.id);
-    for (const point of lane.points) ids.add(point.id);
-  }
-  for (const track of project.tracks) {
-    ids.add(track.id);
-    for (const effect of track.effects) ids.add(effect.id);
-    for (const clip of track.clips) {
-      ids.add(clip.id);
-      for (const note of clip.notes ?? []) ids.add(note.id);
-      for (const event of clip.drumEvents ?? []) ids.add(event.id);
-    }
-  }
-  for (const chord of project.chordTrack) ids.add(chord.id);
-  for (const section of project.sections) ids.add(section.id);
-  for (const send of project.audioRouting.sends) ids.add(send.id);
-  return ids;
-}
-
 function allocateEventId(
   project: Project,
   kind: TempoMapKind,
@@ -311,7 +282,7 @@ function allocateEventId(
       ),
     };
   }
-  if (allEntityIds(project).has(id)) {
+  if (collectProjectEntityIds(project).has(id)) {
     return {
       ok: false,
       result: failure(project, 'duplicate-id', `The map event id already exists: ${id}`),

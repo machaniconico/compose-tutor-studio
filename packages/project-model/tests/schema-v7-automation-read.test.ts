@@ -30,15 +30,18 @@ describe('schema-v7 Automation Read state', () => {
     const current = createEmptyProject({ clock });
     const v6 = structuredClone(current) as unknown as Record<string, unknown>;
     v6.schemaVersion = 6;
+    Reflect.deleteProperty(v6, 'vcaGroups');
+    Reflect.deleteProperty(v6, 'sidechains');
+    Reflect.deleteProperty(v6, 'trackFreezes');
     delete v6.swing;
     delete v6.hiHatChoke;
     delete v6.automationReadState;
     const before = structuredClone(v6);
 
-    expect(CURRENT_SCHEMA_VERSION).toBe(13);
+    expect(CURRENT_SCHEMA_VERSION).toBe(14);
     expect(migrateProject(v6)).toEqual({
       ...v6,
-      schemaVersion: 13,
+      schemaVersion: 14, vcaGroups: [], sidechains: [], trackFreezes: [],
       swing: 0,
       hiHatChoke: false,
       automationReadState: { globalEnabled: true, disabledTrackIds: [] },
@@ -47,6 +50,9 @@ describe('schema-v7 Automation Read state', () => {
 
     const v1 = structuredClone(current) as unknown as Record<string, unknown>;
     v1.schemaVersion = 1;
+    Reflect.deleteProperty(v1, 'vcaGroups');
+    Reflect.deleteProperty(v1, 'sidechains');
+    Reflect.deleteProperty(v1, 'trackFreezes');
     delete v1.swing;
     delete v1.hiHatChoke;
     for (const key of [
@@ -82,6 +88,9 @@ describe('schema-v7 Automation Read state', () => {
 
     const smuggled = structuredClone(current) as unknown as Record<string, unknown>;
     smuggled.schemaVersion = 6;
+    Reflect.deleteProperty(smuggled, 'vcaGroups');
+    Reflect.deleteProperty(smuggled, 'sidechains');
+    Reflect.deleteProperty(smuggled, 'trackFreezes');
     delete smuggled.swing;
     delete smuggled.hiHatChoke;
     issue(smuggled, 'automationReadState', 'unknown-key');
@@ -132,6 +141,9 @@ describe('schema-v7 Automation Read state', () => {
     const master = current.tracks.find((track) => track.type === 'master')!;
     const masterLane = structuredClone(current) as unknown as Record<string, unknown>;
     masterLane.schemaVersion = 7;
+    Reflect.deleteProperty(masterLane, 'vcaGroups');
+    Reflect.deleteProperty(masterLane, 'sidechains');
+    Reflect.deleteProperty(masterLane, 'trackFreezes');
     delete masterLane.swing;
     delete masterLane.hiHatChoke;
     masterLane.automationLanes = [{
@@ -150,6 +162,9 @@ describe('schema-v7 Automation Read state', () => {
 
     const masterRead = structuredClone(current) as unknown as Record<string, unknown>;
     masterRead.schemaVersion = 7;
+    Reflect.deleteProperty(masterRead, 'vcaGroups');
+    Reflect.deleteProperty(masterRead, 'sidechains');
+    Reflect.deleteProperty(masterRead, 'trackFreezes');
     delete masterRead.swing;
     delete masterRead.hiHatChoke;
     masterRead.automationReadState = {
@@ -161,6 +176,9 @@ describe('schema-v7 Automation Read state', () => {
 
     const missingRead = structuredClone(current) as unknown as Record<string, unknown>;
     missingRead.schemaVersion = 7;
+    Reflect.deleteProperty(missingRead, 'vcaGroups');
+    Reflect.deleteProperty(missingRead, 'sidechains');
+    Reflect.deleteProperty(missingRead, 'trackFreezes');
     delete missingRead.swing;
     delete missingRead.hiHatChoke;
     delete missingRead.automationReadState;

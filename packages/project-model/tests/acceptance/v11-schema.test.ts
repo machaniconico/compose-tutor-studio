@@ -43,6 +43,9 @@ function fixture(file: string): Record<string, unknown> {
 function v11Record(): Record<string, unknown> {
   const record = structuredClone(createEmptyProject({ clock })) as unknown as Record<string, unknown>;
   record.schemaVersion = 11;
+  Reflect.deleteProperty(record, 'vcaGroups');
+  Reflect.deleteProperty(record, 'sidechains');
+  Reflect.deleteProperty(record, 'trackFreezes');
   return record;
 }
 
@@ -50,6 +53,9 @@ function v11Record(): Record<string, unknown> {
 function v10Record(): Record<string, unknown> {
   const record = v11Record();
   record.schemaVersion = 10;
+  Reflect.deleteProperty(record, 'vcaGroups');
+  Reflect.deleteProperty(record, 'sidechains');
+  Reflect.deleteProperty(record, 'trackFreezes');
   delete record.swing;
   delete record.hiHatChoke;
   return record;

@@ -230,7 +230,11 @@ components:
     Project:
       type: object
       description: >-
-        Current schema-v12 aggregate. lengthBeats, tempoMap, and timeSignatureMap
+        Current schema-v14 aggregate. Upgrading v13 adds three empty arrays
+        (vcaGroups, sidechains, trackFreezes) and changes only the version
+        otherwise. Earlier versions reject these fields, sampler and v14
+        targets. Versions above 14 are unsupported. New mixer data and
+        automation kinds have no effect on playback or WAV rendering. lengthBeats, tempoMap, and timeSignatureMap
         are the musical-time authority; bpm, timeSignature, and lengthBars are
         validated compatibility mirrors. audioRouting is one normalized,
         acyclic stereo graph shared by realtime playback and offline WAV
@@ -291,6 +295,9 @@ components:
         - automationLanes
         - automationReadState
         - audioRouting
+        - vcaGroups
+        - sidechains
+        - trackFreezes
         - tracks
         - chordTrack
         - sections
@@ -303,7 +310,7 @@ components:
           maxLength: 4096
         schemaVersion:
           type: integer
-          const: 12
+          const: 14
         swing:
           type: number
           minimum: 0
@@ -393,6 +400,18 @@ components:
           $ref: '#/components/schemas/AutomationReadState'
         audioRouting:
           $ref: '#/components/schemas/AudioRouting'
+        vcaGroups:
+          type: array
+          maxItems: 32
+          items: { $ref: '#/components/schemas/VcaGroup' }
+        sidechains:
+          type: array
+          maxItems: 128
+          items: { $ref: '#/components/schemas/SidechainRoute' }
+        trackFreezes:
+          type: array
+          maxItems: 128
+          items: { $ref: '#/components/schemas/TrackFreezeRecord' }
         tracks:
           type: array
           maxItems: 128
@@ -416,7 +435,78 @@ components:
           type: string
           format: date-time
           pattern: '^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$'
+    VcaGroup:
+      type: object
+      description: Globally unique ID. Each non-Master track may belong to at most one group.
+      additionalProperties: false
+      required: [id, name, gain, mute, memberTrackIds]
+      properties:
+        id: { type: string, minLength: 1, maxLength: 4096 }
+        name: { type: string, maxLength: 4096 }
+        gain: { type: number, minimum: 0, maximum: 2 }
+        mute: { type: boolean }
+        memberTrackIds:
+          type: array
+          uniqueItems: true
+          items: { type: string, minLength: 1, maxLength: 4096 }
+    SidechainRoute:
+      type: object
+      description: >-
+        Globally unique ID. Instrument, drum or audio source to a different
+        non-Master target. One route per target. All routes including disabled
+        routes form a DAG independent of audioRouting.
+      additionalProperties: false
+      required: [id, targetTrackId, sourceTrackId, enabled, amount, attackSeconds, releaseSeconds]
+      properties:
+        id: { type: string, minLength: 1, maxLength: 4096 }
+        targetTrackId: { type: string, minLength: 1, maxLength: 4096 }
+        sourceTrackId: { type: string, minLength: 1, maxLength: 4096 }
+        enabled: { type: boolean }
+        amount: { type: number, minimum: 0, maximum: 1 }
+        attackSeconds: { type: number, minimum: 0.002, maximum: 0.05 }
+        releaseSeconds: { type: number, minimum: 0.03, maximum: 0.6 }
+    TrackFreezeRecord:
+      type: object
+      description: One per instrument or drum track. Stale hashes are valid. PCM is never embedded.
+      additionalProperties: false
+      required: [trackId, contentKeySha256]
+      properties:
+        trackId: { type: string, minLength: 1, maxLength: 4096 }
+        contentKeySha256: { type: string, pattern: '^[0-9a-f]{64}$' }
+    TrackSampler:
+      type: object
+      description: >-
+        Instrument only. The nonempty trim interval must fit inside a ready
+        asset. The loop must lie within the trim interval with start at or
+        before end. An enabled loop must have positive length.
+      additionalProperties: false
+      required: [audioAssetId, rootNote, gain, trimStartFrame, trimEndFrame, loop, envelope]
+      properties:
+        audioAssetId: { type: string, minLength: 1, maxLength: 4096 }
+        rootNote: { type: integer, minimum: 0, maximum: 127 }
+        gain: { type: number, minimum: 0, maximum: 2 }
+        trimStartFrame: { type: integer, minimum: 0 }
+        trimEndFrame: { type: integer, minimum: 1 }
+        loop:
+          type: object
+          additionalProperties: false
+          required: [enabled, startFrame, endFrame]
+          properties:
+            enabled: { type: boolean }
+            startFrame: { type: integer, minimum: 0 }
+            endFrame: { type: integer, minimum: 0 }
+        envelope:
+          type: object
+          additionalProperties: false
+          required: [attack, decay, sustain, release]
+          properties:
+            attack: { type: number, minimum: 0, maximum: 10 }
+            decay: { type: number, minimum: 0, maximum: 10 }
+            sustain: { type: number, minimum: 0, maximum: 1 }
+            release: { type: number, minimum: 0, maximum: 10 }
     Track:
+      if: { required: [sampler] }
+      then: { properties: { type: { const: instrument } } }
       type: object
       additionalProperties: false
       required: [id, name, type, role, clips, volume, pan, mute, solo, effects]
@@ -458,6 +548,8 @@ components:
           type: boolean
         instrument:
           $ref: '#/components/schemas/InstrumentConfig'
+        sampler:
+          $ref: '#/components/schemas/TrackSampler'
         effects:
           type: array
           maxItems: 64
@@ -678,13 +770,25 @@ components:
           minLength: 1
           maxLength: 4096
           description: >-
-            Linked-clip source id retained by current schema v12. MIDI/drum only;
+            Linked-clip source id retained by current schema v14. MIDI/drum only;
             the source must be
             a direct same-track, same-type non-alias clip of identical length.
             Linked clips omit notes, drumEvents, stepsPerBar, drumGroove, and
             every Audio Clip payload field. Version 1 aliasOf values are removed
             by the v1-to-v2 migration to preserve their formerly independent
             playback behaviour; this is not a schema-v2-only field.
+        controlPoints:
+          type: array
+          description: Clip-local MIDI controls on source MIDI clips. Only pitchBend allows negative values.
+          items:
+            type: object
+            additionalProperties: false
+            required: [id, control, beat, value]
+            properties:
+              id: { type: string, minLength: 1, maxLength: 4096 }
+              control: { enum: [sustain, modulation, expression, pitchBend] }
+              beat: { type: number, minimum: 0 }
+              value: { type: number, minimum: -1, maximum: 1 }
         notes:
           type: array
           maxItems: 20000
@@ -843,6 +947,7 @@ components:
           type: number
           minimum: 20
           maximum: 300
+        curve: { enum: [step, linear] }
     TimeSignatureMapEvent:
       type: object
       additionalProperties: false
@@ -1059,6 +1164,8 @@ components:
           minimum: 0.0010416666666666667
           maximum: 8192
     AutomationLane:
+      if: { properties: { target: { properties: { type: { const: tempo } } } } }
+      then: { properties: { points: { maxItems: 0 } } }
       type: object
       additionalProperties: false
       required: [id, target, points, bypassed]
@@ -1106,20 +1213,29 @@ components:
             maxLength: 4096
     AutomationTarget:
       type: object
-      additionalProperties: false
+      description: >-
+        One lane per complete target. Only the first Master may be targeted,
+        for volume, master-pan, tempo or its own inserts. Track-pan excludes
+        Masters. Cutoff requires an instrument. Send level requires the send
+        source track. Inserts require a parameter supported by the referenced
+        effect on this track. Tempo points must be empty as tempoMap owns BPM.
       required: [type, trackId]
+      unevaluatedProperties: false
       properties:
-        type:
-          enum: [track-volume, track-pan, track-filter-cutoff]
-        trackId:
-          type: string
-          minLength: 1
-          maxLength: 4096
-          description: >-
-            Must reference an existing non-Master Track, except track-volume may
-            reference only the first (effective) Master. Track-filter-cutoff is
-            valid only on instrument tracks and only from schema v12. Only one
-            lane is allowed for each (type, trackId) pair.
+        trackId: { type: string, minLength: 1, maxLength: 4096 }
+      oneOf:
+        - properties:
+            type: { enum: [track-volume, track-pan, track-filter-cutoff, master-pan, tempo] }
+        - required: [sendId]
+          properties:
+            type: { const: track-send-level }
+            sendId: { type: string, minLength: 1, maxLength: 4096 }
+        - required: [effectId, param]
+          properties:
+            type: { const: track-insert-param }
+            effectId: { type: string, minLength: 1, maxLength: 4096 }
+            param:
+              enum: [cutoff, resonance, delayTime, feedback, mix, wet, decay, lowGain, midGain, highGain, threshold, ratio, attack, release]
     AutomationPoint:
       type: object
       additionalProperties: false
@@ -1138,12 +1254,14 @@ components:
           minimum: -3.321928094887362
           maximum: 3.321928094887362
           description: >-
-            Track volume uses 0..2 and track pan uses -1..1. Track-filter-cutoff
+            Volume and send level use 0..2, track and Master pan use -1..1.
+            Insert parameters use 0..1. Track-filter-cutoff
             uses finite octave offsets within ±log2(10), inclusive. Zero keeps
             the instrument preset's cutoff. Linear interpolation operates on
             the stored octave offsets.
         interpolation:
           enum: [hold, linear]
+        curve: { type: number, minimum: -1, maximum: 1 }
     NoteEvent:
       type: object
       additionalProperties: false

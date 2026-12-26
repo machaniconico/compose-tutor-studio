@@ -1,3 +1,5 @@
+import type { Project } from './types';
+
 // A per-realm nonce prevents persisted ids from repeating after an app reload;
 // the counter keeps ids unique and cheap within the current realm.
 
@@ -27,4 +29,37 @@ export function makeId(prefix = 'id'): string {
 /** Reset only the counter (for deterministic tests in the current realm). */
 export function _resetIdCounter(): void {
   _counter = 0;
+}
+
+/** Reserve the global ID namespace before allocating any new entity. */
+export function collectProjectEntityIds(project: Project): Set<string> {
+  const ids = new Set<string>([project.id]);
+  for (const event of project.tempoMap) ids.add(event.id);
+  for (const event of project.timeSignatureMap) ids.add(event.id);
+  for (const asset of project.audioAssets) ids.add(asset.id);
+  for (const folder of project.audioTakeFolders) {
+    ids.add(folder.id);
+    for (const take of folder.takes) ids.add(take.id);
+    for (const segment of folder.compSegments) ids.add(segment.id);
+  }
+  for (const lane of project.automationLanes) {
+    ids.add(lane.id);
+    for (const point of lane.points) ids.add(point.id);
+  }
+  for (const track of project.tracks) {
+    ids.add(track.id);
+    for (const effect of track.effects) ids.add(effect.id);
+    for (const clip of track.clips) {
+      ids.add(clip.id);
+      for (const note of clip.notes ?? []) ids.add(note.id);
+      for (const point of clip.controlPoints ?? []) ids.add(point.id);
+      for (const event of clip.drumEvents ?? []) ids.add(event.id);
+    }
+  }
+  for (const chord of project.chordTrack) ids.add(chord.id);
+  for (const section of project.sections) ids.add(section.id);
+  for (const group of project.vcaGroups) ids.add(group.id);
+  for (const route of project.sidechains) ids.add(route.id);
+  for (const send of project.audioRouting.sends) ids.add(send.id);
+  return ids;
 }

@@ -1292,7 +1292,7 @@ describe('R3-1 J. static and regression', () => {
   });
 
   it('R3-1-AC-90 schema and database constants are unchanged', () => {
-    expect(CURRENT_SCHEMA_VERSION).toBe(13);
+    expect(CURRENT_SCHEMA_VERSION).toBe(14);
     expect(AUDIO_ASSET_DATABASE_NAME).toBe('compose-tutor-studio-audio-assets-v1');
     expect(AUDIO_ASSET_OBJECT_STORE).toBe('assets');
   });

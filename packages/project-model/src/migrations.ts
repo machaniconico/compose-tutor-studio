@@ -340,6 +340,9 @@ export const MIGRATIONS: readonly Migration[] = Object.freeze([
   }) },
   { from: 11, to: 12, migrate: (project) => ({ ...project, schemaVersion: 12 }) },
   { from: 12, to: 13, migrate: (project) => ({ ...project, schemaVersion: 13 }) },
+  { from: 13, to: 14, migrate: project => ({
+    ...project, schemaVersion: 14, vcaGroups: [], sidechains: [], trackFreezes: [],
+  }) },
 ]);
 
 export type ProjectMigrationErrorCode =
@@ -507,6 +510,19 @@ function assertNoPreV13ControlPoints(
   }
 }
 
+function assertNoPreV14Fields(project: Readonly<Record<string, unknown>>, version: number): void {
+  if (version >= 14) return;
+  if (['vcaGroups', 'sidechains', 'trackFreezes'].some(key => Object.hasOwn(project, key))
+    || (Array.isArray(project.tracks) && project.tracks.some(track => track && Object.hasOwn(track, 'sampler')))
+    || (Array.isArray(project.automationLanes) && project.automationLanes.some(lane => {
+      const target = lane?.target;
+      return target && (['track-send-level', 'track-insert-param', 'master-pan', 'tempo'].includes(target.type)
+        || ['sendId', 'effectId', 'param'].some(key => Object.hasOwn(target, key)));
+    }))) {
+    throw new ProjectMigrationError('migration-failed', 'Mixer fields require schema version 14.');
+  }
+}
+
 /** Apply every consecutive migration without mutating the caller's input. */
 export function migrateProject(raw: Readonly<Record<string, unknown>>): Record<string, unknown> {
   assertMigrationRegistry();
@@ -539,6 +555,7 @@ export function migrateProject(raw: Readonly<Record<string, unknown>>): Record<s
   assertNoLegacyMasterAutomation(current, version);
   assertNoPreV12CutoffAutomation(current, version);
   assertNoPreV13ControlPoints(current, version);
+  assertNoPreV14Fields(current, version);
 
   while (version < CURRENT_SCHEMA_VERSION) {
     const migration = MIGRATIONS.find((candidate) => candidate.from === version);
