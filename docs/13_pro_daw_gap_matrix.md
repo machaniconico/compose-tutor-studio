@@ -242,6 +242,7 @@ flowchart LR
 - **Phase 6E 完了（`65f73e1`）** — v14 の `track.sampler`（Chromatic Sampler）を楽器トラックのライブ再生・WAV（全体 / 選択 / Bus）・Track Freeze（ステレオ保持）・リアルタイム試聴・TrackInspector 日本語 UI・1 Undo mutation・SHA-256 素材検証とメモリ予算管理へ接続した。
 - **Phase 6F 完了（`05a4ab2`）** — Track Folder の制作導線（Inspector での作成・移動・取り外し、一覧での開閉・解除・キーボード移動、一括 Mute / Solo の 1 Undo・ライブ再生維持・Send 通音分離）を接続した。
 - **Phase 6G-1 完了（`e8942c2`）** — ステム加算によるミックス再構成条件の静的判定（Bus 二重加算・サイドチェイン・Bus/Master コンプレッサー・Master リミッター補足）、ステム書き出しのミックス経路整合、UI リアルタイム注意表示、実 WAV 16/24-bit 加算一致 E2E を追加した。
+- **Phase 6G-2 完了（`e4b8f84`）** — ブラウザ版に WebCodecs `AudioEncoder` + 純粋 TypeScript ISO BMFF muxer による M4A（AAC-LC）ローカル圧縮書き出しを追加した（外部依存なし、`edts/elst` でエンコーダ遅延・再生長補正、既存の範囲指定・LUFS 正規化・384 MiB 予約共有、非対応環境・デスクトップ版は WAV 案内へフォールバック）。
 - **対象機能** — MP3 / M4A 圧縮書き出し、VCA フェーダー、Send / Insert（全パラメータ）/ Master Pan / Tempo オートメーション、MIDI CC / LFO モジュレーション、Cross-Over / Fill / Parameter Group Suspend、複数ループパスのオートメーション記録。追加 Master 対象と region automation、サイドチェイン設定の永続化、Track Folder / Group Stack の制作導線・Track Freeze の保存と書き出しと Track Version も扱う。Web IndexedDB 世代対応孤立アセット GC の運用接続（データ削除を伴うため R3）を追加する。
 - **依存関係** — Stage 2 の WAV 範囲指定と全曲ステム ZIP、Phase 1 の Tempo Map、Phase 2 の routing / automation / Track 管理基盤。Tempo Automation は共通の beat ↔ time 変換を使う。
 - **技術・スキーマ境界 / リスク等級** — 書き出し UI と範囲指定は R2。ローカルエンコーダの配布・ライセンス、エンコーダ遅延と padding、VCA / sidechain の循環検証、新しい永続 target / Track Version と複数パス記録は R3。Web IndexedDB の孤立アセット GC はデータ削除を伴うため R3。記録パスと一時的な操作状態は runtime に置き、確定した lane のみ保存する。
@@ -250,6 +251,7 @@ flowchart LR
 ### Phase 7 — MIDI・伴奏・即興アレンジ拡張（P1 残差 2）
 
 - **Phase 7A 完了** — Section Chain 展開 UI と MIDI Learn の CC 割当を追加した。
+- **Phase 7B 完了（`267c32f`）** — Section Chain の非線形試聴再生（展開前の順番・繰り返し再生、再生中ステップのリアルタイム強調表示、通常再生/録音/編集/unmount/teardown での安全停止と AudioAsset リース解放、プロジェクト・Undo・保存リビジョン不変）を接続した。
 - **対象機能** — MPE / Note Expression / Articulation（Expression Map）、MIDI Take Folder による MIDI テイクコンピング、高度 transform・複数 part 編集、コード追従オーディオ、Live Loops 相当の非線形セル / シーン即興グリッドと Arrangement へのパフォーマンス記録。Section Chain の非線形再生を扱う。
 - **依存関係** — Phase 1 のコントローラーレーン / SMF、Chord Track、Phase 4 の Section Chain、MIDI Learn、トランジェント / warp 解析。コード追従の高度な時間・音程処理には Phase 8 の品質ゲートを適用する。
 - **技術・スキーマ境界 / リスク等級** — マッピングと編集 UI は R2。ノート単位の永続データ、MIDI Take Folder、セル / シーン参照、演奏の確定と時間変換は R3。演奏中の起動キューは runtime に置き、Project は Arrangement 確定時に更新する。SMF で保持できる情報と変換時の損失を明記する。
@@ -261,6 +263,7 @@ flowchart LR
 - **Phase 8B 完了** — 外部歌声合成ソフトとの連携にはオープン標準を使う。選択した楽器トラック（対象外なら最初の楽器）の MIDI クリップを全曲分書き出す。両版が SMF Format 1（指揮トラック＋演奏 1 トラック、UTF-8 Lyric `FF 05`）に対応し、ブラウザ版では MusicXML 3.1（`<lyric>`）も選べる。デスクトップ版の MusicXML 保存は Phase 11 で対応する。歌詞は任意で、同時に鳴り始める和音には 1 音節を割り当てる。歌詞はプロジェクトには保存しない。外部で合成したボーカル WAV はオーディオトラックに取り込める。音声素材の同梱、外部送信、非公開形式の解析は行わない。
 - **Phase 8C 完了** — Mixer に Sidechain Ducking と Track Freeze の操作を追加した。ダッキングは入力元の循環を拒否し、再生と WAV に反映する。楽器・ドラムのフリーズは再生時にドライ音声を使い、手動解除と編集による自動解除に対応する。いずれもセッション内の設定で、プロジェクト切替時に解除する。WAV ではフリーズ音声を使わず元のトラックをレンダーする。
 - **Phase 8D 完了** — AudioClipEditor の「クロマチックサンプラーで試奏」で、選択した ready 素材のトリム範囲を C4〜C5 の 13 鍵で鳴らせる。基準音、ループ、アタック、リリースを調整できる。素材に問題がある場合、録音中、プロジェクト処理中は試奏を無効にする。試奏設定は保存せず、曲の再生や書き出しには反映しない。Phase 8C〜8D は schema v13 を維持する。
+- **Phase 8E 完了（`dce5d1b`）** — Take Folder Flatten（全区間・1 frame 許容検証、1 Undo、フォーカス復帰）、自動入力モニター（オフ／自動／常に聴く、ドライ録音維持）、Quick Punch（再生維持のまま録音、停止/終了時に 1 Undo 採用）、最大10分モノラルチャンク録音（60秒単位の分割保存、最大窓数 preflight、384 MiB 共有予約、1 Undo 一括採用）を制作画面へ接続した。
 - **対象機能** — Multi-Input、Auto Punch と Cycle の併用、任意オーバーラップ配置、入力デバイスホットスイッチ、Named Comps、長時間ディスクストリーミング。最大10分チャンク録音、Quick Punch、自動入力モニター、Take Folder Flatten の制作導線を完成させる。Elastic Audio の手動フォルマント / ビブラート編集、和音 Polyphonic ピッチ補正、マルチトラック位相整合、Take Folder / Loop への適用、loop 内の左 trim / split、groove 抽出・Smart Tempo Lite からの継続的なテンポ追従を扱う。Chromatic Sampler の音源割当と設定保存、マルチサンプル・ベロシティレイヤー、音源 / preset browser、multi-output、コンボリューションリバーブ、専用マスタリングメーターを追加する。
 - **依存関係** — Batch 5 / 6 / 9 の Audio Asset、shared-clock 音声捕捉、Comp planner、非破壊 Elastic Audio、Phase 3 の Sampler、Phase 4 の録音・解析モジュール。拡張ミックスを使う書き出しは Phase 6 のレンダーと統合する。Web Audio で成立する範囲から検証し、ネイティブ固有 I/O は Phase 10 のゲートを通す。
 - **技術・スキーマ境界 / リスク等級** — 対応範囲の表示、メーター UI は R2。入力単位の同期・デバイス切替、asset-first 採用、Comp / Warp / Sampler 参照の永続化、DSP の実時間負荷は R3。音源とインパルス応答の利用許諾、cache / memory / disk の上限と異常終了時の回収を検証する。
