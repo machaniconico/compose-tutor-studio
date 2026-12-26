@@ -268,3 +268,19 @@ describe('track management UI', () => {
     expect(html).toContain('保存済みの音色を保持しています');
   });
 });
+
+it('explains folder organization for editable tracks and omits it for Master', () => {
+  const result = addStudioTrack({ kind: 'instrument', name: 'ギター' });
+  expect(result.ok).toBe(true);
+  Object.assign(useStore.getInitialState(), useStore.getState());
+  const editable = renderToStaticMarkup(<TrackInspector />);
+  expect(editable).toContain('新しいフォルダにまとめる');
+  expect(editable).toContain('この画面の整理用で、曲ファイルには保存されません。');
+
+  const master = useStore.getState().project.tracks.find((track) => track.type === 'master')!;
+  useStore.getState().selectTrack(master.id);
+  Object.assign(useStore.getInitialState(), useStore.getState());
+  const masterMarkup = renderToStaticMarkup(<TrackInspector />);
+  expect(masterMarkup).toContain('Master');
+  expect(masterMarkup).not.toContain('フォルダ');
+});

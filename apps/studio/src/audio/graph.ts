@@ -295,10 +295,12 @@ export function estimateRoutingGraphNodeCount(
     ? 2
     : 0;
   const { pan, effects } = masterControls(project);
+  const automatedSends = automatedSendIds(project);
   return Number(pan) + effectChainNodeCount(effects) + masterMeterNodes + channels.reduce(
     (count, track) => count + 4 + Number(ducks.has(track.id)) + (metering === 'live' ? 1 : 0)
       + effectChainNodeCount(track.effects),
-    plan.edges.length,
+    plan.edges.length + (metering === 'live' ? plan.edges.filter((edge) =>
+      edge.kind === 'send' && automatedSends.has(edge.sendId)).length : 0),
   );
 }
 
@@ -334,6 +336,11 @@ export type ResolvedAudioRoutingMix = Readonly<{
   activeEdgeIds: ReadonlySet<string>;
   edgeGains: ReadonlyMap<string, number>;
 }>;
+
+function automatedSendIds(project: Project): ReadonlySet<string> {
+  return new Set(project.automationLanes.flatMap((lane) =>
+    lane.target.type === 'track-send-level' && activeRead(project, lane) ? [lane.target.sendId] : []));
+}
 
 export function resolveRoutingSendLevels(project: Project) {
   const opens = new Set<string>();
@@ -439,9 +446,10 @@ export function resolveAudioRoutingMix(
 }
 
 type OwnedRouteEdge = Readonly<{
-  key: string;
   tap: AudioNode;
   gain: GainNode;
+  gate: GainNode | null;
+  automated: boolean;
 }>;
 
 type AutomationTargetOverride = Readonly<{
@@ -463,15 +471,13 @@ export class TrackGraph {
   private output: AudioNode;
   private readonly vcaGain: GainNode | null;
   private readonly meter: AnalyserNode | null;
-  /** Base gain for each edge exclusively owned by this session. */
-  readonly automatedEdges = new Map<string, number>();
   automationWriter(target: V14ReadTarget): AutomationParamWriter | null {
     if (target.trackId !== this.trackId) return null;
     if (target.type === 'track-insert-param') return this.effectChain?.automationWriter(target.effectId, target.param) ?? null;
     if (target.type === 'track-send-level') {
       const key = 'send:' + target.sendId;
       const edge = this.routeEdges.get(key);
-      if (edge && this.automatedEdges.has(key)) return (v, t, i) => scheduleAudioParam(edge.gain.gain, clampVolume(v), t, i);
+      if (edge?.automated) return (v, t, i) => scheduleAudioParam(edge.gain.gain, clampVolume(v), t, i);
     }
     return null;
   }
@@ -826,6 +832,8 @@ export class TrackGraph {
     key: string,
     position: 'pre-fader' | 'post-fader',
     destination: AudioNode,
+    automationBase?: number,
+    live = false,
   ): void {
     if (!this.audibilityGate || !this.vcaGain) {
       throw new Error('TrackGraph: direct graphs cannot own routing edges.');
@@ -835,8 +843,15 @@ export class TrackGraph {
     }
     let tap = position === 'pre-fader' ? this.audibilityGate : this.output;
     const gain = this.ctx.createGain();
-    gain.gain.value = 0;
+    gain.gain.value = automationBase ?? 0;
+    let gate: GainNode | null = null;
     try {
+      // Live automation runs even behind a closed route. Offline renders use
+      // a frozen mix and can keep the original single-node automation path.
+      if (live && automationBase !== undefined) {
+        gate = this.ctx.createGain();
+        gate.gain.value = 0;
+      }
       try {
         tap.connect(gain);
       } catch (error) {
@@ -846,11 +861,13 @@ export class TrackGraph {
         tap = this.output = this.panner;
         tap.connect(gain);
       }
-      gain.connect(destination);
-      this.routeEdges.set(key, { key, tap, gain });
+      gain.connect(gate ?? destination);
+      gate?.connect(destination);
+      this.routeEdges.set(key, { tap, gain, gate, automated: automationBase !== undefined });
     } catch (error) {
       try { tap.disconnect(gain); } catch { /* builder rollback follows */ }
       try { gain.disconnect(); } catch { /* never connected */ }
+      try { gate?.disconnect(); } catch { /* never connected */ }
       throw error;
     }
   }
@@ -860,10 +877,15 @@ export class TrackGraph {
     gain: number,
     when: number,
     mode: MixUpdateMode,
+    audible: boolean,
   ): void {
     const edge = this.routeEdges.get(key);
-    if (!edge || (mode === 'smoothed' && this.automatedEdges.has(key))) return;
-    applyAudioParam(edge.gain.gain, clampVolume(gain), when, mode);
+    if (!edge) return;
+    if (edge.gate) {
+      applyAudioParam(edge.gate.gain, audible ? 1 : 0, when, mode);
+    } else if (!edge.automated || mode === 'immediate') {
+      applyAudioParam(edge.gain.gain, clampVolume(gain), when, mode);
+    }
   }
 
   /** Disconnect from the graph. */
@@ -872,6 +894,7 @@ export class TrackGraph {
     for (const edge of this.routeEdges.values()) {
       try { edge.tap.disconnect(edge.gain); } catch { /* already disconnected */ }
       try { edge.gain.disconnect(); } catch { /* already disconnected */ }
+      try { edge.gate?.disconnect(); } catch { /* already disconnected */ }
     }
     this.routeEdges.clear();
     try { this.audibilityGate?.disconnect(); } catch { /* already disconnected */ }
@@ -933,12 +956,8 @@ export function buildTrackGraphs(
       graphs.set(track.id, graph);
     }
     if (project && plan && routingMix) {
-      for (const lane of project.automationLanes) {
-        const target = lane.target;
-        if (target.type !== 'track-send-level' || !activeRead(project, lane)) continue;
-        const key = 'send:' + target.sendId;
-        if (routingMix.activeEdgeIds.has(key)) graphs.get(target.trackId)?.automatedEdges.set(key, routingMix.edgeGains.get(key)!);
-      }
+      const automatedSends = automatedSendIds(project);
+      const sends = new Map(project.audioRouting.sends.map((send) => [send.id, send]));
       const groups = resolveVcaByTrack(project.vcaGroups);
       for (const edge of plan.edges) {
         const sourceGraph = graphs.get(edge.sourceTrackId);
@@ -956,10 +975,17 @@ export function buildTrackGraphs(
           'invalid-routing',
           `Audio routing destination is unavailable: ${destinationTrackId ?? 'master'}`,
         );
+        const key = audioRoutingEdgeKey(edge);
+        const automationBase = edge.kind === 'send' && automatedSends.has(edge.sendId)
+          && (metering === 'live' || routingMix.activeEdgeIds.has(key))
+          ? clampVolume(sends.get(edge.sendId)?.gain)
+          : undefined;
         sourceGraph.connectRouteEdge(
-          audioRoutingEdgeKey(edge),
+          key,
           edge.kind === 'send' ? edge.position : 'post-fader',
           destination,
+          automationBase,
+          metering === 'live',
         );
       }
       for (const track of tracks) {
@@ -1111,7 +1137,7 @@ function applyEdges(graphs: Map<string, TrackGraph>, plan: CompiledAudioRoutingP
     const key = audioRoutingEdgeKey(edge);
     graphs.get(edge.sourceTrackId)?.applyRouteEdge(
       key,
-      mix.edgeGains.get(key) ?? 0, when, mode,
+      mix.edgeGains.get(key) ?? 0, when, mode, mix.activeEdgeIds.has(key),
     );
   }
 }

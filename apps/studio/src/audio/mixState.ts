@@ -37,6 +37,13 @@ export function hasLiveMixChanged(
     }
   }
   if (current === next) return false;
+  return hasLiveTrackMixScalarChanged(current, next) ||
+    current.some((track, index) => track.mute !== next[index]?.mute || track.solo !== next[index]?.solo);
+}
+
+/** Mixer changes that rewrite faders, panners or insert chains. */
+export function hasLiveTrackMixScalarChanged(current: readonly Track[], next: readonly Track[]): boolean {
+  if (current === next) return false;
   if (current.length !== next.length) return true;
   return current.some((track, index) => {
     const candidate = next[index];
@@ -45,8 +52,6 @@ export function hasLiveMixChanged(
       track.id !== candidate.id ||
       track.volume !== candidate.volume ||
       track.pan !== candidate.pan ||
-      track.mute !== candidate.mute ||
-      track.solo !== candidate.solo ||
       effectConfigSignature(track.effects) !== effectConfigSignature(candidate.effects)
     );
   });

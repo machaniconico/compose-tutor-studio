@@ -59,6 +59,59 @@
   list-style: none;
 }
 
+.track-folder__header,
+.track-inspector__folder {
+  display: grid;
+  gap: var(--sp-2);
+  padding: var(--sp-2) var(--sp-3);
+  border-bottom: 1px solid var(--border);
+}
+
+.track-folder__toggle {
+  min-height: 44px;
+  text-align: start;
+  overflow-wrap: anywhere;
+}
+
+.track-folder__toggle small,
+.track-inspector__folder label {
+  display: grid;
+  gap: var(--sp-1);
+}
+
+.track-folder__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-1);
+}
+
+.track-folder__actions button,
+.track-inspector__folder :is(button, select) {
+  min-height: 44px;
+}
+
+.track-folder__actions [aria-pressed="mixed"] {
+  border-style: dashed;
+  border-color: var(--accent-strong);
+}
+
+.track-folder button:focus-visible,
+.track-inspector__folder :is(button, select):focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+.track-folder__members {
+  margin: 0;
+  padding-inline-start: var(--sp-3);
+  list-style: none;
+  border-inline-start: 1px solid var(--border);
+}
+
+.track-inspector__folder p {
+  margin: 0;
+}
+
 .track-row {
   position: relative;
   display: grid;

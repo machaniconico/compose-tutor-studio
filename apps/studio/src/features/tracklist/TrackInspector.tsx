@@ -1,13 +1,16 @@
 import { TrackSamplerEditor } from './TrackSamplerEditor';
-import { useEffect, useId, useState, type FormEvent, type KeyboardEvent } from 'react';
+import { useEffect, useId, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
 import type { AudioAsset, Track, TrackRole } from '@cts/project-model';
 import { readInstrumentMacro, type InstrumentMacroKey } from '../../audio/macros';
 import { DEFAULT_PRESET } from '../../audio/presets';
 import { useStore, type AudioAssetRuntimeIssue } from '../../state/store';
 import {
+  createStudioTrackFolder,
   deleteStudioTrack,
   duplicateStudioTrack,
   moveStudioTrack,
+  moveStudioTrackToFolder,
+  removeStudioTrackFromFolder,
   renameStudioTrack,
   setStudioTrackMacro,
   setStudioTrackPreset,
@@ -395,6 +398,7 @@ function TrackInspectorForm({
         </>
       ) : null}
 
+      {!isMaster ? <TrackFolderControls key={`folders:${activation}`} trackId={track.id} /> : null}
       {!isMaster ? (
         <div className="track-inspector__operations" role="group" aria-label={`${track.name} 管理`}>
           <button type="button" disabled={!canMoveUp} onClick={() => move('up')}>
@@ -429,6 +433,60 @@ function TrackInspectorForm({
         <DeleteTrackDialog track={track} onClose={() => setDeleteOpen(false)} />
       ) : null}
     </section>
+  );
+}
+
+function TrackFolderControls({ trackId }: Readonly<{ trackId: string }>) {
+  const folders = useStore((state) => state.trackFolders);
+  const current = folders.find((folder) => folder.trackIds.includes(trackId));
+  const otherFolders = folders.filter((folder) => folder !== current);
+  const [destination, setDestination] = useState('');
+  const destinationId = otherFolders.some((folder) => folder.id === destination) ? destination : '';
+  const createButton = useRef<HTMLButtonElement>(null);
+  const helpId = useId();
+
+  return (
+    <div className="track-inspector__folder" role="group" aria-label="フォルダ" aria-describedby={helpId}>
+      {current ? <p>所属フォルダ {current.name}</p> : null}
+      <button ref={createButton} type="button" onClick={() => createStudioTrackFolder(trackId)}>
+        新しいフォルダにまとめる
+      </button>
+      {otherFolders.length > 0 ? (
+        <>
+          <label>
+            既存フォルダに入れる
+            <select value={destinationId} onChange={(event) => setDestination(event.target.value)}>
+              <option value="">フォルダを選ぶ</option>
+              {otherFolders.map((folder) => <option key={folder.id} value={folder.id}>{folder.name}</option>)}
+            </select>
+          </label>
+          <button
+            type="button"
+            disabled={!destinationId}
+            onClick={() => {
+              if (moveStudioTrackToFolder(trackId, destinationId)) {
+                setDestination('');
+                createButton.current?.focus();
+              }
+            }}
+          >
+            選んだフォルダに入れる
+          </button>
+        </>
+      ) : null}
+      {current ? (
+        <button
+          type="button"
+          onClick={() => {
+            removeStudioTrackFromFolder(trackId);
+            createButton.current?.focus();
+          }}
+        >
+          フォルダから外す
+        </button>
+      ) : null}
+      <small id={helpId}>この画面の整理用で、曲ファイルには保存されません。</small>
+    </div>
   );
 }
 

@@ -406,3 +406,37 @@ describe('TrackList mixer controls', () => {
     expect(accessibleTrackName(blankTracks, blankTracks[1]!)).toBe('名前なし（同名 2/2）');
   });
 });
+
+it('renders mixed folder mute and solo, and disables both controls while busy or recording', async () => {
+  const { createStudioTrackFolder, moveStudioTrackToFolder } = await import('../src/state/trackActions');
+  const before = useStore.getState();
+  const [a, b] = before.project.tracks.filter((track) => track.type !== 'master');
+  expect(createStudioTrackFolder(a!.id)).toBe(true);
+  expect(moveStudioTrackToFolder(b!.id, useStore.getState().trackFolders[0]!.id)).toBe(true);
+  useStore.getState().toggleMute(a!.id);
+  useStore.getState().toggleSolo(b!.id);
+
+  const buttons = () => {
+    Object.assign(useStore.getInitialState(), useStore.getState());
+    return renderToStaticMarkup(<TrackList />).match(/<button[^>]+aria-label="フォルダ 1 の一括[^>]+>/g) ?? [];
+  };
+  const active = buttons();
+  expect(active).toHaveLength(2);
+  for (const button of active) {
+    expect(button).toContain('aria-pressed="mixed"');
+    expect(button).not.toContain('disabled');
+  }
+  const idle = useStore.getState();
+  for (const patch of [
+    { projectOperationBusy: true },
+    { audioRecordingOperationId: 1 },
+    { midiRecordingActive: true },
+    { automationRecording: { ...idle.automationRecording, passActive: true } },
+  ]) {
+    useStore.setState(patch);
+    const disabled = buttons();
+    expect(disabled).toHaveLength(2);
+    for (const button of disabled) expect(button).toContain('disabled=""');
+    useStore.setState(idle);
+  }
+});

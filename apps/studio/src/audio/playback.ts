@@ -82,7 +82,7 @@ import {
   type TrackGraph,
 } from './graph';
 import {
-  rampFromCurrent, hasLiveMixChanged,
+  rampFromCurrent, hasLiveMixChanged, hasLiveTrackMixScalarChanged,
   hasLiveRoutingMixChanged,
   resolveMasterMix,
 } from './mixState';
@@ -1250,17 +1250,18 @@ export function initAudioBridge(): () => void {
       return;
     }
     if (!keepSessionAcross(next.project, previous.project, 'mix')) return;
-    const trackMixChanged = previous.project.bpm !== next.project.bpm || hasLiveMixChanged(
+    const trackMixChanged = previous.project.bpm !== next.project.bpm || hasLiveTrackMixScalarChanged(
       previous.project.tracks,
       next.project.tracks,
     );
+    const audibilityChanged = !trackMixChanged && hasLiveMixChanged(previous.project.tracks, next.project.tracks);
     const routingMixChanged = hasLiveRoutingMixChanged(
       previous.project.audioRouting,
       next.project.audioRouting,
     );
     const vcaChanged = hasLiveMixChanged(next.project.tracks, next.project.tracks,
       previous.project.vcaGroups, next.project.vcaGroups);
-    if (!trackMixChanged && !routingMixChanged && !vcaChanged) return;
+    if (!trackMixChanged && !audibilityChanged && !routingMixChanged && !vcaChanged) return;
     const previousMasterMix = resolveMasterMix(previous.project.tracks);
     const nextMasterMix = resolveMasterMix(next.project.tracks);
     const masterMixChanged = previousMasterMix.trackId !== nextMasterMix.trackId
@@ -1284,15 +1285,16 @@ export function initAudioBridge(): () => void {
         assertRoutingGraphNodeBudget(next.project, session.routingPlan, 'live');
       }
       const routingMix = resolveAudioRoutingMix(next.project, session.routingPlan);
-      for (const lane of next.project.automationLanes) {
-        const target = lane.target;
-        if (target.type !== 'track-send-level' || !activeRead(next.project, lane)) continue;
-        const key = 'send:' + target.sendId;
-        const base = routingMix.activeEdgeIds.has(key) ? routingMix.edgeGains.get(key) : undefined;
-        if (session.graphs.get(target.trackId)?.automatedEdges.get(key) !== base) {
-          useStore.getState().interruptPlayback(next.transport.playbackRequestId, 'interrupted');
-          return;
-        }
+      if (routingMixChanged && next.project.audioRouting.sends.some((send, index) => {
+        const prior = previous.project.audioRouting.sends[index];
+        return (send.gain !== prior?.gain || send.enabled !== prior?.enabled) &&
+          next.project.automationLanes.some((lane) => lane.target.type === 'track-send-level'
+            && lane.target.sendId === send.id && activeRead(next.project, lane));
+      })) {
+        // The queued curve uses the session's send base value. A routing
+        // scalar edit still needs a fresh curve, unlike a channel Mute/Solo.
+        useStore.getState().interruptPlayback(next.transport.playbackRequestId, 'interrupted');
+        return;
       }
       for (const trackId of routingMix.audibleChannelIds) {
         if (session.graphs.has(trackId)) {

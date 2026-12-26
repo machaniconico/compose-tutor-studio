@@ -1,6 +1,12 @@
 import {
   MAX_TRACK_NAME_CODE_POINTS,
   addTrack,
+  addTrackToFolder,
+  createTrackFolder,
+  reconcileTrackFolders,
+  removeTrackFromFolder,
+  setFolderTracksMixFlag,
+  toggleTrackFolderCollapsed,
   duplicateTrack,
   moveTrack,
   removeTrack,
@@ -17,7 +23,7 @@ import {
 } from '@cts/project-model';
 import { NEUTRAL_MACROS, readInstrumentMacro, type InstrumentMacroKey } from '../audio/macros';
 import { DEFAULT_PRESET, listSynthPresets } from '../audio/presets';
-import { useStore } from './store';
+import { useStore, type StoreState } from './store';
 
 export type AddStudioTrackKind = AddTrackKind;
 
@@ -374,4 +380,80 @@ export function setStudioTrackSampler(id: string, sampler: TrackSampler | null):
       state.midiRecordingActive || state.automationRecording.passActive ||
       !commitMutation(state.project, result)) return failed('commit-rejected');
   return successResult(id, track.name, result.changed, result.changed && state.transport.phase !== 'stopped');
+}
+
+/** Start a session-only folder and move the selected track into it. */
+export function createStudioTrackFolder(trackId: string): boolean {
+  const { project, trackFolders } = useStore.getState();
+  let ordinal = 1;
+  while (trackFolders.some((folder) => folder.name === `フォルダ ${ordinal}`)) ordinal += 1;
+  const folder = createTrackFolder(project, `フォルダ ${ordinal}`, [trackId]);
+  if (!folder) return false;
+  useStore.setState({
+    trackFolders: reconcileTrackFolders(project, [
+      ...trackFolders.map((source) => removeTrackFromFolder(source, trackId)),
+      folder,
+    ]),
+  });
+  return true;
+}
+
+/** Move between folders in one update, dropping an emptied source folder. */
+export function moveStudioTrackToFolder(trackId: string, folderId: string): boolean {
+  const { project, trackFolders } = useStore.getState();
+  const target = trackFolders.find((folder) => folder.id === folderId);
+  if (!target) return false;
+  const updated = addTrackToFolder(project, target, trackId);
+  if (updated === target) return false;
+  useStore.setState({
+    trackFolders: reconcileTrackFolders(project, trackFolders.map((folder) =>
+      folder === target ? updated : removeTrackFromFolder(folder, trackId))),
+  });
+  return true;
+}
+
+export function removeStudioTrackFromFolder(trackId: string): void {
+  const { project, trackFolders } = useStore.getState();
+  useStore.setState({
+    trackFolders: reconcileTrackFolders(project, trackFolders.map((folder) =>
+      removeTrackFromFolder(folder, trackId))),
+  });
+}
+
+export function dissolveStudioTrackFolder(folderId: string): void {
+  useStore.setState((state) => ({
+    trackFolders: state.trackFolders.filter((folder) => folder.id !== folderId),
+  }));
+}
+
+export function toggleStudioTrackFolderCollapsed(folderId: string): void {
+  useStore.setState((state) => ({
+    trackFolders: state.trackFolders.map((folder) =>
+      folder.id === folderId ? toggleTrackFolderCollapsed(folder) : folder),
+  }));
+}
+
+export function folderMixBlocked(state: StoreState): boolean {
+  return state.projectOperationBusy || state.audioRecordingOperationId !== null
+    || state.midiRecordingActive || state.automationRecording.passActive;
+}
+
+export function folderMixPressed(
+  members: readonly Track[],
+  flag: 'mute' | 'solo',
+): boolean | 'mixed' {
+  const on = members.filter((track) => track[flag]).length;
+  return on === 0 ? false : on === members.length ? true : 'mixed';
+}
+
+export function toggleStudioTrackFolderMix(folderId: string, flag: 'mute' | 'solo'): boolean {
+  const state = useStore.getState();
+  if (folderMixBlocked(state) || state.isProjectTransactionOpen()) return false;
+  const folder = state.trackFolders.find((candidate) => candidate.id === folderId);
+  if (!folder) return false;
+  const members = state.project.tracks.filter((track) =>
+    track.type !== 'master' && folder.trackIds.includes(track.id));
+  if (members.length === 0) return false;
+  const value = folderMixPressed(members, flag) !== true;
+  return state.applyProjectChange((project) => setFolderTracksMixFlag(project, folder, flag, value));
 }

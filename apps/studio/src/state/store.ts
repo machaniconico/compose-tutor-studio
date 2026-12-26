@@ -32,6 +32,7 @@ import {
   LEGACY_WAVE5_FORMAT_MESSAGE,
   MAX_AUDIO_TAKES_PER_FOLDER,
   MIN_EVENT_DURATION_BEATS,
+  reconcileTrackFolders,
   resolveClipContent,
   splitClip,
   SPLIT_CLIP_MESSAGES,
@@ -45,6 +46,7 @@ import {
   type SplitClipResult,
   type ScaleName,
   type Track,
+  type TrackFolder,
   type AutomationParameterGroup, type AutomationTarget,
   type AutomationWriteMode,
 } from '@cts/project-model';
@@ -75,7 +77,7 @@ import {
 import { hasActiveSidechainChanged, triggerContentChanged } from '../audio/sidechain';
 import { insertLanes } from '../audio/automation';
 import { effectConfigSignature } from '../audio/effects';
-import { hasLiveMixChanged } from '../audio/mixState';
+import { hasLiveTrackMixScalarChanged } from '../audio/mixState';
 import { checkSplitParity } from '../audio/clipSplitParity';
 import { areRendererStorageWritesFenced, fenceRendererStorageWrites } from '../platform/rendererStorageFence';
 import { nativeLifecycleGate } from '../platform/nativeLifecycleGate';
@@ -354,6 +356,8 @@ export type StorageMaintenanceOutcome<T> =
 export type StoreState = {
   runExclusiveStorageMaintenance: <T>(operation: () => Promise<T>) => Promise<StorageMaintenanceOutcome<T>>;
   project: Project;
+  /** Session-only track grouping and disclosure state. */
+  trackFolders: readonly TrackFolder[];
   transport: TransportState;
   editor: EditorState;
   tutorialPanelOpen: boolean;
@@ -912,9 +916,9 @@ function audioTakeFolderTopologyEqual(left: Project, right: Project): boolean {
  * Whether an adopted project edit invalidates the topology captured by the
  * current playback session. Live mixer fields are applied by the audio bridge;
  * names/colors and note contents are deliberately outside this structural
- * policy. Automation is a session snapshot; editing its lanes, or mixer state
- * while a lane owns a parameter, stops playback before any future AudioParam commands
- * can be cancelled. Semantic roles are topology because the Chords role
+ * policy. Automation is a session snapshot; edits to lanes and conflicting
+ * mixer parameters stop playback. Mute and Solo use separate audibility
+ * gates and can change live. Semantic roles are topology because the Chords role
  * routes realized harmony. Track and clip ordering is significant because
  * tied events are scheduled in project order.
  */
@@ -929,7 +933,7 @@ export function hasPlaybackTopologyChanged(current: Project, next: Project): boo
   if (!audioRoutingTopologyEqual(current, next)) return true;
   if (
     current.automationLanes.some(lane => lane.target.type !== 'track-insert-param') &&
-    hasLiveMixChanged(current.tracks, next.tracks)
+    hasLiveTrackMixScalarChanged(current.tracks, next.tracks)
   ) {
     return true;
   }
@@ -993,6 +997,15 @@ function clampTransportToProjectLength(
     ...(loopOut ? { loopEnabled: false, loopStartBeat: 0, loopEndBeat: 0 } : {}),
     ...(punchOut ? { punchEnabled: false, punchInBeat: 0, punchOutBeat: 0 } : {}),
   };
+}
+
+function reconcileFoldersAfterEdit(folders: readonly TrackFolder[], project: Project): readonly TrackFolder[] {
+  if (folders.length === 0) return folders;
+  const reconciled = reconcileTrackFolders(project, folders);
+  return reconciled.length === folders.length &&
+    reconciled.every((folder, index) => folder.trackIds.length === folders[index]?.trackIds.length)
+    ? folders
+    : reconciled;
 }
 
 function makeEditor(project: Project): EditorState {
@@ -2445,6 +2458,7 @@ export function createStudioStore(
     automationCoordinator.activate(project, activationId);
     set({
       project,
+      trackFolders: [],
       editor: makeEditor(project),
       armedAudioTrackId: null,
       audioWarpAuditionClipId: null,
@@ -2622,6 +2636,7 @@ export function createStudioStore(
     // Project data only: transport and playback state stay exactly as they are.
     set((latest) => ({
       project: base,
+      trackFolders: reconcileFoldersAfterEdit(latest.trackFolders, base),
       editor: reconcileEditorSelection(latest.editor, base),
       armedAudioTrackId: reconcileArmedAudioTrackId(latest.armedAudioTrackId, base),
       audioWarpAuditionClipId: hasAuditionableAudioWarp(
@@ -2811,6 +2826,7 @@ export function createStudioStore(
       const topologyChanged = hasPlaybackTopologyChanged(current, stamped);
       set((state) => ({
         project: stamped,
+        trackFolders: reconcileFoldersAfterEdit(state.trackFolders, stamped),
         saveState,
         ...(adopt && { automationRecording: automationCoordinator.snapshot() }),
         past,
@@ -2932,6 +2948,7 @@ export function createStudioStore(
 
   return {
     project: startingProject,
+    trackFolders: [],
     transport: makeTransport(),
     editor: makeEditor(startingProject),
     tutorialPanelOpen: false,
@@ -4186,6 +4203,7 @@ export function createStudioStore(
       const topologyChanged = hasPlaybackTopologyChanged(project, restored);
       set((state) => ({
         project: restored,
+        trackFolders: reconcileFoldersAfterEdit(state.trackFolders, restored),
         past: past.slice(0, -1),
         future: [project, ...future].slice(0, HISTORY_CAP),
         editor: reconcileEditorSelection(state.editor, restored),
@@ -4216,6 +4234,7 @@ export function createStudioStore(
       const topologyChanged = hasPlaybackTopologyChanged(project, restored);
       set((state) => ({
         project: restored,
+        trackFolders: reconcileFoldersAfterEdit(state.trackFolders, restored),
         past: [...past, project].slice(-HISTORY_CAP),
         future: future.slice(1),
         editor: reconcileEditorSelection(state.editor, restored),

@@ -1,10 +1,19 @@
-import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
+import { useEffect, useRef, useState, type KeyboardEvent, type ReactElement } from 'react';
 import {
   effectiveMasterTrackId,
   type Track,
+  type TrackFolder,
 } from '@cts/project-model';
 import { useStore, type EditorView } from '../../state/store';
-import { renameStudioTrack, trackCommandErrorMessage } from '../../state/trackActions';
+import {
+  dissolveStudioTrackFolder,
+  folderMixBlocked,
+  folderMixPressed,
+  renameStudioTrack,
+  toggleStudioTrackFolderCollapsed,
+  toggleStudioTrackFolderMix,
+  trackCommandErrorMessage,
+} from '../../state/trackActions';
 import { pushToast } from '../../state/tutorialBridgeStore';
 import { useAutomationGesture } from '../automation/useAutomationGesture';
 import { DeferredFeature } from '../common/DeferredFeature';
@@ -45,6 +54,24 @@ export function TrackList() {
   const [renamingTrackId, setRenamingTrackId] = useState<string | null>(null);
   const project = useStore((s) => s.project);
   const tracks = project.tracks;
+  const folders = useStore((state) => state.trackFolders);
+  const mixBlocked = useStore(folderMixBlocked);
+  const folderByTrack = new Map(folders.flatMap((folder) =>
+    folder.trackIds.map((trackId) => [trackId, folder] as const)));
+  const membersByFolder = new Map<string, Track[]>();
+  for (const track of tracks) {
+    const folder = folderByTrack.get(track.id);
+    if (!folder) continue;
+    const members = membersByFolder.get(folder.id) ?? [];
+    members.push(track);
+    membersByFolder.set(folder.id, members);
+  }
+  const visibleTracks = tracks.flatMap((track) => {
+    const folder = folderByTrack.get(track.id);
+    if (!folder) return [track];
+    const members = membersByFolder.get(folder.id) ?? [];
+    return !folder.collapsed && members[0] === track ? members : [];
+  });
   const silenceFor = projectSilenceReasons(project);
   const audioAssets = project.audioAssets;
   const audioAssetIssues = useStore((s) => s.audioAssetIssues);
@@ -74,6 +101,107 @@ export function TrackList() {
     }));
   };
 
+  const renderTrack = (track: Track) => {
+    const isSelected = track.id === selectedTrackId;
+    const controlName = accessibleTrackName(tracks, track);
+    const silenceReason = silenceFor(track);
+    const silenceLabel = trackSilenceLabel(silenceReason);
+    const assetStatus = track.type === 'audio'
+      ? audioTrackAssetSummary(track, audioAssets, audioAssetIssues)
+      : null;
+    const isRenaming = renamingTrackId === track.id;
+    const selectThisTrack = () => selectTrackAndClip(track);
+    const onSelectKeyDown = (event: KeyboardEvent<HTMLButtonElement>) => {
+      if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+      if (event.key === 'F2') {
+        if (track.type === 'master') return;
+        event.preventDefault();
+        setRenamingTrackId(track.id);
+        return;
+      }
+      const index = visibleTracks.indexOf(track);
+      const targetIndex =
+        event.key === 'ArrowUp' ? index - 1
+          : event.key === 'ArrowDown' ? index + 1
+            : event.key === 'Home' ? 0
+              : event.key === 'End' ? visibleTracks.length - 1
+                : null;
+      if (targetIndex === null) return;
+      event.preventDefault();
+      event.stopPropagation();
+      const target = visibleTracks[targetIndex];
+      if (!target || target.id === track.id) return;
+      selectTrackAndClip(target);
+      // 移動先が改名中(拒否された入力が開いたまま)なら、ボタンが無いので改名欄へ移す。
+      if (renamingTrackId === target.id) focusTrackRenameInput(target.id);
+      else focusTrackSelectionControl(target.id);
+    };
+    return (
+      <li
+        key={track.id}
+        className={`track-row${isSelected ? ' is-selected' : ''}${silenceReason ? ' is-silenced' : ''}`}
+        data-silence={silenceReason ?? undefined}
+      >
+        {isRenaming && track.type !== 'master' ? (
+          <InlineTrackRename
+            track={track}
+            controlName={controlName}
+            onDone={(restoreFocus) => {
+              setRenamingTrackId(null);
+              if (restoreFocus) focusTrackSelectionControl(track.id);
+            }}
+          />
+        ) : (
+          <button
+            id={trackSelectionControlId(track.id)}
+            type="button"
+            className="track-row__select"
+            aria-label={`${controlName} トラックを選択`}
+            aria-pressed={isSelected}
+            onClick={selectThisTrack}
+            onKeyDown={onSelectKeyDown}
+            onDoubleClick={track.type === 'master' ? undefined : () => setRenamingTrackId(track.id)}
+          >
+            <span
+              className="track-row__swatch"
+              style={{ background: track.color ?? 'var(--accent)' }}
+              aria-hidden="true"
+            />
+            <span>
+              <span className="track-row__name">{track.name}</span>
+              <span className="track-row__type">
+                <span className="badge">{TRACK_TYPE_BADGE[track.type]}</span>{' '}
+                {TRACK_TYPE_LABEL[track.type]}
+              </span>
+              {silenceLabel ? (
+                <span className={`track-silence-badge is-${silenceReason}`}>
+                  {silenceLabel}
+                </span>
+              ) : null}
+              {track.type === 'audio' ? (
+                <span
+                  className={`track-row__asset${assetStatus?.problem ? ' is-problem' : ''}`}
+                  title={assetStatus?.statusLabel}
+                >
+                  {assetStatus?.label ?? '音声クリップなし'}
+                </span>
+              ) : null}
+            </span>
+          </button>
+        )}
+
+        <TrackMixControls
+          track={track}
+          accessibleName={controlName}
+          armed={armedAudioTrackId === track.id}
+          recordingControlsBusy={recordingControlsBusy}
+          setAudioTrackArmed={setAudioTrackArmed}
+          masterVolumeAutomationSupported={track.id === masterTrackId}
+        />
+      </li>
+    );
+  };
+
   return (
     <nav className="track-list" aria-label="トラック一覧">
       <header className="track-list__header" data-lesson-target="track-list">
@@ -91,103 +219,25 @@ export function TrackList() {
       </header>
       <ol className="track-list__items">
         {tracks.map((track) => {
-          const isSelected = track.id === selectedTrackId;
-          const controlName = accessibleTrackName(tracks, track);
-          const silenceReason = silenceFor(track);
-          const silenceLabel = trackSilenceLabel(silenceReason);
-          const assetStatus = track.type === 'audio'
-            ? audioTrackAssetSummary(track, audioAssets, audioAssetIssues)
-            : null;
-          const isRenaming = renamingTrackId === track.id;
-          const selectThisTrack = () => selectTrackAndClip(track);
-          const onSelectKeyDown = (event: KeyboardEvent<HTMLButtonElement>) => {
-            if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
-            if (event.key === 'F2') {
-              if (track.type === 'master') return;
-              event.preventDefault();
-              setRenamingTrackId(track.id);
-              return;
-            }
-            const index = tracks.indexOf(track);
-            const targetIndex =
-              event.key === 'ArrowUp' ? index - 1
-                : event.key === 'ArrowDown' ? index + 1
-                  : event.key === 'Home' ? 0
-                    : event.key === 'End' ? tracks.length - 1
-                      : null;
-            if (targetIndex === null) return;
-            event.preventDefault();
-            event.stopPropagation();
-            const target = tracks[targetIndex];
-            if (!target || target.id === track.id) return;
-            selectTrackAndClip(target);
-            // 移動先が改名中(拒否された入力が開いたまま)なら、ボタンが無いので改名欄へ移す。
-            if (renamingTrackId === target.id) focusTrackRenameInput(target.id);
-            else focusTrackSelectionControl(target.id);
-          };
+          const folder = folderByTrack.get(track.id);
+          if (!folder) return renderTrack(track);
+          const members = membersByFolder.get(folder.id) ?? [];
+          if (members[0] !== track) return null;
           return (
-            <li
-              key={track.id}
-              className={`track-row${isSelected ? ' is-selected' : ''}${silenceReason ? ' is-silenced' : ''}`}
-              data-silence={silenceReason ?? undefined}
-            >
-              {isRenaming && track.type !== 'master' ? (
-                <InlineTrackRename
-                  track={track}
-                  controlName={controlName}
-                  onDone={(restoreFocus) => {
-                    setRenamingTrackId(null);
-                    if (restoreFocus) focusTrackSelectionControl(track.id);
-                  }}
-                />
-              ) : (
-                <button
-                  id={trackSelectionControlId(track.id)}
-                  type="button"
-                  className="track-row__select"
-                  aria-label={`${controlName} トラックを選択`}
-                  aria-pressed={isSelected}
-                  onClick={selectThisTrack}
-                  onKeyDown={onSelectKeyDown}
-                  onDoubleClick={track.type === 'master' ? undefined : () => setRenamingTrackId(track.id)}
-                >
-                  <span
-                    className="track-row__swatch"
-                    style={{ background: track.color ?? 'var(--accent)' }}
-                    aria-hidden="true"
-                  />
-                  <span>
-                    <span className="track-row__name">{track.name}</span>
-                    <span className="track-row__type">
-                      <span className="badge">{TRACK_TYPE_BADGE[track.type]}</span>{' '}
-                      {TRACK_TYPE_LABEL[track.type]}
-                    </span>
-                    {silenceLabel ? (
-                      <span className={`track-silence-badge is-${silenceReason}`}>
-                        {silenceLabel}
-                      </span>
-                    ) : null}
-                    {track.type === 'audio' ? (
-                      <span
-                        className={`track-row__asset${assetStatus?.problem ? ' is-problem' : ''}`}
-                        title={assetStatus?.statusLabel}
-                      >
-                        {assetStatus?.label ?? '音声クリップなし'}
-                      </span>
-                    ) : null}
-                  </span>
-                </button>
-              )}
-
-              <TrackMixControls
-                track={track}
-                accessibleName={controlName}
-                armed={armedAudioTrackId === track.id}
-                recordingControlsBusy={recordingControlsBusy}
-                setAudioTrackArmed={setAudioTrackArmed}
-                masterVolumeAutomationSupported={track.id === masterTrackId}
-              />
-            </li>
+            <TrackFolderGroup
+              key={folder.id}
+              folder={folder}
+              members={members}
+              selectedTrackId={selectedTrackId}
+              mixBlocked={mixBlocked}
+              onToggle={() => {
+                if (!folder.collapsed && members.some(({ id }) => id === renamingTrackId)) {
+                  setRenamingTrackId(null);
+                }
+                toggleStudioTrackFolderCollapsed(folder.id);
+              }}
+              renderTrack={renderTrack}
+            />
           );
         })}
       </ol>
@@ -208,6 +258,75 @@ export function TrackList() {
         />
       ) : null}
     </nav>
+  );
+}
+
+function TrackFolderGroup({
+  folder, members, selectedTrackId, mixBlocked, onToggle, renderTrack,
+}: Readonly<{
+  folder: TrackFolder;
+  members: readonly Track[];
+  selectedTrackId: string | null;
+  mixBlocked: boolean;
+  onToggle: () => void;
+  renderTrack: (track: Track) => ReactElement;
+}>) {
+  const groupId = `track-folder-members-${encodeURIComponent(folder.id)}`;
+  const hiddenSelection = folder.collapsed ? members.find((track) => track.id === selectedTrackId) : null;
+  return (
+    <li className="track-folder">
+      <div className="track-folder__header">
+        <button
+          type="button"
+          className="track-folder__toggle"
+          aria-expanded={!folder.collapsed}
+          aria-controls={groupId}
+          onClick={(event) => {
+            event.currentTarget.focus();
+            onToggle();
+          }}
+        >
+          <span aria-hidden="true">{folder.collapsed ? '▸' : '▾'}</span>{' '}
+          {folder.name}（{members.length}件）
+          {hiddenSelection ? <small>選択中のトラックあり</small> : null}
+        </button>
+        <div className="track-folder__actions">
+          {(['mute', 'solo'] as const).map((flag) => {
+            const pressed = folderMixPressed(members, flag);
+            const label = flag === 'mute' ? 'ミュート' : 'ソロ';
+            return (
+              <button
+                key={flag}
+                type="button"
+                className={`mini-btn${pressed === true ? ` is-active is-${flag}` : ''}`}
+                aria-pressed={pressed}
+                aria-label={`${folder.name} の一括${label}`}
+                title={`フォルダ内のトラックをまとめて${label}`}
+                disabled={mixBlocked}
+                onClick={() => toggleStudioTrackFolderMix(folder.id, flag)}
+              >
+                {flag === 'mute' ? 'M' : 'S'}{pressed === 'mixed' ? ' −' : ''}
+              </button>
+            );
+          })}
+          <button
+            type="button"
+            className="mini-btn"
+            aria-label={`${folder.name} のフォルダを解除`}
+            onClick={() => {
+              dissolveStudioTrackFolder(folder.id);
+              const focusTrack = members.find((track) => track.id === selectedTrackId) ?? members[0];
+              if (focusTrack) focusTrackSelectionControl(focusTrack.id);
+            }}
+          >
+            フォルダを解除
+          </button>
+        </div>
+      </div>
+      <ol id={groupId} className="track-folder__members" hidden={folder.collapsed}>
+        {folder.collapsed ? null : members.map(renderTrack)}
+      </ol>
+    </li>
   );
 }
 

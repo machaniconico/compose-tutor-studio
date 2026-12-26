@@ -1,9 +1,11 @@
 // @vitest-environment jsdom
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { TrackInspector } from '../src/features/tracklist/TrackInspector';
 import { TrackList } from '../src/features/tracklist/TrackList';
 import { trackSelectionControlId } from '../src/features/tracklist/trackPresentation';
-import { addStudioTrack } from '../src/state/trackActions';
+import { addStudioTrack, createStudioTrackFolder, moveStudioTrackToFolder } from '../src/state/trackActions';
 import { useStore } from '../src/state/store';
 import { installLocalStorage } from './localStorageStub';
 
@@ -252,5 +254,107 @@ describe('TrackList inline rename', () => {
     fireEvent.doubleClick(selectButton(master.id));
     expect(renameInput()).toBeNull();
     expect(tracks().find((candidate) => candidate.id === master.id)?.name).toBe(master.name);
+  });
+});
+
+describe('TrackList folders', () => {
+  it('keeps selection on collapse and walks only visible rows with the keyboard', async () => {
+    const user = userEvent.setup();
+    const [first, second, third] = tracks();
+    expect(createStudioTrackFolder(first!.id)).toBe(true);
+    expect(moveStudioTrackToFolder(second!.id, useStore.getState().trackFolders[0]!.id)).toBe(true);
+    render(<><TrackList /><TrackInspector /></>);
+
+    selectButton(second!.id).focus();
+    await user.keyboard('{Enter}');
+    const editor = useStore.getState().editor;
+    expect(editor.selectedTrackId).toBe(second!.id);
+    expect(editor.selectedClipId).toBe(second!.clips[0]?.id ?? null);
+    const disclosure = screen.getByRole('button', { name: 'フォルダ 1（2件）' });
+    expect(disclosure.getAttribute('aria-expanded')).toBe('true');
+    disclosure.focus();
+    await user.keyboard('{Enter}');
+    expect(disclosure.getAttribute('aria-expanded')).toBe('false');
+    expect(disclosure.textContent).toContain('選択中のトラックあり');
+    expect(document.activeElement).toBe(disclosure);
+    expect(selectButton(first!.id)).toBeNull();
+    expect(selectButton(second!.id)).toBeNull();
+    expect(useStore.getState().editor).toBe(editor);
+    expect(screen.getByRole('group', { name: `${second!.name} 管理` })).toBeTruthy();
+
+    await user.tab();
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'フォルダ 1 の一括ミュート' }));
+    await user.tab();
+    await user.tab();
+    await user.tab();
+    expect(document.activeElement).toBe(selectButton(third!.id));
+    await user.keyboard('{End}');
+    const last = tracks().at(-1)!;
+    await waitFor(() => expect(document.activeElement).toBe(selectButton(last.id)));
+    await user.keyboard('{Home}');
+    await waitFor(() => expect(document.activeElement).toBe(selectButton(third!.id)));
+
+    disclosure.focus();
+    await user.keyboard(' ');
+    expect(disclosure.getAttribute('aria-expanded')).toBe('true');
+    selectButton(second!.id).focus();
+    await user.keyboard('{ArrowDown}');
+    await waitFor(() => expect(document.activeElement).toBe(selectButton(third!.id)));
+    await user.keyboard('{ArrowUp}');
+    await waitFor(() => expect(document.activeElement).toBe(selectButton(second!.id)));
+  });
+
+  it('connects the Inspector controls to folder membership and offers keyboard activation', async () => {
+    const user = userEvent.setup();
+    const [a, b] = tracks();
+    render(<><TrackList /><TrackInspector /></>);
+    const chooseTrack = async (trackId: string) => {
+      selectButton(trackId).focus();
+      await user.keyboard('{Enter}');
+    };
+    const create = () => screen.getByRole('button', { name: '新しいフォルダにまとめる' });
+
+    await chooseTrack(a!.id);
+    create().focus();
+    await user.keyboard('{Enter}');
+    const source = useStore.getState().trackFolders[0]!;
+    await chooseTrack(b!.id);
+    await user.selectOptions(screen.getByRole('combobox', { name: '既存フォルダに入れる' }), source.id);
+    screen.getByRole('button', { name: '選んだフォルダに入れる' }).focus();
+    await user.keyboard(' ');
+    expect(useStore.getState().trackFolders[0]?.trackIds).toEqual([a!.id, b!.id]);
+    expect(document.activeElement).toBe(create());
+    expect(screen.getByRole('button', { name: 'フォルダ 1（2件）' })).toBeTruthy();
+
+    screen.getByRole('button', { name: 'フォルダから外す' }).focus();
+    await user.keyboard('{Enter}');
+    expect(useStore.getState().trackFolders[0]?.trackIds).toEqual([a!.id]);
+    expect(selectButton(b!.id).closest('.track-folder')).toBeNull();
+
+    screen.getByRole('button', { name: 'フォルダ 1 のフォルダを解除' }).focus();
+    await user.keyboard(' ');
+    expect(useStore.getState().trackFolders).toEqual([]);
+    expect(selectButton(a!.id).closest('.track-folder')).toBeNull();
+    await waitFor(() => expect(document.activeElement).toBe(selectButton(a!.id)));
+  });
+
+  it.each(['ミュート', 'ソロ'] as const)('toggles mixed folder %s and follows Undo', async (label) => {
+    const user = userEvent.setup();
+    const [a, b] = tracks();
+    createStudioTrackFolder(a!.id);
+    moveStudioTrackToFolder(b!.id, useStore.getState().trackFolders[0]!.id);
+    const before = useStore.getState();
+    (label === 'ミュート' ? before.toggleMute : before.toggleSolo)(a!.id);
+    const mixed = useStore.getState();
+    render(<TrackList />);
+    const button = screen.getByRole('button', { name: `フォルダ 1 の一括${label}` });
+    expect(button.getAttribute('aria-pressed')).toBe('mixed');
+    button.focus();
+    await user.keyboard(' ');
+    expect(button.getAttribute('aria-pressed')).toBe('true');
+    expect(useStore.getState().past).toHaveLength(mixed.past.length + 1);
+    expect(useStore.getState().saveState.revision).toBe(mixed.saveState.revision + 1);
+    act(() => useStore.getState().undo());
+    expect(button.getAttribute('aria-pressed')).toBe('mixed');
   });
 });

@@ -1554,3 +1554,39 @@ describe('persistence integration', () => {
     expect(found?.status === 'ready' ? found.title : undefined).toBe('永続化');
   });
 });
+
+it('reconciles session folders on deletion and history, and resets them on same-project reopen', async () => {
+  const {
+    addStudioTrack, createStudioTrackFolder, deleteStudioTrack,
+    moveStudioTrackToFolder, toggleStudioTrackFolderMix,
+  } = await import('../src/state/trackActions');
+  const a = addStudioTrack({ kind: 'instrument', name: 'A' });
+  const b = addStudioTrack({ kind: 'instrument', name: 'B' });
+  if (!a.ok || !b.ok) throw new Error('folder tracks missing');
+  const store = () => useStore.getState();
+  expect(createStudioTrackFolder(a.trackId)).toBe(true);
+  const folderId = store().trackFolders[0]!.id;
+  expect(moveStudioTrackToFolder(b.trackId, folderId)).toBe(true);
+  expect(deleteStudioTrack(a.trackId).ok).toBe(true);
+  expect(store().trackFolders[0]?.trackIds).toEqual([b.trackId]);
+  store().undo();
+  expect(store().project.tracks.some((track) => track.id === a.trackId)).toBe(true);
+  expect(store().trackFolders[0]?.trackIds).toEqual([b.trackId]);
+  store().redo();
+  expect(store().project.tracks.some((track) => track.id === a.trackId)).toBe(false);
+  expect(store().trackFolders[0]?.trackIds).toEqual([b.trackId]);
+  expect(deleteStudioTrack(b.trackId).ok).toBe(true);
+  expect(store().trackFolders).toEqual([]);
+  store().undo();
+  expect(store().project.tracks.some((track) => track.id === b.trackId)).toBe(true);
+  expect(store().trackFolders).toEqual([]);
+  expect(createStudioTrackFolder(b.trackId)).toBe(true);
+  expect(toggleStudioTrackFolderMix(store().trackFolders[0]!.id, 'mute')).toBe(true);
+  expect(await store().flushPendingSave()).toBe(true);
+  const { project, saveState } = store();
+  expect(await store().loadProjectById(project.id)).toBe(true);
+  expect(store().project.id).toBe(project.id);
+  expect(store().saveState.activationId).not.toBe(saveState.activationId);
+  expect(store().trackFolders).toEqual([]);
+  expect(store().project.tracks.find((track) => track.id === b.trackId)?.mute).toBe(true);
+});

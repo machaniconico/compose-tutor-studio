@@ -477,3 +477,93 @@ it('6E-1 commits once per sampler change and refuses busy edits without a revisi
   state().redo();
   expect(current().sampler).toEqual(second);
 });
+
+function addFolderTrack(name: string): string {
+  const result = trackActions.addStudioTrack({ kind: 'instrument', name });
+  if (!result.ok) throw new Error(result.code);
+  return result.trackId;
+}
+
+describe('session track folders', () => {
+  it('moves a track exclusively, drops empty folders, and protects Master', () => {
+    const a = addFolderTrack('A');
+    const b = addFolderTrack('B');
+    const c = addFolderTrack('C');
+    const before = useStore.getState();
+    const master = before.project.tracks.find((track) => track.type === 'master')!;
+    expect(trackActions.createStudioTrackFolder(master.id)).toBe(false);
+    expect(trackActions.createStudioTrackFolder(a)).toBe(true);
+    const source = useStore.getState().trackFolders[0]!.id;
+    expect(trackActions.moveStudioTrackToFolder(master.id, source)).toBe(false);
+    expect(trackActions.moveStudioTrackToFolder(b, source)).toBe(true);
+    expect(trackActions.createStudioTrackFolder(c)).toBe(true);
+    const target = useStore.getState().trackFolders[1]!.id;
+    expect(trackActions.moveStudioTrackToFolder(a, target)).toBe(true);
+    expect(useStore.getState().trackFolders.map(({ trackIds }) => trackIds)).toEqual([[b], [c, a]]);
+    trackActions.removeStudioTrackFromFolder(b);
+    expect(useStore.getState().trackFolders.map(({ id }) => id)).toEqual([target]);
+    trackActions.toggleStudioTrackFolderCollapsed(target);
+    expect(useStore.getState().trackFolders[0]?.collapsed).toBe(true);
+    trackActions.dissolveStudioTrackFolder(target);
+    expect(useStore.getState().trackFolders).toEqual([]);
+    expect(useStore.getState().project).toBe(before.project);
+    expect(useStore.getState().past).toBe(before.past);
+    expect(useStore.getState().saveState.revision).toBe(before.saveState.revision);
+  });
+
+  it.each(['mute', 'solo'] as const)('commits mixed %s once and supports Undo', (flag) => {
+    const a = addFolderTrack('A');
+    const b = addFolderTrack('B');
+    trackActions.createStudioTrackFolder(a);
+    const folderId = useStore.getState().trackFolders[0]!.id;
+    trackActions.moveStudioTrackToFolder(b, folderId);
+    const flags = () => useStore.getState().project.tracks.filter((track) =>
+      track.id === a || track.id === b).map((track) => track[flag]);
+    const toggle = () => trackActions.toggleStudioTrackFolderMix(folderId, flag);
+    (flag === 'mute' ? useStore.getState().toggleMute : useStore.getState().toggleSolo)(a);
+    const before = useStore.getState();
+    expect(flags()).toEqual([true, false]);
+    expect(toggle()).toBe(true);
+    expect(flags()).toEqual([true, true]);
+    expect(useStore.getState().past).toHaveLength(before.past.length + 1);
+    expect(useStore.getState().saveState.revision).toBe(before.saveState.revision + 1);
+    useStore.getState().undo();
+    expect(flags()).toEqual([true, false]);
+    expect(toggle()).toBe(true);
+    expect(toggle()).toBe(true);
+    expect(flags()).toEqual([false, false]);
+    expect(toggle()).toBe(true);
+    expect(flags()).toEqual([true, true]);
+  });
+
+  it('refuses mixing during recording, project operations, and open edit transactions', () => {
+    trackActions.createStudioTrackFolder(addFolderTrack('A'));
+    const before = useStore.getState();
+    const { id } = before.trackFolders[0]!;
+    const assertBlocked = () => {
+      expect(trackActions.toggleStudioTrackFolderMix(id, 'mute')).toBe(false);
+      expect(trackActions.toggleStudioTrackFolderMix(id, 'solo')).toBe(false);
+      expect(useStore.getState().project).toBe(before.project);
+      expect(useStore.getState().past).toBe(before.past);
+      expect(useStore.getState().saveState.revision).toBe(before.saveState.revision);
+    };
+    for (const patch of [
+      { audioRecordingOperationId: 1 },
+      { midiRecordingActive: true },
+      { automationRecording: { ...before.automationRecording, passActive: true } },
+      { projectOperationBusy: true },
+    ]) {
+      useStore.setState(patch);
+      try {
+        assertBlocked();
+      } finally {
+        useStore.setState(before);
+      }
+    }
+    const token = {};
+    expect(before.beginProjectTransaction(token, undefined, 'interruptible')).toBe(true);
+    assertBlocked();
+    expect(useStore.getState().ownsProjectTransaction(token)).toBe(true);
+    expect(before.cancelProjectTransaction(token)).toBe(true);
+  });
+});

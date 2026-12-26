@@ -498,6 +498,41 @@ describe('compiled bus routing mix', () => {
     expect(resolveAudioRoutingMix(p, plan).activeEdgeIds.size).toBe(1);
   });
 
+  it.each(['pre-fader', 'post-fader'] as const)('gates live automated %s sends without touching scheduled levels', (position) => {
+    const project = busSoloProject({ mute: true }, { gain: 0, position });
+    const plan = compileRouting(project);
+    const baseline = estimateRoutingGraphNodeCount(project, plan, 'live');
+    const target = { type: 'track-send-level', trackId: 'source', sendId: 'source-wet' } as const;
+    project.automationLanes.push({ id: 's', target, bypassed: false,
+      points: [{ id: 'p', beat: 1, value: 1, interpolation: 'hold' }] });
+    expect(estimateRoutingGraphNodeCount(project, plan, 'live')).toBe(baseline + 1);
+
+    const { context, gains } = routingContext();
+    const graphs = buildTrackGraphs(context, new RoutingTestNode() as unknown as AudioNode, project, 0, 'live', plan);
+    const source = graphs.get('source')!;
+    const busInput = graphs.get('bus')!.input;
+    const write = source.automationWriter(target)!;
+    write(0.6, 4, 'linear');
+    const level = gains.find((node) => node.gain.linearRampToValueAtTime.mock.calls.length)!;
+    const gate = level.connections[0] as RoutingTestGain;
+    expect(gate.connections).toContain(busInput);
+    expect(gate.gain.setValueAtTime).toHaveBeenCalledWith(0, 0);
+
+    const unmuted = { ...project, tracks: project.tracks.map((track) =>
+      track.id === 'source' ? { ...track, mute: false } : track) };
+    applyRoutingMixState(graphs, unmuted, 1, plan);
+    expect(gate.gain.setTargetAtTime).toHaveBeenLastCalledWith(1, 1, 0.01);
+    applyRoutingMixState(graphs, project, 2, plan);
+    expect(gate.gain.setTargetAtTime).toHaveBeenLastCalledWith(0, 2, 0.01);
+    expect(level.gain.linearRampToValueAtTime).toHaveBeenCalledWith(0.6, 4);
+    expect(level.gain.cancelAndHoldAtTime).not.toHaveBeenCalled();
+    expect(level.gain.setTargetAtTime).not.toHaveBeenCalled();
+
+    for (const graph of graphs.values()) graph.dispose();
+    expect(level.connections).toEqual([]);
+    expect(gate.connections).toEqual([]);
+  });
+
   it('counts only realized Master stages', () => {
     const p = busSoloProject(), plan = compileRouting(p);
     const count = () => estimateRoutingGraphNodeCount(p, plan, 'live');

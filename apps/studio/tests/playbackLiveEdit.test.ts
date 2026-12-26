@@ -1,6 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createDrumClip, createMidiClip, type Clip, type DrumEvent, type Project } from '@cts/project-model';
 import type { TrackGraph } from '../src/audio/graph';
+import {
+  addStudioTrack, createStudioTrackFolder, moveStudioTrackToFolder, toggleStudioTrackFolderMix,
+} from '../src/state/trackActions';
 
 // US-012b (wave5 playbackLiveEdit) invariants checked against main's playback.
 // A clip-layout or tempo edit stops playback (hasPlaybackTopologyChanged);
@@ -211,6 +214,7 @@ beforeEach(() => {
   rec.handleVelocities.clear();
   useStore.setState((s) => ({
     project: initialProject,
+    trackFolders: [],
     past: [],
     future: [],
     transport: { ...s.transport, phase: 'stopped', isPlaying: false, positionBeat: 0,
@@ -1124,4 +1128,61 @@ it('cancels queued cutoff commands and refills through the release tail of a sou
     expect(param.linearRampToValueAtTime).toHaveBeenLastCalledWith(1200, rec.now + 0.01);
   }
   expect(store().transport.playbackRequestId).toBe(request);
+});
+
+it.each(['plain', 'automated send'] as const)('keeps a playing folder live with %s routing', async (mode) => {
+  const { buildTrackGraphs } = await import('../src/audio/graph');
+  setClips([melody([[60, 0, 8]])]);
+  const a = melodyId();
+  const b = store().project.tracks.find((track) => track.id !== a && track.type === 'instrument')!.id;
+  const other = store().project.tracks.find((track) => track.type === 'drum')!.id;
+  const bus = addStudioTrack({ kind: 'bus', name: 'Send Bus' });
+  if (!bus.ok) throw new Error(bus.code);
+  const sendId = 'folder-live-send';
+  if (mode === 'automated send') {
+    expect(store().applyProjectChange((project) => ({
+      ...project,
+      audioRouting: { ...project.audioRouting, sends: [{
+        id: sendId, sourceTrackId: a, targetBusId: bus.trackId,
+        position: 'pre-fader', enabled: true, gain: 0,
+      }] },
+      automationLanes: [{
+        id: 'folder-send-lane', bypassed: false,
+        target: { type: 'track-send-level', trackId: a, sendId },
+        points: [{ id: 'level', beat: 1, value: 0.8, interpolation: 'hold' }],
+      }],
+    }))).toBe(true);
+  }
+  expect(createStudioTrackFolder(a)).toBe(true);
+  const folderId = store().trackFolders[0]!.id;
+  expect(moveStudioTrackToFolder(b, folderId)).toBe(true);
+  store().toggleMute(b);
+  const requestId = await play();
+  await runFor(0.4);
+  const before = store().transport.positionBeat;
+  const graphs = vi.mocked(buildTrackGraphs).mock.results.at(-1)!.value;
+  const source = graphs.get(a)!;
+
+  expect(toggleStudioTrackFolderMix(folderId, 'mute')).toBe(true);
+  expect(source.applyAudibility).toHaveBeenLastCalledWith(false, rec.now, 'smoothed');
+  if (mode === 'automated send') {
+    expect(source.applyRouteEdge).toHaveBeenCalledWith(`send:${sendId}`, 0, rec.now, 'smoothed', false);
+  }
+  await runFor(0.4);
+  expect(store().transport).toMatchObject({ phase: 'playing', playbackRequestId: requestId });
+  expect(store().transport.positionBeat).toBeGreaterThan(before);
+
+  store().undo();
+  expect(source.applyAudibility).toHaveBeenLastCalledWith(true, rec.now, 'smoothed');
+  if (mode === 'automated send') {
+    expect(source.applyRouteEdge).toHaveBeenLastCalledWith(`send:${sendId}`, 0, rec.now, 'smoothed', true);
+  }
+
+  expect(toggleStudioTrackFolderMix(folderId, 'solo')).toBe(true);
+  expect(graphs.get(other)!.applyAudibility).toHaveBeenLastCalledWith(false, rec.now, 'smoothed');
+  expect(source.apply).not.toHaveBeenCalled();
+  const soloBeat = store().transport.positionBeat;
+  await runFor(0.4);
+  expect(store().transport).toMatchObject({ phase: 'playing', playbackRequestId: requestId });
+  expect(store().transport.positionBeat).toBeGreaterThan(soloBeat);
 });

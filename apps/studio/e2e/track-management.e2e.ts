@@ -286,3 +286,50 @@ test('creates a stereo Bus and persists one undoable pre-fader send', async ({ p
   })).toHaveValue('0.5');
   expect(pageErrors).toEqual([]);
 });
+
+test('organizes tracks into folders with the keyboard and keeps the selected track on collapse', async ({ page }) => {
+  await page.setViewportSize({ width: 1_024, height: 640 });
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.goto('/');
+  await dismissWelcome(page);
+
+  const button = (name: string) => page.getByRole('button', { name, exact: true });
+  const chords = button('Chords トラックを選択');
+  const bass = button('Bass トラックを選択');
+  const create = button('新しいフォルダにまとめる');
+  await chords.press('Enter');
+  await create.press('Enter');
+  await bass.press('Enter');
+
+  const destination = page.getByRole('combobox', { name: '既存フォルダに入れる' });
+  await destination.press('ArrowDown');
+  await page.keyboard.press('Tab');
+  await expect(button('選んだフォルダに入れる')).toBeFocused();
+  await page.keyboard.press('Space');
+  await expect(create).toBeFocused();
+
+  const disclosure = page.getByRole('button', { name: /^フォルダ 1（2件）/ });
+  await expect(disclosure).toHaveAttribute('aria-expanded', 'true');
+  await disclosure.press('Enter');
+  await expect(disclosure).toBeFocused();
+  await expect(disclosure).toHaveAttribute('aria-expanded', 'false');
+  await expect(disclosure).toContainText('選択中のトラックあり');
+  await expect(chords).toHaveCount(0);
+  await expect(bass).toHaveCount(0);
+  await expect(page.getByRole('group', { name: 'Bass 管理', exact: true })).toBeVisible();
+  await expect(disclosure).toHaveCSS('outline-style', 'solid');
+
+  await page.keyboard.press('Tab');
+  await expect(button('フォルダ 1 の一括ミュート')).toBeFocused();
+  await page.keyboard.press('Shift+Tab');
+  await expect(disclosure).toBeFocused();
+  await page.keyboard.press('Space');
+  await expect(disclosure).toHaveAttribute('aria-expanded', 'true');
+  await expect(bass).toHaveAttribute('aria-pressed', 'true');
+
+  await button('フォルダから外す').press('Enter');
+  await expect(page.getByRole('button', { name: 'フォルダ 1（1件）', exact: true })).toBeVisible();
+  await button('フォルダ 1 のフォルダを解除').press('Space');
+  await expect(chords).toBeFocused();
+  await expect(page.locator('.track-folder')).toHaveCount(0);
+});
