@@ -240,6 +240,8 @@ flowchart LR
 - **Phase 6D-1 完了（`c2551e6`）** — v14 の Send / Insert（全パラメータ）/ Master Pan / Tempo オートメーションをライブ・WAV・UI へ接続した。
 - **Phase 6D-2 完了（`4ce5abd`）** — Cross-Over / Fill / Parameter Group Suspend / 複数ループパスのオートメーション記録を接続した。
 - **Phase 6E 完了（`65f73e1`）** — v14 の `track.sampler`（Chromatic Sampler）を楽器トラックのライブ再生・WAV（全体 / 選択 / Bus）・Track Freeze（ステレオ保持）・リアルタイム試聴・TrackInspector 日本語 UI・1 Undo mutation・SHA-256 素材検証とメモリ予算管理へ接続した。
+- **Phase 6F 完了（`05a4ab2`）** — Track Folder の制作導線（Inspector での作成・移動・取り外し、一覧での開閉・解除・キーボード移動、一括 Mute / Solo の 1 Undo・ライブ再生維持・Send 通音分離）を接続した。
+- **Phase 6G-1 完了（`e8942c2`）** — ステム加算によるミックス再構成条件の静的判定（Bus 二重加算・サイドチェイン・Bus/Master コンプレッサー・Master リミッター補足）、ステム書き出しのミックス経路整合、UI リアルタイム注意表示、実 WAV 16/24-bit 加算一致 E2E を追加した。
 - **対象機能** — MP3 / M4A 圧縮書き出し、VCA フェーダー、Send / Insert（全パラメータ）/ Master Pan / Tempo オートメーション、MIDI CC / LFO モジュレーション、Cross-Over / Fill / Parameter Group Suspend、複数ループパスのオートメーション記録。追加 Master 対象と region automation、サイドチェイン設定の永続化、Track Folder / Group Stack の制作導線・Track Freeze の保存と書き出しと Track Version も扱う。Web IndexedDB 世代対応孤立アセット GC の運用接続（データ削除を伴うため R3）を追加する。
 - **依存関係** — Stage 2 の WAV 範囲指定と全曲ステム ZIP、Phase 1 の Tempo Map、Phase 2 の routing / automation / Track 管理基盤。Tempo Automation は共通の beat ↔ time 変換を使う。
 - **技術・スキーマ境界 / リスク等級** — 書き出し UI と範囲指定は R2。ローカルエンコーダの配布・ライセンス、エンコーダ遅延と padding、VCA / sidechain の循環検証、新しい永続 target / Track Version と複数パス記録は R3。Web IndexedDB の孤立アセット GC はデータ削除を伴うため R3。記録パスと一時的な操作状態は runtime に置き、確定した lane のみ保存する。
