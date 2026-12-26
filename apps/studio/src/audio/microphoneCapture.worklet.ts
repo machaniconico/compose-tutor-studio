@@ -42,6 +42,8 @@ class MicrophoneCaptureProcessor extends AudioWorkletProcessor {
   private channelCount = 0;
   private buffers: Float32Array[] = [];
   private offset = 0;
+  private captureOnly = false;
+  private punchedOut = false;
   private stopped = false;
   private armed = false;
   private peak = 0;
@@ -78,6 +80,23 @@ class MicrophoneCaptureProcessor extends AudioWorkletProcessor {
         || !('type' in event.data)
       ) return;
 
+      if (event.data.type === 'monitor') {
+        this.captureOnly = 'captureOnly' in event.data && event.data.captureOnly === true;
+        return;
+      }
+      if (event.data.type === 'punch-out') {
+        const tail = 'tail' in event.data ? event.data.tail : null;
+        if (!this.armed || this.punchedOut || !safeFrame(tail)
+          || currentFrame !== this.endContextFrameExclusive
+          || currentFrame + tail > this.endFrameExclusive) {
+          this.fail('clock-discontinuity');
+          return;
+        }
+        this.punchedOut = true;
+        this.endFrameExclusive = currentFrame + tail;
+        if (!tail) this.finish('manual');
+        return;
+      }
       if (event.data.type === 'arm') {
         if (this.armed) {
           this.fail('invalid-arm');
@@ -196,6 +215,8 @@ class MicrophoneCaptureProcessor extends AudioWorkletProcessor {
     if (!monitor || frameCount <= 0) return;
     const monitoredFrames = Math.min(frameCount, monitor.length);
     for (let frame = 0; frame < monitoredFrames; frame += 1) {
+      if (this.captureOnly && (!this.armed || currentFrame + frame < this.startFrame
+        || currentFrame + frame >= this.endFrameExclusive)) continue;
       let sample = 0;
       for (const channel of input) sample += channel[frame] ?? 0;
       monitor[frame] = sample / input.length;
@@ -296,7 +317,7 @@ class MicrophoneCaptureProcessor extends AudioWorkletProcessor {
     this.endContextFrameExclusive = captureEndFrame;
 
     if (captureEndFrame === this.endFrameExclusive) {
-      this.finish('duration-limit');
+      this.finish(this.punchedOut ? 'manual' : 'duration-limit');
     }
     return !this.stopped;
   }

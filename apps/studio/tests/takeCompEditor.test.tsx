@@ -19,6 +19,7 @@ const hooks = vi.hoisted(() => ({
 }));
 
 const actionMocks = vi.hoisted(() => ({
+  flatten: vi.fn(),
   paint: vi.fn(),
   moveBoundary: vi.fn(),
   deleteTake: vi.fn(),
@@ -177,6 +178,7 @@ vi.mock('../src/state/store', () => ({
 }));
 
 vi.mock('../src/state/compingActions', () => ({
+  flattenStudioAudioTakeFolder: actionMocks.flatten,
   paintStudioAudioCompRange: actionMocks.paint,
   moveStudioAudioCompBoundary: actionMocks.moveBoundary,
   deleteStudioUnusedAudioTake: actionMocks.deleteTake,
@@ -682,4 +684,22 @@ describe('TakeCompEditor', () => {
       ),
     ).toContain('現在読み込めません');
   });
+});
+
+it('confirms against the original project and announces stale changes', () => {
+  const original = storeMock.state.project;
+  button(renderEditor(), '仕上がりをクリップにする').props.onClick?.();
+  expect(actionMocks.flatten).not.toHaveBeenCalled();
+  storeMock.state.project = makeProject();
+  actionMocks.flatten.mockReturnValue({ ok: false, code: 'commit-rejected' });
+  button(renderEditor(), 'クリップに変換する').props.onClick?.();
+  expect(actionMocks.flatten.mock.calls[0]?.[0]).toBe(original);
+  expect(textContent(renderEditor())).toContain('error:commit-rejected');
+});
+
+it('snaps subpixel pointer drift near a beat line and leaves other fractions intact', () => {
+  takeLane(renderEditor(), 'take-b').props.onPointerDown?.(pointerEvent(30));
+  takeLane(renderEditor(), 'take-b').props.onPointerMove?.(pointerEvent(75.4));
+  const preview = findElement(renderEditor(), element => element.props['data-preview-start'] === '1.2');
+  expect(preview?.props['data-preview-end']).toBe('3');
 });

@@ -1,3 +1,4 @@
+import { ChunkedPcm16Recorder } from '../src/audio/streamingRecording';
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   appendAudioTrackClip,
@@ -7,6 +8,8 @@ import {
   createRecordedAudioTakeFolder,
   findClip,
   inspectAudioPunchTarget,
+  MAX_AUDIO_ASSETS,
+  MAX_CLIPS_PER_TRACK,
   splitAudioClip,
   type AudioClip,
   type Project,
@@ -2656,4 +2659,213 @@ describe('Studio Audio Clip commands', () => {
     expect(clips.find((clip) => clip.id === duplicated.clipId)?.audioWarp?.pitchRegions[0]
       ?.targetPitchCents).toBe(6_800);
   });
+});
+
+it.each([
+  { beats: 122, freeAssets: 1, freeClips: 2, error: 'audio-asset-limit' },
+  { beats: 122, freeAssets: 2, freeClips: 1, error: 'clip-limit' },
+  { beats: 122, freeAssets: 1, freeClips: 1, startBeat: 2 },
+  { beats: 1_204, freeAssets: 10, freeClips: 10 },
+  { beats: 1_204, freeAssets: 9, freeClips: 10, error: 'audio-asset-limit' },
+])('checks streaming capacity before recording with %o', async ({
+  beats, freeAssets, freeClips, error, startBeat = 0,
+}) => {
+  const { result } = await importFixture();
+  const { project, transport } = useStore.getState();
+  const track = project.tracks.find(t => t.id === result.trackId)!;
+  const clips = Array.from({ length: MAX_CLIPS_PER_TRACK - freeClips }, (_, i) => ({
+    ...track.clips[0]!, id: `stream-clip-${i}`,
+  }));
+  useStore.setState({
+    transport: { ...transport, positionBeat: startBeat },
+    project: {
+      ...project, bpm: 120, lengthBeats: beats,
+      tempoMap: [{ ...project.tempoMap[0]!, bpm: 120 }],
+      audioAssets: [
+        ...project.audioAssets,
+        ...Array.from({ length: MAX_AUDIO_ASSETS - freeAssets - project.audioAssets.length },
+          (_, i) => punchFixtureAsset(String(i))),
+      ],
+      tracks: project.tracks.map(t => t === track ? { ...t, clips } : t),
+    },
+  });
+  const owner = actions.beginStudioAudioTrackRecording({
+    streaming: true, target: { kind: 'existing-audio-track', trackId: track.id },
+  });
+  if (owner.ok) actions.discardStudioAudioTrackRecording(owner.handle);
+  if (error) expect(owner).toEqual({ ok: false, code: error });
+  else expect(owner.ok).toBe(true);
+});
+
+it('reserves streaming memory exactly and rejects one byte over the shared ceiling', () => {
+  getAudioAssetPlaybackCache().clearUnused();
+  const needed = actions.streamingReservationBytes(48000, 0);
+  const other = reserveHeavyAudioResources(MAX_HEAVY_AUDIO_RESOURCE_BYTES - needed + 1);
+  const owner = actions.beginStudioAudioTrackRecording({ streaming: true });
+  if (!owner.ok) throw new Error(owner.code);
+  try {
+    expect(actions.reserveStreamingRecording(owner.handle, 48000)).toBe(false);
+    other.resize(other.bytes - 1);
+    expect(actions.reserveStreamingRecording(owner.handle, 48000)).toBe(true);
+    expect(getReservedHeavyAudioResourceBytes()).toBe(MAX_HEAVY_AUDIO_RESOURCE_BYTES);
+  } finally {
+    actions.discardStudioAudioTrackRecording(owner.handle);
+    other.release();
+  }
+  expect(getReservedHeavyAudioResourceBytes()).toBe(0);
+});
+
+it.each(['success', 'wrong receipt', 'cancel'] as const)('adopts all long windows together or none on %s', async outcome => {
+  useStore.getState().setBpm(20);
+  useStore.getState().setRecordingLatencyCompensationMode('off');
+  const initial = useStore.getState();
+  const owner = actions.beginStudioAudioTrackRecording({ streaming: true });
+  if (!owner.ok) throw new Error(owner.code);
+  const rate = 48000;
+  expect(actions.reserveStreamingRecording(owner.handle, rate)).toBe(true);
+  const requestId = initial.startAudioRecordingPlayback(owner.handle.operationId, owner.startBeat)!;
+  initial.confirmPlaybackStarted(requestId);
+  expect(actions.bindStudioAudioTrackRecordingToPlayback(owner.handle, {
+    requestId, contextGeneration: 1, anchorBeat: owner.startBeat, anchorContextFrame: 0,
+    context: { sampleRate: rate } as AudioContext, sampleRate: rate,
+    projectSnapshot: initial.project, tempo: { beatToSeconds: beat => beat * 3, secondsToBeat: seconds => seconds / 3 },
+  })).toBe(true);
+  initial.stop();
+  const streaming = new ChunkedPcm16Recorder();
+  const block = new Float32Array(rate).fill(0.25);
+  for (let i = 0; i < 61; i++) streaming.appendFloat32(block);
+  const length = streaming.recordedFrames;
+  const repository = new MemoryAudioAssetRepository();
+  const persist = repository.store.bind(repository);
+  const abort = new AbortController();
+  let saves = 0;
+  repository.store = async request => {
+    const receipt = await persist(request);
+    if (++saves === 2) {
+      if (outcome === 'wrong receipt') return { ...receipt, byteLength: receipt.byteLength + 1 };
+      if (outcome === 'cancel') {
+        abort.abort();
+        await Promise.resolve();
+        expect(getReservedHeavyAudioResourceBytes()).toBeGreaterThan(0);
+      }
+    }
+    return receipt;
+  };
+  const result = await actions.recordStudioAudioTrack({
+    recordingHandle: owner.handle, signal: abort.signal,
+    capture: { ...microphoneCaptureShape(1), length, streaming,
+      endContextFrameExclusive: length, durationSeconds: 61 },
+  }, { repository, createAudioBuffer: c => audioBufferShape(c.length, c.sampleRate) });
+  expect(saves).toBe(2);
+  expect(getReservedHeavyAudioResourceBytes()).toBe(0);
+  const after = useStore.getState();
+  if (outcome === 'success') {
+    if (!result.ok) throw new Error(result.code);
+    expect(after.project.audioAssets).toHaveLength(2);
+    expect(after.past).toHaveLength(initial.past.length + 1);
+    const clips = after.project.tracks.find(t => t.id === result.trackId)!.clips;
+    expect(clips[0]!.startBeat + clips[0]!.lengthBeats).toBe(clips[1]!.startBeat);
+    after.undo();
+    expect(useStore.getState().project.audioAssets).toEqual(initial.project.audioAssets);
+  } else {
+    expect(result.ok).toBe(false);
+    expect(after.project).toBe(initial.project);
+    expect(after.past).toBe(initial.past);
+    expect(after.saveState.revision).toBe(initial.saveState.revision);
+    expect(after.editor).toEqual(initial.editor);
+  }
+});
+
+it.each(['finish', 'interrupt', 'too-short', 'receipt', 'cancel'] as const)(
+  'Quick Punch fences the original playback and one atomic edit on %s', async outcome => {
+    const playback = await import('../src/audio/playback');
+    const engine = await import('../src/audio/engine');
+    const { result: target } = await importFixture();
+    const state = useStore.getState();
+    state.setAudioTrackArmed(target.trackId);
+    state.setRecordingLatencyCompensationMode('off');
+    state.setRecordingLatencyAdjustmentMs(50);
+    const context = { sampleRate: 48000, state: 'running' } as AudioContext;
+    const requestId = state.transport.playbackRequestId + 1;
+    useStore.setState({ transport: { ...state.transport, phase: 'playing', isPlaying: true, playbackRequestId: requestId } });
+    const before = useStore.getState();
+    const clock = vi.spyOn(playback, 'currentQuickPunchClock').mockReturnValue({
+      context, contextGeneration: 1, sampleRate: 48000, anchorBeat: 0, anchorContextFrame: 0,
+      tempo: { beatToSeconds: b => b / 2, secondsToBeat: s => s * 2 },
+      requestId, projectSnapshot: before.project,
+    });
+    const generation = vi.spyOn(engine.getAudioEngine(), 'contextGeneration', 'get').mockReturnValue(1);
+    const controller = new AbortController();
+    try {
+      const owner = actions.beginStudioAudioTrackRecording({
+        target: { kind: 'existing-audio-track', trackId: target.trackId }, quickPunch: true,
+      });
+      if (!owner.ok) throw new Error(owner.code);
+      expect(actions.bindQuickPunch(owner.handle, context, 1, null)).toBe(2400);
+      const repository = new MemoryAudioAssetRepository();
+      const persist = repository.store.bind(repository);
+      const store = vi.spyOn(repository, 'store').mockImplementation(async request => {
+        const receipt = await persist(request);
+        return outcome === 'receipt' ? { ...receipt, checksumSha256: '0'.repeat(64) } : receipt;
+      });
+      const length = outcome === 'too-short' ? 26399 : 50400;
+      const saving = actions.recordStudioAudioTrack({
+        recordingHandle: owner.handle, signal: controller.signal,
+        capture: { ...microphoneCaptureShape(length), firstContextFrame: 144000,
+          endContextFrameExclusive: 144000 + length },
+      }, { repository, createAudioBuffer: capture => audioBufferShape(capture.length, 48000) });
+      if (outcome !== 'too-short') await vi.waitFor(() => expect(store).toHaveBeenCalledOnce());
+      expect(useStore.getState().transport.playbackRequestId).toBe(requestId);
+      expect(useStore.getState().project).toBe(before.project);
+      if (outcome === 'finish') before.finishPlayback(requestId);
+      if (outcome === 'interrupt') before.interruptPlayback(requestId);
+      if (outcome === 'cancel') controller.abort();
+      const result = await saving;
+      const after = useStore.getState();
+      if (outcome === 'finish') {
+        expect(result.ok).toBe(true);
+        expect(after.project.tracks.find(t => t.id === target.trackId)?.clips.at(-1))
+          .toMatchObject({ startBeat: 6, lengthBeats: 2, sourceFrameCount: 48000 });
+        expect(after.past.length).toBe(before.past.length + 1);
+        after.undo();
+        expect(useStore.getState().project.audioAssets).toEqual(before.project.audioAssets);
+      } else {
+        expect(result.ok).toBe(false);
+        expect(after.project).toBe(before.project);
+        expect(after.past).toBe(before.past);
+        expect(after.saveState.revision).toBe(before.saveState.revision);
+        expect(after.editor).toEqual(before.editor);
+      }
+    } finally {
+      controller.abort();
+      clock.mockRestore();
+      generation.mockRestore();
+      useStore.getState().stop();
+    }
+  },
+);
+
+it('uses the same estimated output latency across Worklet preparation and cycle binding', () => {
+  const state = useStore.getState();
+  state.setLoopRange(4, 8);
+  const owner = actions.beginStudioAudioTrackRecording({ cyclePassCount: 2 });
+  if (!owner.ok || !owner.cycle) throw new Error('Cycle not armed');
+  try {
+    const outputLatency = vi.fn().mockReturnValueOnce(0.072).mockReturnValue(0.080);
+    const context = { sampleRate: 44100, baseLatency: 0, get outputLatency() { return outputLatency(); } } as AudioContext;
+    expect(actions.prepareStudioAudioTrackCycleCapture(owner.handle, {
+      context, contextGeneration: 1, inputLatencySeconds: null,
+    }).ok).toBe(true);
+    const requestId = state.startAudioRecordingPlayback(owner.handle.operationId, owner.startBeat, owner.cycle)!;
+    state.confirmPlaybackStarted(requestId);
+    expect(actions.bindStudioAudioTrackRecordingToPlayback(owner.handle, {
+      requestId, context, contextGeneration: 1, sampleRate: context.sampleRate,
+      anchorBeat: 4, anchorContextFrame: 200000, cycle: owner.cycle, cycleEndBeat: 12,
+      projectSnapshot: state.project, tempo: { beatToSeconds: b => b / 2, secondsToBeat: s => s * 2 },
+    })).toBe(true);
+    expect(outputLatency).toHaveBeenCalledOnce();
+  } finally {
+    state.stop();
+    actions.discardStudioAudioTrackRecording(owner.handle);
+  }
 });

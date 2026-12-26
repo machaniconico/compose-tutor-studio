@@ -1497,6 +1497,24 @@ export function startSynchronizedRecordingPlayback(
   });
 }
 
+/** Snapshot the live transport anchor without scheduling another playback request. */
+export function currentQuickPunchClock(): SynchronizedRecordingPlaybackClock | null {
+  const session = bridge.controller?.activeSession;
+  const state = useStore.getState();
+  const engine = getAudioEngine();
+  const context = engine.audioContext;
+  if (!session || !context || context.state !== 'running' || session.loop
+    || state.transport.phase !== 'playing' || state.transport.loopEnabled || state.transport.punchEnabled
+    || session.scheduleProject !== state.project || session.requestId !== state.transport.playbackRequestId
+    || session.contextGeneration !== engine.contextGeneration) return null;
+  return {
+    context, sampleRate: context.sampleRate, contextGeneration: session.contextGeneration,
+    anchorContextFrame: Math.round(session.anchorTime * context.sampleRate),
+    anchorBeat: session.anchorBeat, tempo: session.tempo, requestId: session.requestId,
+    projectSnapshot: state.project,
+  };
+}
+
 /** Stop only the exact synchronized playback generation named by the caller. */
 export function stopSynchronizedRecordingPlayback(requestId: number): boolean {
   if (!Number.isSafeInteger(requestId) || requestId < 0) return false;

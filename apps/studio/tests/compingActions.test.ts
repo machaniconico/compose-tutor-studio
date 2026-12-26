@@ -408,3 +408,33 @@ describe('studio Audio comping commands', () => {
     ).toEqual(['short-matching-sibling']);
   });
 });
+
+it('rejects stale and unavailable comps then flattens once, retaining position, assets and IDs', async () => {
+  const track = useStore.getState().project.tracks.find(t => t.type === 'audio')!;
+  const grouped = actions.groupStudioAudioClipsIntoTakeFolder(track.clips.map(c => c.id));
+  if (!grouped.ok) throw new Error(grouped.code);
+  await useStore.getState().flushPendingSave();
+  const snapshot = useStore.getState().project;
+  const folder = snapshot.audioTakeFolders[0]!;
+  useStore.setState({
+    transport: { ...useStore.getState().transport, phase: 'playing', isPlaying: true, positionBeat: 2 },
+    audioAssetIssues: { [folder.takes[1]!.audioAssetId]: 'missing' },
+  });
+  const before = useStore.getState();
+  expect(actions.flattenStudioAudioTakeFolder(snapshot, folder.id).ok).toBe(false);
+  useStore.setState({ audioAssetIssues: {} });
+  expect(actions.flattenStudioAudioTakeFolder({ ...snapshot }, folder.id).ok).toBe(false);
+  expect(useStore.getState().past).toBe(before.past);
+  expect(useStore.getState().transport).toBe(before.transport);
+  expect(useStore.getState().editor).toBe(before.editor);
+  expect(actions.flattenStudioAudioTakeFolder(snapshot, folder.id).ok).toBe(true);
+  const after = useStore.getState();
+  expect(after.transport).toMatchObject({ phase: 'stopped', positionBeat: 2 });
+  expect(after.project.audioAssets).toEqual(snapshot.audioAssets);
+  expect(after.past).toHaveLength(before.past.length + 1);
+  expect(after.editor.selectedClipId).toBe(after.project.tracks.find(t => t.id === track.id)!.clips[0]!.id);
+  after.undo();
+  expect(useStore.getState().project.audioTakeFolders).toEqual([folder]);
+  useStore.getState().redo();
+  expect(useStore.getState().project.tracks).toEqual(after.project.tracks);
+});

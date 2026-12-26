@@ -412,6 +412,7 @@ export type StoreState = {
   applyVerifiedRecordingAudioAssetAddition: (
     addition: VerifiedRecordingAudioAssetAddition,
   ) => boolean;
+  applyVerifiedRecordingSequence: (steps: readonly VerifiedRecordingAudioAssetAddition[]) => boolean;
   /** Commit one complete cycle-recording take folder against its frozen snapshot. */
   applyVerifiedCycleRecordingAddition: (
     addition: VerifiedCycleRecordingAddition,
@@ -3043,6 +3044,20 @@ export function createStudioStore(
           expectedSnapshot: addition.expectedSnapshot,
         },
       );
+    },
+    applyVerifiedRecordingSequence: (steps) => {
+      const state = get();
+      const operationId = state.audioRecordingOperationId;
+      if (operationId === null || !steps.length || steps.length > 10) return false;
+      let current = state.project;
+      const ids: string[] = [];
+      for (const step of steps) {
+        if (step.operationId !== operationId || step.expectedSnapshot !== current
+          || !isVerifiedRecordingAudioAssetAddition(current, step.nextProject, step.verifiedAudioAssetId)) return false;
+        ids.push(step.verifiedAudioAssetId);
+        current = step.nextProject;
+      }
+      return commitProject(current, ids.length === 1 ? ids[0]! : ids, { operationId, expectedSnapshot: state.project });
     },
     applyVerifiedCycleRecordingAddition: (addition) => {
       const state = get();

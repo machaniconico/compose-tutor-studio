@@ -481,7 +481,7 @@ describe('AudioTrackRecordingDialog interaction boundaries', () => {
 
   it('passes an explicit monitor opt-in to microphone capture', async () => {
     microphoneMocks.start.mockReturnValue(new Promise(() => undefined));
-    const tree = renderDialog('idle', [], new Map([[1, true]]));
+    const tree = renderDialog('idle', [], new Map([[1, 'always']]));
 
     button(tree, '録音を開始').props.onClick?.();
     await Promise.resolve();

@@ -1,3 +1,5 @@
+import { getAudioEngine } from '../audio/engine';
+import { recordingWindows, QuickPunchController, MAX_STREAMING_RECORDING_SECONDS } from '../audio/streamingRecording';
 import { beginAudioAssetActivity } from '../platform/audioAssetActivity';
 import {
   appendAudioTrackClip,
@@ -34,6 +36,8 @@ import {
   SPLIT_CLIP_MESSAGES,
   type SplitClipFailure,
   compileMusicalTime,
+  beatToSecondsAt,
+  secondsToBeatAt,
   secondsBetweenBeats,
   MAX_AUDIO_ASSETS,
   MAX_AUDIO_TAKE_FOLDERS,
@@ -48,9 +52,11 @@ import {
   type CanonicalAudioAssetResult,
   type CanonicalAudioResampleJob,
 } from '../audio/canonicalAudioAsset';
-import { getAudioAssetPlaybackCache } from '../audio/audioAssetResolver';
+import { estimateAudioWarpResourcePeakBytes } from '../audio/audioClipBuffers';
+import { assertProjectAudioAssetCombinedResourceBudget, getAudioAssetPlaybackCache } from '../audio/audioAssetResolver';
 import { MASTER_LIMITER_LOOKAHEAD_SECONDS } from '../audio/masterBus';
 import {
+  currentQuickPunchClock,
   stopRuntimePlaybackAudio,
   type SynchronizedRecordingPlaybackClock,
 } from '../audio/playback';
@@ -97,6 +103,7 @@ import { reserveMicrophoneCaptureResources } from '../audio/microphoneCaptureRes
 import {
   AudioAssetRepositoryError,
   MAX_AUDIO_ASSET_BYTES,
+  sha256AudioAsset,
   storeAudioAssetBytes,
   type AudioAssetRepository,
   type AudioAssetStoreReceipt,
@@ -191,6 +198,8 @@ export type BeginStudioAudioTrackRecordingOptions = Readonly<{
   target?: StudioAudioTrackRecordingTarget;
   /** Omit for the existing one-shot path. Requires an enabled explicit loop. */
   cyclePassCount?: number;
+  quickPunch?: boolean;
+  streaming?: boolean;
 }>;
 
 export type RecordStudioAudioTrackDependencies = Readonly<{
@@ -374,6 +383,10 @@ type PreparedStudioAudioPunchRecording = Readonly<{
 }>;
 
 type StudioAudioTrackRecordingOwnership = {
+  quick: SynchronizedRecordingPlaybackClock | null;
+  streaming: boolean;
+  streamingRate?: number;
+  preparedPlaybackLatencySeconds?: number;
   lease: AudioTrackImportLease;
   snapshot: Project;
   operationId: number;
@@ -537,13 +550,9 @@ function recordingTargetPreflight(
   target: StudioAudioTrackRecordingTarget,
   options: Readonly<{
     audioAssetCount: number;
-    createsClip: boolean;
+    clipCount: number;
     createsTakeFolder: boolean;
-  }> = {
-    audioAssetCount: 1,
-    createsClip: true,
-    createsTakeFolder: false,
-  },
+  }>,
 ): BeginStudioAudioTrackRecordingFailure | null {
   if (
     !Number.isSafeInteger(options.audioAssetCount)
@@ -563,7 +572,7 @@ function recordingTargetPreflight(
   const track = project.tracks.find((candidate) => candidate.id === target.trackId);
   if (!track) return { ok: false, code: 'track-not-found' };
   if (track.type !== 'audio') return { ok: false, code: 'unsupported-track-type' };
-  return options.createsClip && track.clips.length >= MAX_CLIPS_PER_TRACK
+  return track.clips.length + options.clipCount > MAX_CLIPS_PER_TRACK
     ? { ok: false, code: 'clip-limit' }
     : null;
 }
@@ -711,6 +720,12 @@ export function beginStudioAudioTrackRecording(
           ? { trackName: requestedTarget.trackName }
           : {}),
       });
+  const quick = options.quickPunch ? currentQuickPunchClock() : null;
+  if (options.quickPunch && (!quick || target.kind !== 'existing-audio-track'
+    || target.trackId !== state.armedAudioTrackId || options.cyclePassCount !== undefined
+    || options.streaming)) return { ok: false, code: 'punch-target-ineligible' };
+  if (options.streaming && (state.transport.loopEnabled || state.transport.punchEnabled
+    || options.cyclePassCount !== undefined)) return { ok: false, code: 'cycle-recording-invalid' };
   let cycle: StudioAudioCycleRecording | null = null;
   let punch: StudioAudioPunchRecording | null = null;
   let startBeat: number;
@@ -748,36 +763,7 @@ export function beginStudioAudioTrackRecording(
       ) {
         return { ok: false, code: 'punch-recording-invalid' };
       }
-      const eligibility = inspectAudioPunchTarget(snapshot, {
-        trackId: target.trackId,
-        punchInBeat,
-        punchOutBeat,
-      });
-      if (!eligibility.ok) {
-        return { ok: false, code: 'punch-target-ineligible' };
-      }
-      const targetTrack = snapshot.tracks.find(
-        (candidate) => candidate.id === target.trackId && candidate.type === 'audio',
-      );
-      const requiredSourceAssetIds = eligibility.mode === 'created-folder'
-        ? targetTrack?.clips.flatMap((clip) => (
-            clip.id === eligibility.sourceClipId
-              && clip.type === 'audio'
-              && typeof clip.audioAssetId === 'string'
-              ? [clip.audioAssetId]
-              : []
-          )) ?? []
-        : eligibility.mode === 'appended-folder'
-          ? snapshot.audioTakeFolders.find(
-              (folder) => folder.id === eligibility.folderId,
-            )?.takes.map((take) => take.audioAssetId) ?? []
-          : [];
-      if (
-        (eligibility.mode !== 'empty-window' && requiredSourceAssetIds.length === 0)
-        || requiredSourceAssetIds.some(
-          (audioAssetId) => state.audioAssetIssues[audioAssetId] !== undefined,
-        )
-      ) {
+      if (!punchEligible(snapshot, target.trackId, punchInBeat, punchOutBeat)) {
         return { ok: false, code: 'punch-target-ineligible' };
       }
       punch = Object.freeze({
@@ -789,7 +775,7 @@ export function beginStudioAudioTrackRecording(
       });
       startBeat = playbackStartBeat;
     } else {
-      startBeat = state.transport.positionBeat;
+      startBeat = quick?.anchorBeat ?? state.transport.positionBeat;
     }
   } else {
     const passCount = options.cyclePassCount;
@@ -811,12 +797,6 @@ export function beginStudioAudioTrackRecording(
     cycle = Object.freeze({ loopStartBeat, loopEndBeat, passCount });
     startBeat = loopStartBeat;
   }
-  const preflight = recordingTargetPreflight(snapshot, target, {
-    audioAssetCount: cycle?.passCount ?? 1,
-    createsClip: cycle === null && punch === null,
-    createsTakeFolder: cycle !== null,
-  });
-  if (preflight) return preflight;
   try {
     const musicalTime = compileMusicalTime(snapshot);
     const availableSeconds = punch !== null
@@ -869,6 +849,16 @@ export function beginStudioAudioTrackRecording(
             : 'cycle-recording-invalid',
       };
     }
+    const windowCount = options.streaming
+      ? Math.ceil(Math.min(availableSeconds, MAX_STREAMING_RECORDING_SECONDS)
+          / MAX_MICROPHONE_CAPTURE_SECONDS)
+      : 1;
+    const preflight = recordingTargetPreflight(snapshot, target, {
+      audioAssetCount: cycle?.passCount ?? windowCount,
+      clipCount: !quick && cycle === null && punch === null ? windowCount : 0,
+      createsTakeFolder: cycle !== null,
+    });
+    if (preflight) return preflight;
   } catch {
     return {
       ok: false,
@@ -889,10 +879,11 @@ export function beginStudioAudioTrackRecording(
     return { ok: false, code: 'project-busy' };
   }
 
-  const playbackStopped = state.transport.phase !== 'stopped';
+  const playbackStopped = !quick && state.transport.phase !== 'stopped';
   try {
     if (playbackStopped) state.stop();
-    lease.resourceReservation = reserveMicrophoneCaptureResources();
+    lease.resourceReservation = options.streaming
+      ? reserveHeavyAudioResources(0) : reserveMicrophoneCaptureResources();
   } catch (error) {
     state.finishAudioRecordingOperation(operationId);
     finishAudioTrackImportLease(lease);
@@ -907,6 +898,7 @@ export function beginStudioAudioTrackRecording(
     [studioAudioTrackRecordingHandleBrand]: true as const,
   });
   studioAudioTrackRecordingOwnership.set(handle, {
+    quick, streaming: !!options.streaming,
     lease,
     snapshot,
     operationId,
@@ -1011,9 +1003,8 @@ export function prepareStudioAudioTrackCycleCapture(
     }
     automaticLatencySeconds = calibration.latencyFrames / calibration.sampleRate;
   } else if (compensationMode === 'estimated') {
-    automaticLatencySeconds = estimateStudioRecordingPlaybackLatencySeconds(
-      input.context,
-    ) + inputLatencySeconds;
+    ownership.preparedPlaybackLatencySeconds = estimateStudioRecordingPlaybackLatencySeconds(input.context);
+    automaticLatencySeconds = ownership.preparedPlaybackLatencySeconds + inputLatencySeconds;
   } else if (compensationMode === 'off') {
     automaticLatencySeconds = 0;
   } else {
@@ -1108,9 +1099,8 @@ export function prepareStudioAudioTrackPunchCapture(
     }
     automaticLatencySeconds = calibration.latencyFrames / calibration.sampleRate;
   } else if (compensationMode === 'estimated') {
-    automaticLatencySeconds = estimateStudioRecordingPlaybackLatencySeconds(
-      input.context,
-    ) + inputLatencySeconds;
+    ownership.preparedPlaybackLatencySeconds = estimateStudioRecordingPlaybackLatencySeconds(input.context);
+    automaticLatencySeconds = ownership.preparedPlaybackLatencySeconds + inputLatencySeconds;
   } else if (compensationMode === 'off') {
     automaticLatencySeconds = 0;
   } else {
@@ -1176,6 +1166,9 @@ export function bindStudioAudioTrackRecordingToPlayback(
     || state.audioRecordingOperationId !== ownership.operationId
     || state.transport.phase !== 'playing'
     || state.transport.playbackRequestId !== clock.requestId
+    || (ownership.quick && (ownership.quick.requestId !== clock.requestId
+      || ownership.quick.context !== clock.context || ownership.quick.contextGeneration !== clock.contextGeneration
+      || ownership.quick.anchorContextFrame !== clock.anchorContextFrame))
     || clock.projectSnapshot !== ownership.snapshot
     || clock.anchorBeat !== ownership.startBeat
     || clock.context.sampleRate !== clock.sampleRate
@@ -1281,8 +1274,10 @@ export function bindStudioAudioTrackRecordingToPlayback(
   ) {
     return false;
   }
-  const estimatedPlaybackLatencySeconds =
-    estimateStudioRecordingPlaybackLatencySeconds(clock.context);
+  // outputLatency is a moving browser estimate. Verify the exact plan with
+  // the value used to arm the Worklet, even when the estimate has since drifted.
+  const estimatedPlaybackLatencySeconds = ownership.preparedPlaybackLatencySeconds
+    ?? estimateStudioRecordingPlaybackLatencySeconds(clock.context);
   if (ownership.preparedCycle !== null) {
     const automaticLatencySeconds = compensationMode === 'calibrated'
       ? calibration!.latencyFrames / calibration!.sampleRate
@@ -2365,8 +2360,8 @@ async function recordStudioAudioPunchWithLease(
     target.kind !== 'existing-audio-track'
     || punch === null
     || preparedPunch === null
-    || ownership.punchPostrollCompletedRequestId !== synchronization.requestId
-    || input.capture.stopReason !== 'duration-limit'
+    || (!ownership.quick && (ownership.punchPostrollCompletedRequestId !== synchronization.requestId
+      || input.capture.stopReason !== 'duration-limit'))
     || input.capture.contextGeneration !== synchronization.contextGeneration
     || input.capture.sampleRate !== synchronization.sampleRate
     || input.capture.firstContextFrame !== (
@@ -2425,6 +2420,14 @@ async function recordStudioAudioPunchWithLease(
     throwIfCancelled(signal);
     receipt = await storeAudioAssetBytes(repository, canonical.bytes);
     throwIfCancelled(signal);
+    if (ownership.quick) {
+      await verifyRecordingReceipt(receipt, canonical.bytes);
+      if (!await waitForQuickStop(ownership, signal)) {
+        throwIfCancelled(signal);
+        return importFailed('commit-rejected');
+      }
+      throwIfCancelled(signal);
+    }
   } catch (error) {
     return importFailed(recordingErrorCode(error, signal));
   }
@@ -2435,6 +2438,13 @@ async function recordStudioAudioPunchWithLease(
     || latest.project !== snapshot
     || latest.audioRecordingOperationId !== operationId
   ) {
+    return importFailed('commit-rejected');
+  }
+  if (ownership.quick && (latest.transport.phase !== 'stopped'
+    || latest.transport.playbackRequestId !== synchronization.requestId + 1
+    || latest.transport.audioIssue || latest.armedAudioTrackId !== target.trackId
+    || getAudioEngine().contextGeneration !== synchronization.contextGeneration
+    || !punchEligible(snapshot, target.trackId, punch.punchInBeat, punch.punchOutBeat))) {
     return importFailed('commit-rejected');
   }
   const assetId = (dependencies.createAssetId ?? (() => uid('audio-asset')))();
@@ -2736,6 +2746,16 @@ async function recordStudioAudioTrackWithLease(
   ) {
     return importFailed('recording-alignment-failed');
   }
+  if (ownership.streaming || input.capture.streaming) {
+    if (!ownership.streaming || !synchronization) return importFailed('commit-rejected');
+    return recordStreaming(input, dependencies, ownership, synchronization);
+  }
+  if (ownership.quick) {
+    if (!synchronization) return importFailed('commit-rejected');
+    const punchPlan = planQuickPunch(ownership, synchronization, input.capture);
+    if (!punchPlan) return importFailed('punch-target-ineligible');
+    return recordStudioAudioPunchWithLease(input, dependencies, ownership, { ...synchronization, punchPlan });
+  }
   if (synchronization?.cyclePlan !== null && synchronization?.cyclePlan !== undefined) {
     return recordStudioAudioCycleWithLease(
       input,
@@ -2812,12 +2832,7 @@ async function recordStudioAudioTrackWithLease(
       captureSampleRate: input.capture.sampleRate,
       canonicalFrameCount: canonical.frameCount,
       canonicalSampleRate: canonical.sampleRate,
-      automaticEstimatedLatencySeconds:
-        synchronization.compensationMode === 'calibrated'
-          ? synchronization.calibratedRoundTripLatencySeconds ?? Number.NaN
-          : synchronization.compensationMode === 'estimated'
-            ? synchronization.estimatedPlaybackLatencySeconds + inputLatencySeconds
-            : 0,
+      automaticEstimatedLatencySeconds: automaticLatency(synchronization, inputLatencySeconds),
       manualOffsetMilliseconds: synchronization.manualAdjustmentMs,
     });
     if (!planned.ok) return importFailed('recording-alignment-failed');
@@ -3147,5 +3162,258 @@ export function studioAudioActionErrorMessage(code: StudioAudioActionErrorCode):
       return '処理中にプロジェクトが変わったため反映しませんでした。音声素材を選び直してください。';
     default:
       return 'オーディオクリップを変更できませんでした。現在の内容は保持されています。';
+  }
+}
+
+function punchEligible(snapshot: Project, trackId: string, punchInBeat: number, punchOutBeat: number) {
+  const state = useStore.getState();
+  const eligibility = inspectAudioPunchTarget(snapshot, {
+    trackId,
+    punchInBeat,
+    punchOutBeat,
+  });
+  if (!eligibility.ok) {
+    return false;
+  }
+  const targetTrack = snapshot.tracks.find(
+    (candidate) => candidate.id === trackId && candidate.type === 'audio',
+  );
+  const requiredSourceAssetIds = eligibility.mode === 'created-folder'
+    ? targetTrack?.clips.flatMap((clip) => (
+        clip.id === eligibility.sourceClipId
+          && clip.type === 'audio'
+          && typeof clip.audioAssetId === 'string'
+          ? [clip.audioAssetId]
+          : []
+      )) ?? []
+    : eligibility.mode === 'appended-folder'
+      ? snapshot.audioTakeFolders.find(
+          (folder) => folder.id === eligibility.folderId,
+        )?.takes.map((take) => take.audioAssetId) ?? []
+      : [];
+  if (
+    (eligibility.mode !== 'empty-window' && requiredSourceAssetIds.length === 0)
+    || requiredSourceAssetIds.some(
+      (audioAssetId) => state.audioAssetIssues[audioAssetId] !== undefined,
+    )
+  ) {
+    return false;
+  }
+  return true;
+}
+
+function automaticLatency(sync: StudioAudioTrackRecordingSynchronization, input: number | null) {
+  return sync.compensationMode === 'calibrated'
+    ? sync.calibratedRoundTripLatencySeconds ?? Number.NaN
+    : sync.compensationMode === 'estimated'
+      ? sync.estimatedPlaybackLatencySeconds + finiteNonNegativeLatency(input) : 0;
+}
+
+function quickLatency(sync: StudioAudioTrackRecordingSynchronization, input: number | null) {
+  return automaticLatency(sync, input) + sync.manualAdjustmentMs / 1000;
+}
+
+export function bindQuickPunch(handle: StudioAudioTrackRecordingHandle, context: AudioContext,
+  generation: number, inputLatency: number | null): number {
+  const owner = studioAudioTrackRecordingOwnership.get(handle);
+  const clock = currentQuickPunchClock();
+  if (!owner?.quick || !clock || clock.context !== context || clock.contextGeneration !== generation
+    || !bindStudioAudioTrackRecordingToPlayback(handle, clock) || !owner.synchronization) {
+    throw new Error('Playback changed');
+  }
+  return Math.max(0, Math.round(quickLatency(owner.synchronization, inputLatency) * clock.sampleRate));
+}
+
+function planQuickPunch(owner: StudioAudioTrackRecordingOwnership,
+  sync: StudioAudioTrackRecordingSynchronization, capture: MicrophonePcmCapture) {
+  if (!owner.quick || owner.target.kind !== 'existing-audio-track' || capture.stopReason !== 'manual') return null;
+  const latency = quickLatency(sync, capture.inputLatencySeconds);
+  const tail = Math.max(0, Math.round(latency * sync.sampleRate));
+  if (capture.length - tail < MIN_MICROPHONE_CAPTURE_SECONDS * sync.sampleRate
+    || capture.length > MAX_MICROPHONE_CAPTURE_SECONDS * sync.sampleRate
+    || capture.firstContextFrame < sync.anchorContextFrame) return null;
+  const time = compileMusicalTime(owner.snapshot);
+  const anchor = beatToSecondsAt(time, sync.anchorBeat);
+  const beat = (frame: number) => secondsToBeatAt(time, anchor + (frame - sync.anchorContextFrame) / sync.sampleRate);
+  const controller = new QuickPunchController();
+  if (!controller.punchIn(beat(capture.firstContextFrame))) return null;
+  const span = controller.punchOut(beat(capture.endContextFrameExclusive - tail));
+  if (!span || !punchEligible(owner.snapshot, owner.target.trackId, span.punchInBeat, span.punchOutBeat)) return null;
+  const punch = { ...span, targetTrackId: owner.target.trackId,
+    playbackStartBeat: sync.anchorBeat, playbackEndBeat: span.punchOutBeat };
+  const planned = planPunchRecording({ ...punch, musicalTime: time, sampleRate: sync.sampleRate,
+    latencyCompensationSeconds: latency });
+  if (!planned.ok) return null;
+  owner.punch = punch;
+  owner.preparedPunch = { plan: planned.plan, contextGeneration: sync.contextGeneration,
+    inputLatencySeconds: finiteNonNegativeLatency(capture.inputLatencySeconds) };
+  return planned.plan;
+}
+
+function waitForQuickStop(owner: StudioAudioTrackRecordingOwnership, signal: AbortSignal): Promise<boolean> {
+  return new Promise(resolve => {
+    const finish = (ok: boolean) => {
+      unsubscribe();
+      signal.removeEventListener('abort', abort);
+      resolve(ok);
+    };
+    const abort = () => finish(false);
+    const check = () => {
+      const state = useStore.getState();
+      const clock = owner.quick!;
+      const transport = state.transport;
+      if (signal.aborted || state.project !== owner.snapshot || state.audioRecordingOperationId !== owner.operationId
+        || owner.target.kind !== 'existing-audio-track' || state.armedAudioTrackId !== owner.target.trackId
+        || getAudioEngine().contextGeneration !== clock.contextGeneration || clock.context.state !== 'running'
+        || transport.audioIssue || transport.loopEnabled || transport.punchEnabled) return finish(false);
+      if (transport.phase === 'stopped') return finish(transport.playbackRequestId === clock.requestId + 1);
+      if (transport.phase !== 'playing' || transport.playbackRequestId !== clock.requestId) finish(false);
+    };
+    const unsubscribe = useStore.subscribe(check);
+    signal.addEventListener('abort', abort);
+    check();
+  });
+}
+
+async function verifyRecordingReceipt(receipt: AudioAssetStoreReceipt, bytes: Uint8Array) {
+  if (receipt.byteLength !== bytes.byteLength || typeof receipt.deduplicated !== 'boolean'
+    || receipt.checksumSha256 !== await sha256AudioAsset(bytes)) {
+    throw new AudioAssetRepositoryError('checksum-mismatch');
+  }
+}
+
+export function streamingReservationBytes(rate: number, cacheBytes: number): number {
+  const window = planStudioAudioRecordingResources({
+    numberOfChannels: 1, sampleRate: rate, length: rate * MAX_MICROPHONE_CAPTURE_SECONDS,
+    durationSeconds: MAX_MICROPHONE_CAPTURE_SECONDS,
+  });
+  // The existing window estimate includes input blocks, float conversion,
+  // AudioBuffer, optional resampling, and eight concurrent WAV copies.
+  return checkedHeavyAudioResourceTotal([
+    rate * MAX_STREAMING_RECORDING_SECONDS * Int16Array.BYTES_PER_ELEMENT,
+    window.peakBytes, cacheBytes,
+  ]);
+}
+
+export function reserveStreamingRecording(handle: StudioAudioTrackRecordingHandle, rate: number): boolean {
+  const owner = studioAudioTrackRecordingOwnership.get(handle);
+  if (!owner?.streaming || owner.streamingRate || owner.finalizing || !owner.lease.resourceReservation) return false;
+  try {
+    const cache = getAudioAssetPlaybackCache();
+    cache.clearUnused();
+    const warp = estimateAudioWarpResourcePeakBytes(owner.snapshot);
+    const playback = assertProjectAudioAssetCombinedResourceBudget(owner.snapshot, rate,
+      cache.retainedDecodedBytes, warp.estimatedPeakBytes);
+    const peak = Math.max(cache.retainedDecodedBytes, playback.estimatedPeakBytes - warp.retainedDerivedBytes);
+    owner.lease.resourceReservation.resize(streamingReservationBytes(rate, peak));
+    owner.streamingRate = rate;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+// Transfer the playback portion to the existing runtime reservation before decode.
+// Once armed, replace that temporary peak with the actual retained cache size.
+export function updateStreamingReservation(handle: StudioAudioTrackRecordingHandle, decoded: boolean) {
+  const owner = studioAudioTrackRecordingOwnership.get(handle);
+  if (!owner?.streamingRate || !owner.lease.resourceReservation) throw new AudioResourceReservationError();
+  owner.lease.resourceReservation.resize(streamingReservationBytes(owner.streamingRate,
+    decoded ? getAudioAssetPlaybackCache().retainedDecodedBytes : 0));
+}
+
+async function recordStreaming(input: RecordStudioAudioTrackInput, deps: RecordStudioAudioTrackDependencies,
+  owner: StudioAudioTrackRecordingOwnership, sync: StudioAudioTrackRecordingSynchronization,
+): Promise<RecordStudioAudioTrackResult> {
+  const { capture } = input;
+  const { streaming, sampleRate } = capture;
+  const { snapshot, operationId, target, lease } = owner;
+  if (!streaming || streaming.recordedFrames !== capture.length || streaming.sampleRate !== sampleRate
+    || owner.streamingRate !== sampleRate || capture.numberOfChannels !== 1
+    || capture.firstContextFrame !== sync.anchorContextFrame) return importFailed('recording-alignment-failed');
+  const signal = input.signal ?? new AbortController().signal;
+  const time = compileMusicalTime(snapshot);
+  const steps = [];
+  let current = snapshot;
+  let trackId = target.kind === 'existing-audio-track' ? target.trackId : undefined;
+  let firstClipId = '';
+  let deduplicated = false;
+  try {
+    const windows = recordingWindows(capture.length, sampleRate);
+    const placement = planSynchronizedRecordingPlacement({
+      musicalTime: time, playbackAnchorBeat: sync.anchorBeat, playbackAnchorFrame: sync.anchorContextFrame,
+      captureFirstFrame: capture.firstContextFrame, captureFrameCount: capture.length,
+      captureSampleRate: sampleRate, canonicalSampleRate: CANONICAL_SAMPLE_RATE,
+      canonicalFrameCount: Math.round(capture.length * CANONICAL_SAMPLE_RATE / sampleRate),
+      automaticEstimatedLatencySeconds: automaticLatency(sync, capture.inputLatencySeconds),
+      manualOffsetMilliseconds: sync.manualAdjustmentMs,
+    });
+    if (!placement.ok) return importFailed('recording-alignment-failed');
+    const { placedStartSeconds, sourceStartFrame: trim } = placement.placement;
+    const beatAt = (frame: number) => secondsToBeatAt(time,
+      placedStartSeconds + (frame - trim) / CANONICAL_SAMPLE_RATE);
+    const cache = getAudioAssetPlaybackCache();
+    cache.clearUnused();
+    lease.resourceReservation!.resize(streamingReservationBytes(sampleRate, cache.retainedDecodedBytes));
+    for (const { start, length } of windows) {
+      throwIfCancelled(signal);
+      const samples = streaming.readWindow(start, length);
+      const source = (deps.createAudioBuffer ?? createRecordingAudioBuffer)({
+        ...capture, length, durationSeconds: length / sampleRate,
+        firstContextFrame: capture.firstContextFrame + start,
+        endContextFrameExclusive: capture.firstContextFrame + start + length,
+        getChannelData: () => samples,
+      });
+      const canonical = await (deps.canonicalize ?? canonicalizeAudioAsset)(source, {
+        signal, onResampleJob: job => trackAudioTrackImportWork(lease, job.settled),
+        onProgress: progress => input.onProgress?.({ ...progress,
+          fraction: (start + progress.fraction * length) / capture.length }),
+      });
+      const from = Math.round(start * CANONICAL_SAMPLE_RATE / sampleRate);
+      const to = Math.round((start + length) * CANONICAL_SAMPLE_RATE / sampleRate);
+      if (canonical.sampleRate !== CANONICAL_SAMPLE_RATE || canonical.channelCount !== 1
+        || canonical.frameCount !== to - from) return importFailed('recording-alignment-failed');
+      throwIfCancelled(signal);
+      const receipt = await storeAudioAssetBytes(deps.repository ?? studioRuntime.audioAssets, canonical.bytes);
+      await verifyRecordingReceipt(receipt, canonical.bytes);
+      throwIfCancelled(signal);
+      deduplicated ||= receipt.deduplicated;
+      const asset: ReadyAudioAsset = {
+        id: deps.createAssetId?.() ?? uid('audio-asset'), availability: 'ready',
+        checksumSha256: receipt.checksumSha256, originalName: cycleTakeFileName(input.fileName ?? 'microphone-recording.wav', steps.length),
+        mediaType: 'audio/wav', byteLength: receipt.byteLength, sampleRate: canonical.sampleRate,
+        channelCount: 1, frameCount: canonical.frameCount,
+      };
+      const startBeat = beatAt(Math.max(trim, from));
+      const window = { startBeat, sourceStartFrame: start === 0 ? trim : 0,
+        sourceFrameCount: to - Math.max(trim, from) };
+      const mutation = trackId === undefined
+        ? createAudioTrackClip(current, asset, { ...window,
+          trackName: (target.kind === 'new-track' && target.trackName) || input.trackName || 'マイク録音' })
+        : appendAudioTrackClip(current, trackId, asset, window);
+      if (!mutation.ok) return importFailed(mutation.error.code);
+      trackId = mutation.trackId;
+      firstClipId ||= mutation.clipId;
+      const nextProject = { ...mutation.project, tracks: mutation.project.tracks.map(track =>
+        track.id !== trackId ? track : { ...track, clips: track.clips.map(clip =>
+          clip.id !== mutation.clipId ? clip : { ...clip, lengthBeats: beatAt(to) - startBeat }) }) };
+      steps.push({ operationId, expectedSnapshot: current, nextProject, verifiedAudioAssetId: asset.id });
+      current = nextProject;
+    }
+    throwIfCancelled(signal);
+    const state = useStore.getState();
+    const track = current.tracks.find(item => item.id === trackId);
+    if (!track || state.projectOperationBusy || state.project !== snapshot
+      || !state.applyVerifiedRecordingSequence(steps)) return importFailed('commit-rejected');
+    state.selectTrack(track.id);
+    state.selectClip(firstClipId);
+    state.setActiveView('arranger');
+    return { ok: true, changed: true, trackId: track.id, trackName: track.name,
+      clipId: firstClipId, audioAssetId: steps[0]!.verifiedAudioAssetId,
+      playbackStopped: owner.playbackStopped, deduplicated };
+  } catch (error) {
+    return importFailed(recordingErrorCode(error, signal));
+  } finally {
+    streaming.abort();
   }
 }

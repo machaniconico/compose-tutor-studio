@@ -1,6 +1,8 @@
 import microphoneCaptureWorkletUrl from './microphoneCapture.worklet.ts?worker&url';
 import { MAX_MICROPHONE_INPUT_DEVICE_ID_LENGTH } from './microphoneInputDevices';
 
+import { ChunkedPcm16Recorder, MAX_STREAMING_RECORDING_SECONDS } from './streamingRecording';
+
 export const MAX_MICROPHONE_CAPTURE_SECONDS = 60;
 export const MAX_MICROPHONE_CAPTURE_CHANNELS = 2;
 export const MAX_MICROPHONE_CAPTURE_SAMPLE_RATE = 192_000;
@@ -40,6 +42,7 @@ export class MicrophoneCaptureError extends Error {
 }
 
 export type MicrophonePcmCapture = Readonly<{
+  streaming?: ChunkedPcm16Recorder;
   numberOfChannels: number;
   length: number;
   sampleRate: number;
@@ -79,7 +82,8 @@ type CaptureGraphHandlers = Readonly<{
 
 type CaptureGraph = Readonly<{
   arm: (startFrame: number, maximumFrames: number) => void;
-  flush: () => void;
+  flush: (tail?: number) => void;
+  monitor?: (enabled: boolean, captureOnly: boolean) => void;
   disconnect: () => void;
 }>;
 
@@ -142,6 +146,9 @@ export type StartMicrophoneCaptureOptions = Readonly<{
   onLevel?: (peak: number) => void;
   /** Live input monitoring. Disabled by default to avoid speaker feedback. */
   monitorInput?: boolean;
+  onMonitorReady?: (update: NonNullable<CaptureGraph['monitor']>) => void;
+  streaming?: boolean;
+  punchTailFrames?: () => number;
   /** Borrow the playback AudioContext so capture and transport use one audio clock. */
   borrowedAudioContext?: BorrowedMicrophoneAudioContext;
   /** Choose the exact future capture frame. Omit for legacy standalone auto-arm behavior. */
@@ -352,12 +359,22 @@ function createBrowserGraph(
         worklet.port.postMessage({ type: 'arm', startFrame, maximumFrames });
       }
     },
-    flush(): void {
+    monitor(enabled, captureOnly) {
+      if (disconnected) return;
+      worklet.port.postMessage({ type: 'monitor', captureOnly });
+      monitorOutput.gain.value = enabled ? 1 : 0;
+    },
+    flush(tail): void {
+      if (!disconnected && tail !== undefined) {
+        worklet.port.postMessage({ type: 'punch-out', tail });
+        return;
+      }
       if (!disconnected) worklet.port.postMessage({ type: 'stop' });
     },
     disconnect(): void {
       if (disconnected) return;
       disconnected = true;
+      monitorOutput.gain.value = 0;
       worklet.port.removeEventListener('message', onMessage);
       worklet.removeEventListener('processorerror', onProcessorError);
       worklet.port.close();
@@ -606,7 +623,8 @@ export async function startMicrophoneCapture(
   if (!platform.secureContext) throw new MicrophoneCaptureError('insecure-context');
   if (!platformIsSupported(platform)) throw new MicrophoneCaptureError('unsupported');
   const countdownSeconds = countdownValue(options.countdownSeconds);
-  const maxDurationSeconds = durationValue(options.maxDurationSeconds);
+  const maxDurationSeconds = options.streaming
+    ? MAX_STREAMING_RECORDING_SECONDS : durationValue(options.maxDurationSeconds);
   const inputDeviceId = options.inputDeviceId;
   if (
     inputDeviceId !== undefined
@@ -665,7 +683,7 @@ export async function startMicrophoneCapture(
       !Number.isSafeInteger(maximumFrames) ||
       maximumFrames <= 0 ||
       !Number.isSafeInteger(maximumPcmBytes) ||
-      maximumPcmBytes > MAX_MICROPHONE_CAPTURE_PCM_BYTES
+      (!options.streaming && maximumPcmBytes > MAX_MICROPHONE_CAPTURE_PCM_BYTES)
     ) {
       throw new MicrophoneCaptureError('resource-limit-exceeded');
     }
@@ -724,6 +742,7 @@ export async function startMicrophoneCapture(
 
     const chunks: Array<readonly Float32Array[]> = [];
     let channelCount = 0;
+    const streaming = options.streaming ? new ChunkedPcm16Recorder(context.sampleRate) : undefined;
     let totalFrames = 0;
     let firstContextFrame: number | null = null;
     let expectedNextContextFrame: number | null = null;
@@ -757,6 +776,7 @@ export async function startMicrophoneCapture(
       resolveArmed = resolve;
       rejectArmed = reject;
     });
+    void armedResult.catch(() => undefined);
     let setupSettled = false;
     const failSetup = (error: MicrophoneCaptureError): void => {
       if (setupSettled) return;
@@ -783,6 +803,7 @@ export async function startMicrophoneCapture(
     };
     const settleError = (error: MicrophoneCaptureError): void => {
       if (state === 'finalizing' || state === 'settled') return;
+      streaming?.abort();
       state = 'finalizing';
       failSetup(error);
       void closeResources().finally(() => {
@@ -804,11 +825,12 @@ export async function startMicrophoneCapture(
         ) {
           throw new MicrophoneCaptureError('too-short');
         }
-        const channels = concatenateChannels(chunks, channelCount, totalFrames);
+        const channels = streaming ? [] : concatenateChannels(chunks, channelCount, totalFrames);
         chunks.length = 0;
         const sampleRate = context!.sampleRate;
         capture = {
-          numberOfChannels: channelCount,
+          ...(streaming ? { streaming } : {}),
+          numberOfChannels: streaming ? 1 : channelCount,
           length: totalFrames,
           sampleRate,
           durationSeconds: totalFrames / sampleRate,
@@ -842,7 +864,7 @@ export async function startMicrophoneCapture(
         automaticTimer = null;
       }
       try {
-        graph?.flush();
+        graph?.flush(reason === 'manual' ? options.punchTailFrames?.() : undefined);
       } catch {
         settleError(new MicrophoneCaptureError('worklet-failed'));
         return;
@@ -853,7 +875,7 @@ export async function startMicrophoneCapture(
       );
     };
     const onTrackEnded = (): void => {
-      if (state === 'recording') settleError(new MicrophoneCaptureError('device-ended'));
+      if (state === 'recording' || state === 'stopping') settleError(new MicrophoneCaptureError('device-ended'));
     };
     const onSignalAbort = (): void => settleError(new MicrophoneCaptureError('cancelled'));
 
@@ -913,7 +935,17 @@ export async function startMicrophoneCapture(
         );
         if (acceptedFrames > 0) {
           if (firstContextFrame === null) firstContextFrame = timing.firstContextFrame;
-          chunks.push(
+          if (streaming) {
+            const mono = nextChannels[0]!.subarray(0, acceptedFrames);
+            const right = nextChannels[1];
+            if (right) {
+              for (let i = 0; i < acceptedFrames; i++) mono[i] = (mono[i]! + right[i]!) / 2;
+            }
+            if (acceptedFrames !== frameCount || streaming.appendFloat32(mono).acceptedFrames !== acceptedFrames) {
+              settleError(new MicrophoneCaptureError('capture-failed'));
+              return;
+            }
+          } else chunks.push(
             acceptedFrames === frameCount
               ? nextChannels
               : nextChannels.map((channel) => channel.slice(0, acceptedFrames)),
@@ -943,6 +975,10 @@ export async function startMicrophoneCapture(
           settleError(new MicrophoneCaptureError('clock-discontinuity'));
           return;
         }
+        if (options.punchTailFrames && (!stopWasRequested || stopReason !== 'manual' || stopped.reason !== 'manual')) {
+          settleError(new MicrophoneCaptureError('synchronization-failed'));
+          return;
+        }
         if (!stopWasRequested) stopReason = stopped.reason;
         settleCapture();
       },
@@ -960,6 +996,7 @@ export async function startMicrophoneCapture(
         );
       },
     }, { monitorInput: options.monitorInput === true });
+    if (graph.monitor) options.onMonitorReady?.(graph.monitor);
     for (const track of tracks) track.addEventListener('ended', onTrackEnded);
     options.signal?.addEventListener('abort', onSignalAbort, { once: true });
 
@@ -1029,7 +1066,7 @@ export async function startMicrophoneCapture(
     if (options.synchronize) {
       try {
         await awaitSetupOrCancel(
-          Promise.resolve(options.synchronize({
+          Promise.race([result.then(() => undefined), Promise.resolve(options.synchronize({
             context,
             contextGeneration,
             sampleRate: context.sampleRate,
@@ -1037,7 +1074,7 @@ export async function startMicrophoneCapture(
             renderQuantumSize: ready.renderQuantumSize,
             earliestStartFrame,
             armAtFrame,
-          })),
+          }))]),
           options.signal,
         );
       } catch (error) {
@@ -1064,7 +1101,9 @@ export async function startMicrophoneCapture(
       (armedStartFrame - watchdogCurrentFrame) / context.sampleRate,
     );
     automaticTimer = platform.setTimer(
-      () => requestStop('duration-limit'),
+      () => streaming || options.punchTailFrames
+        ? settleError(new MicrophoneCaptureError('clock-discontinuity'))
+        : requestStop('duration-limit'),
       (
         secondsUntilArm
         + armedMaximumFrames / context.sampleRate

@@ -917,3 +917,33 @@ describe('microphone capture validation and worklet failures', () => {
     expect(harness.clock.pendingTimerCount).toBe(0);
   });
 });
+
+it('streams a mono mix beyond sixty seconds and refuses discontinuous input', async () => {
+  const harness = createHarness({ sampleRate: 8000 });
+  const session = await beginCapture(harness, { streaming: true });
+  expect(session.maxDurationSeconds).toBe(600);
+  for (let i = 0; i < 122; i++) {
+    harness.emitChunk([new Float32Array(4000).fill(1), new Float32Array(4000)]);
+  }
+  const pending = session.stop();
+  harness.emitFlushed();
+  const capture = await pending;
+  expect(capture.numberOfChannels).toBe(1);
+  expect(capture.streaming?.recordedSeconds).toBe(61);
+  expect(capture.streaming?.readWindow(479999, 2)[1]).toBeCloseTo(0.5);
+  const broken = createHarness();
+  const second = await beginCapture(broken, { streaming: true });
+  broken.emitChunk([new Float32Array(128)], 0, { sequence: 1 });
+  await expect(second.result).rejects.toMatchObject({ code: 'clock-discontinuity' });
+});
+
+it('cancels the entire streaming take on disconnect during the final flush', async () => {
+  const track = new FakeAudioTrack();
+  const harness = createHarness({ audioTracks: [track] });
+  const session = await beginCapture(harness, { streaming: true });
+  harness.emitChunk([new Float32Array(4096)]);
+  const pending = session.stop();
+  track.emitEnded();
+  await expect(pending).rejects.toMatchObject({ code: 'device-ended' });
+  expect(harness.disconnect).toHaveBeenCalledOnce();
+});

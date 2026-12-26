@@ -14,6 +14,7 @@ import {
   type Project,
 } from '@cts/project-model';
 import {
+  flattenStudioAudioTakeFolder,
   deleteStudioUnusedAudioTake,
   moveStudioAudioCompBoundary,
   paintStudioAudioCompRange,
@@ -37,6 +38,7 @@ type RangeDraft = Readonly<{
 }>;
 
 type DragPreview = Readonly<{
+  lane: Pick<DOMRect, 'left' | 'width'>;
   pointerId: number;
   takeId: string;
   anchorBeat: number;
@@ -152,12 +154,16 @@ function beatFromPointer(
   event: Pick<PointerEvent<HTMLButtonElement>, 'clientX' | 'currentTarget'>,
   folder: AudioTakeFolder,
   take: AudioTake,
+  rect: DragPreview['lane'],
 ): number {
-  const rect = event.currentTarget.getBoundingClientRect();
   const fraction = rect.width > 0
     ? (event.clientX - rect.left) / rect.width
     : 0;
-  const folderBeat = Math.min(1, Math.max(0, fraction)) * folder.lengthBeats;
+  const rawBeat = Math.min(1, Math.max(0, fraction)) * folder.lengthBeats;
+  // Resolve pointer rounding near a beat line. Numeric editing remains exact.
+  const nearest = Math.round(rawBeat);
+  const tolerance = Math.min(0.02, 3 * folder.lengthBeats / Math.max(rect.width, 1));
+  const folderBeat = Math.abs(rawBeat - nearest) <= tolerance ? nearest : rawBeat;
   return Math.min(
     take.offsetBeats + take.lengthBeats,
     Math.max(take.offsetBeats, Number(folderBeat.toFixed(6))),
@@ -232,10 +238,17 @@ export function TakeCompEditor() {
   const [dragPreview, setDragPreview] = useState<DragPreview | null>(null);
   const [focusTakeId, setFocusTakeId] = useState<string | null>(null);
 
+  const [confirmation, setConfirmation] = useState<{ project: Project; id: string } | null>(null);
+  const flattenButton = useRef<HTMLButtonElement>(null);
+  const cancelFlatten = () => {
+    setConfirmation(null);
+    flattenButton.current?.focus();
+  };
   const dragPreviewRef = useRef<DragPreview | null>(null);
   const takeButtonRefs = useRef(new Map<string, HTMLButtonElement>());
 
   useEffect(() => {
+    setConfirmation(null);
     setRangeDraft(initialRangeDraft(folder));
     setBoundaryValues(boundaryDrafts(folder));
     setNotice(null);
@@ -476,6 +489,29 @@ export function TakeCompEditor() {
         </button>
       </header>
 
+      <div className="take-comp__flatten" onKeyDown={event => {
+        if (confirmation && event.key === 'Escape') {
+          event.stopPropagation();
+          cancelFlatten();
+        }
+      }}>
+        <button type="button" ref={flattenButton} disabled={mutationsDisabled}
+          aria-expanded={!!confirmation} onClick={() => {
+            setNotice(null);
+            setConfirmation({ project, id: folder.id });
+          }}>仕上がりをクリップにする</button>
+        {confirmation && <>
+          <p role="status">採用中の区間をそれぞれ通常のクリップにします。つなぎ目の聞こえ方が変わる場合があります。「元に戻す」でテイクを復元できます。</p>
+          <button type="button" autoFocus onClick={cancelFlatten}>取り消す</button>
+          <button type="button" disabled={mutationsDisabled} onClick={() => {
+            const result = flattenStudioAudioTakeFolder(confirmation.project, confirmation.id);
+            if (!result.ok) {
+              setNotice({ kind: 'error', message: studioCompingErrorMessage(result.code) });
+              cancelFlatten();
+            }
+          }}>クリップに変換する</button>
+        </>}
+      </div>
       {disabledReason ? (
         <p
           id="take-comp-disabled-reason"
@@ -622,9 +658,12 @@ export function TakeCompEditor() {
                     onPointerDown={(event) => {
                       if (mutationsDisabled || event.button !== 0) return;
                       event.preventDefault();
-                      event.currentTarget.focus();
+                      // Focusing or previewing can scroll the timeline. Keep the
+                      // coordinate system from the initial pointer gesture.
+                      const lane = event.currentTarget.getBoundingClientRect();
+                      event.currentTarget.focus({ preventScroll: true });
                       event.currentTarget.setPointerCapture(event.pointerId);
-                      const beat = beatFromPointer(event, folder, take);
+                      const beat = beatFromPointer(event, folder, take, lane);
                       setRangeDraft((current) => ({
                         ...current,
                         takeId: take.id,
@@ -632,6 +671,7 @@ export function TakeCompEditor() {
                       setDrag({
                         pointerId: event.pointerId,
                         takeId: take.id,
+                        lane,
                         anchorBeat: beat,
                         currentBeat: beat,
                         projectSnapshot: project,
@@ -648,7 +688,7 @@ export function TakeCompEditor() {
                       }
                       setDrag({
                         ...active,
-                        currentBeat: beatFromPointer(event, folder, take),
+                        currentBeat: beatFromPointer(event, folder, take, active.lane),
                       });
                     }}
                     onPointerUp={(event) => {
@@ -674,7 +714,7 @@ export function TakeCompEditor() {
                         });
                         return;
                       }
-                      const currentBeat = beatFromPointer(event, folder, take);
+                      const currentBeat = beatFromPointer(event, folder, take, active.lane);
                       const start = Math.min(active.anchorBeat, currentBeat);
                       const end = Math.max(active.anchorBeat, currentBeat);
                       if (event.currentTarget.hasPointerCapture(event.pointerId)) {

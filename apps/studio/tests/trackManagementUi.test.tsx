@@ -66,6 +66,8 @@ describe('track management UI', () => {
     expect(html).toContain('端末内だけで録音');
     expect(html).toContain('現在位置から伴奏と録音を同時に始め');
     expect(html).toContain('録音中に入力を聴く');
+    expect(html).toContain('<option value="off" selected="">オフ</option>');
+    expect(html).toContain('長めに録る（最大10分）');
     expect(html).toContain('初期値はOFF');
     expect(html).toContain('ヘッドホン');
     expect(html).toContain('ドライ音');

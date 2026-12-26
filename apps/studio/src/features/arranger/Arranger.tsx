@@ -1,3 +1,4 @@
+import { consumeFlattenFocus } from '../../state/compingActions';
 import { SectionChainEditor } from './SectionChainEditor';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type {
@@ -274,12 +275,15 @@ export function Arranger() {
   }, [project]);
 
   useEffect(() => {
+    if (selectedClipId && consumeFlattenFocus(project, selectedClipId)) {
+      clipButtonRefs.current.get(selectedClipId)?.focus();
+    }
     if (!focusClipId) return;
     const button = clipButtonRefs.current.get(focusClipId);
     if (!button?.isConnected) return;
     button.focus();
     setFocusClipId(null);
-  }, [focusClipId, project]);
+  }, [focusClipId, project, selectedClipId]);
 
   useEffect(() => {
     if (!focusSectionTarget) return;

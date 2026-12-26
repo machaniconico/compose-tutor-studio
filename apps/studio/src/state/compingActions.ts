@@ -1,6 +1,8 @@
 import {
   addAudioClipToTakeFolder,
   compileMusicalTime,
+  flattenAudioTakeFolder,
+  encodeProjectJson,
   deleteUnusedAudioTake,
   groupAudioClipsIntoTakeFolder,
   moveAudioCompBoundary,
@@ -144,6 +146,36 @@ function audioAssetIdsForFolder(
   return project.audioTakeFolders
     .find((folder) => folder.id === folderId)
     ?.takes.map((take) => take.audioAssetId) ?? [];
+}
+
+const focusRequests = new WeakMap<Project, string>();
+export function consumeFlattenFocus(project: Project, id: string): boolean {
+  return focusRequests.get(project) === id && focusRequests.delete(project);
+}
+
+export function flattenStudioAudioTakeFolder(snapshot: Project, folderId: string): StudioCompingCommandResult {
+  const state = useStore.getState();
+  const assets = audioAssetIdsForFolder(snapshot, folderId);
+  const blocked = compingFence(state, assets);
+  if (blocked) return failed(blocked);
+  if (snapshot !== state.project || state.editor.selectedTakeFolderId !== folderId) return failed('commit-rejected');
+  const folder = snapshot.audioTakeFolders.find(item => item.id === folderId);
+  if (!folder || !encodeProjectJson(snapshot).ok) return failed('project-not-adoptable');
+  if (assets.some(id => !snapshot.audioAssets.some(a => a.id === id && a.availability === 'ready'))) {
+    return failed('asset-unavailable');
+  }
+  const next = flattenAudioTakeFolder(snapshot, folderId);
+  const first = next?.tracks.find(t => t.id === folder.trackId)?.clips.at(-folder.compSegments.length);
+  if (!next || !first) return failed('ineligible-clip');
+  const result = commitCompingMutation(snapshot, {
+    ok: true, changed: true, project: next, folderId,
+  }, state.transport.phase !== 'stopped', assets);
+  if (result.ok) {
+    focusRequests.set(useStore.getState().project, first.id);
+    state.selectClip(first.id);
+    state.setActiveView('arranger');
+  }
+  return result;
 }
 
 /** Create one folder from explicitly chosen raw Audio Clips. */

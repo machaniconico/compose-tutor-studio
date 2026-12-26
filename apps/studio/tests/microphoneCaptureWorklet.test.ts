@@ -214,3 +214,37 @@ describe('microphone capture worklet protocol', () => {
     expect(postedMessages(port, 'stopped')).toHaveLength(0);
   });
 });
+
+it('gates auto monitoring at capture frames and retains identical dry PCM plus the punch tail', async () => {
+  const { processor, port } = await createProcessor({ chunkFrames: 16, maxChannels: 2 });
+  const output = new Float32Array(4);
+  const input = Float32Array.of(1, 0.5, -1, -0.5);
+  port.send({ type: 'monitor', captureOnly: true });
+  port.send({ type: 'arm', startFrame: 2, maximumFrames: 16 });
+  processor.process([[input]], [[output]]);
+  expect([...output]).toEqual([0, 0, -1, -0.5]);
+  setCurrentFrame(4);
+  port.send({ type: 'monitor', captureOnly: false });
+  processor.process([[input]], [[output]]);
+  expect(output).toEqual(input);
+  setCurrentFrame(8);
+  port.send({ type: 'monitor', captureOnly: true });
+  port.send({ type: 'punch-out', tail: 2 });
+  expect(processor.process([[input]], [[output]])).toBe(false);
+  expect([...output]).toEqual([1, 0.5, 0, 0]);
+  const channels = postedMessages(port, 'chunk')[0]!.channels as ArrayBuffer[];
+  expect([...new Float32Array(channels[0]!)]).toEqual([-1, -0.5, ...input, 1, 0.5]);
+  expect(postedMessages(port, 'stopped')).toEqual([{
+    type: 'stopped', reason: 'manual', firstContextFrame: 2, endContextFrameExclusive: 10,
+  }]);
+});
+
+it('refuses punch-out when the compensation tail would exceed the arm', async () => {
+  const { processor, port } = await createProcessor();
+  port.send({ type: 'arm', startFrame: 0, maximumFrames: 5 });
+  processor.process([[new Float32Array(4)]], [[new Float32Array(4)]]);
+  setCurrentFrame(4);
+  port.send({ type: 'punch-out', tail: 2 });
+  expect(postedMessages(port, 'error')).toHaveLength(1);
+  expect(postedMessages(port, 'stopped')).toHaveLength(0);
+});

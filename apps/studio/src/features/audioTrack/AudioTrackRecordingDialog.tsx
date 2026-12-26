@@ -12,6 +12,7 @@ import {
   type MicrophoneCaptureSession,
   type MicrophonePcmCapture,
 } from '../../audio/microphoneCapture';
+import { shouldMonitorInput, MAX_STREAMING_RECORDING_SECONDS, type InputMonitoringMode } from '../../audio/streamingRecording';
 import { getAudioEngine } from '../../audio/engine';
 import {
   RecordingLatencyCalibrationError,
@@ -34,6 +35,9 @@ import {
 import {
   beginStudioAudioTrackRecording,
   beginStudioRecordingLatencyCalibration,
+  bindQuickPunch,
+  reserveStreamingRecording,
+  updateStreamingReservation,
   bindStudioAudioTrackRecordingToPlayback,
   commitStudioRecordingLatencyCalibration,
   discardStudioAudioTrackRecording,
@@ -63,6 +67,7 @@ type RecordingPhase =
   | 'idle'
   | 'requesting'
   | 'countdown'
+  | 'standby'
   | 'preparing'
   | 'recording'
   | 'postroll'
@@ -89,7 +94,7 @@ export type AudioTrackRecordingDialogProps = Readonly<{
 }>;
 
 function formatElapsed(seconds: number): string {
-  const bounded = Math.max(0, Math.min(MAX_MICROPHONE_CAPTURE_SECONDS, Math.floor(seconds)));
+  const bounded = Math.max(0, Math.min(MAX_STREAMING_RECORDING_SECONDS, Math.floor(seconds)));
   const minutes = Math.floor(bounded / 60);
   return `${minutes}:${String(bounded % 60).padStart(2, '0')}`;
 }
@@ -198,7 +203,7 @@ export function AudioTrackRecordingDialog({
   onBack,
 }: AudioTrackRecordingDialogProps) {
   const [phase, setPhase] = useState<RecordingPhase>('idle');
-  const [monitorInput, setMonitorInput] = useState(false);
+  const [monitorInput, setMonitorInput] = useState<InputMonitoringMode>('off');
   const [countdown, setCountdown] = useState(3);
   const [elapsedSeconds, setElapsedSeconds] = useState(0);
   const [level, setLevel] = useState(0);
@@ -258,6 +263,19 @@ export function AudioTrackRecordingDialog({
   const punchTransportInterruptedRef = useRef(false);
   const completedCyclePlaybackRequestIdRef = useRef<number | null>(null);
   const completedPunchPlaybackRequestIdRef = useRef<number | null>(null);
+
+  const [longTake, setLongTake] = useState(false);
+  const mode = useRef(monitorInput);
+  const monitor = useRef<((enabled: boolean, captureOnly: boolean) => void) | null>(null);
+  const standby = useRef<(() => void) | null>(null);
+  const quickId = useRef<number | null>(null);
+  const updateMonitor = () => {
+    const state = useStore.getState();
+    const armed = targetTrackId === undefined || state.armedAudioTrackId === targetTrackId;
+    const playing = state.transport.phase !== 'stopped';
+    const outside = shouldMonitorInput(mode.current, armed, playing, false);
+    monitor.current?.(shouldMonitorInput(mode.current, armed, playing, true), !outside);
+  };
 
   const discardRecordingOwnership = (): void => {
     const handle = recordingHandleRef.current;
@@ -321,7 +339,9 @@ export function AudioTrackRecordingDialog({
       onClose();
       return;
     }
-    setError(microphoneCaptureFailureMessage(caught));
+    standby.current = null;
+    monitor.current = null;
+    setError(microphoneCaptureFailureMessage(caught) || '録音が終わる前に再生が止まりました。もう一度再生して録音してください。');
     setStatus('録音は保存していません。プロジェクトは変更されていません。');
     setLevel(0);
     setPhase('error');
@@ -331,6 +351,7 @@ export function AudioTrackRecordingDialog({
     capture: MicrophonePcmCapture,
     generation: number,
   ): Promise<void> => {
+    monitor.current = null;
     const finalizedCycle = activeCycleRef.current;
     const finalizedPunch = activePunchRef.current;
     stopPairedPlayback();
@@ -543,7 +564,7 @@ export function AudioTrackRecordingDialog({
     }
   };
 
-  const beginRecording = async (): Promise<void> => {
+  const beginRecording = async (prepareOnly = false): Promise<void> => {
     if (
       recordingHandleRef.current !== null
       || (phase !== 'idle' && phase !== 'error')
@@ -573,7 +594,14 @@ export function AudioTrackRecordingDialog({
     const frozenLatencyCompensationMode =
       useStore.getState().recordingLatencyCompensationMode;
     const cycleRequested = useStore.getState().transport.loopEnabled;
+    const quick = prepareOnly && quickAvailable;
+    standby.current = null;
+    monitor.current = null;
+    const streaming = longTake && !quick && !cycleRequested && !recordingPunchEnabled;
+    quickId.current = quick ? useStore.getState().transport.playbackRequestId : null;
     const ownership = beginStudioAudioTrackRecording({
+      ...(quick ? { quickPunch: true } : {}),
+      ...(streaming ? { streaming: true } : {}),
       target: targetTrackId === undefined
         ? { kind: 'new-track', trackName }
         : { kind: 'existing-audio-track', trackId: targetTrackId },
@@ -654,12 +682,22 @@ export function AudioTrackRecordingDialog({
         setPhase('error');
         return;
       }
+      if (streaming && !reserveStreamingRecording(ownership.handle, activated.context.sampleRate)) {
+        throw new MicrophoneCaptureError('resource-limit-exceeded');
+      }
+      let tailFrames = 0;
       const session = await startMicrophoneCapture({
         signal: controller.signal,
-        countdownSeconds: 3,
-        maxDurationSeconds: MAX_MICROPHONE_CAPTURE_SECONDS,
+        countdownSeconds: prepareOnly ? 0 : 3,
+        streaming,
+        ...(quick ? { punchTailFrames: () => tailFrames } : {}),
+        maxDurationSeconds: streaming ? MAX_STREAMING_RECORDING_SECONDS : MAX_MICROPHONE_CAPTURE_SECONDS,
         ...(frozenInputDeviceId ? { inputDeviceId: frozenInputDeviceId } : {}),
-        monitorInput,
+        monitorInput: monitorInput === 'always',
+        onMonitorReady: update => {
+          monitor.current = update;
+          updateMonitor();
+        },
         borrowedAudioContext: {
           context: activated.context,
           contextGeneration: activated.contextGeneration,
@@ -668,13 +706,26 @@ export function AudioTrackRecordingDialog({
           context,
           contextGeneration,
           inputLatencySeconds,
-          armAtFrame,
+          armAtFrame, earliestStartFrame, renderQuantumSize,
         }) => {
           if (
             context !== activated.context
             || contextGeneration !== activated.contextGeneration
           ) {
             throw new MicrophoneCaptureError('synchronization-failed');
+          }
+          if (prepareOnly) {
+            if (quick) tailFrames = bindQuickPunch(ownership.handle, context, contextGeneration, inputLatencySeconds);
+            await new Promise<void>(resolve => {
+              standby.current = resolve;
+              setPhase('standby');
+            });
+            if (controller.signal.aborted) throw new MicrophoneCaptureError('cancelled');
+            if (quick) {
+              const future = Math.ceil((context.currentTime + 0.05) * context.sampleRate / renderQuantumSize);
+              await armAtFrame(Math.max(earliestStartFrame, future * renderQuantumSize));
+              return;
+            }
           }
           const preparedCycle = ownership.cycle === null
             ? null
@@ -696,6 +747,7 @@ export function AudioTrackRecordingDialog({
           if (preparedPunch !== null && !preparedPunch.ok) {
             throw new MicrophoneCaptureError('synchronization-failed');
           }
+          if (streaming) updateStreamingReservation(ownership.handle, false);
           const clock = await startSynchronizedRecordingPlayback({
             operationId: ownership.handle.operationId,
             projectSnapshot,
@@ -736,7 +788,11 @@ export function AudioTrackRecordingDialog({
                 throw new MicrophoneCaptureError('synchronization-failed');
               }
               if (preparedCycle === null && preparedPunch === null) {
-                await armAtFrame(startFrame);
+                if (streaming) {
+                  const remaining = secondsBetweenBeats(compileMusicalTime(projectSnapshot),
+                    ownership.startBeat, projectSnapshot.lengthBeats);
+                  await armAtFrame(startFrame, Math.floor(Math.min(remaining, MAX_STREAMING_RECORDING_SECONDS) * context.sampleRate));
+                } else await armAtFrame(startFrame);
               } else if (preparedCycle !== null) {
                 await armAtFrame(
                   startFrame,
@@ -751,6 +807,7 @@ export function AudioTrackRecordingDialog({
             },
           });
           synchronizedPlaybackRequestIdRef.current = clock.requestId;
+          if (streaming) updateStreamingReservation(ownership.handle, true);
           if (!bindStudioAudioTrackRecordingToPlayback(ownership.handle, clock)) {
             stopPairedPlayback();
             throw new MicrophoneCaptureError('synchronization-failed');
@@ -866,6 +923,12 @@ export function AudioTrackRecordingDialog({
         },
         (caught: unknown) => finishCaptureError(caught, generation),
       );
+      if (quick) {
+        if (useStore.getState().transport.phase !== 'playing'
+          || useStore.getState().transport.playbackRequestId !== quickId.current) session.cancel();
+        else setPhase('recording');
+        return;
+      }
       const pairedRequestId = synchronizedPlaybackRequestIdRef.current;
       const transport = useStore.getState().transport;
       if (
@@ -949,7 +1012,7 @@ export function AudioTrackRecordingDialog({
   };
 
   const stopRecording = (): void => {
-    if (phase !== 'recording' || !sessionRef.current) return;
+    if (phase !== 'recording' || !sessionRef.current || captureStopRequestedRef.current) return;
     if (activeCycleRef.current !== null || activePunchRef.current !== null) {
       // A finite cycle is atomic: a user stop never adopts the completed
       // prefix, and Auto Punch never adopts before its natural post-roll.
@@ -982,9 +1045,9 @@ export function AudioTrackRecordingDialog({
   }, [calibrationView]);
 
   useEffect(() => {
-    if (!['requesting', 'countdown', 'preparing', 'recording', 'postroll', 'processing', 'error'].includes(phase)) return;
+    if (!['standby', 'requesting', 'countdown', 'preparing', 'recording', 'postroll', 'processing', 'error'].includes(phase)) return;
     const frame = window.requestAnimationFrame(() => {
-      if (phase === 'recording' || phase === 'postroll') stopButtonRef.current?.focus();
+      if (phase === 'standby' || phase === 'recording' || phase === 'postroll') stopButtonRef.current?.focus();
       else if (phase === 'processing') processingStatusRef.current?.focus();
       else if (phase === 'error') startButtonRef.current?.focus();
       else cancelButtonRef.current?.focus();
@@ -1059,6 +1122,15 @@ export function AudioTrackRecordingDialog({
   useEffect(() => {
     mountedRef.current = true;
     const unsubscribeTransport = useStore.subscribe((state, previous) => {
+      if (state.transport.phase !== previous.transport.phase || state.armedAudioTrackId !== previous.armedAudioTrackId) updateMonitor();
+      if (quickId.current !== null && !captureStopRequestedRef.current && (
+        state.transport.phase !== 'playing' || state.transport.playbackRequestId !== quickId.current
+        || state.armedAudioTrackId !== targetTrackId || state.project !== previous.project
+      )) {
+        abortRef.current?.abort();
+        sessionRef.current?.cancel();
+        return;
+      }
       if (
         previous.transport.phase !== 'stopped'
         && state.transport.phase === 'stopped'
@@ -1170,6 +1242,9 @@ export function AudioTrackRecordingDialog({
   const currentState = useStore.getState();
   const recordingCycleEnabled = currentState.transport.loopEnabled;
   const recordingPunchEnabled = currentState.transport.punchEnabled;
+  const quickAvailable = !!targetTrackId && currentState.armedAudioTrackId === targetTrackId
+    && currentState.transport.phase === 'playing' && !recordingCycleEnabled && !recordingPunchEnabled;
+  const quickActive = quickId.current !== null && closeLocked;
   let punchDurationSeconds: number | null = null;
   if (recordingPunchEnabled) {
     try {
@@ -1409,14 +1484,39 @@ export function AudioTrackRecordingDialog({
     >
       <div className="audio-track-recording">
         <p className="audio-track-recording__lead">
-          最大60秒の音声を端末内だけで録音します。3秒のカウント後、準備が整い次第、
+          {quickActive || quickAvailable ? '再生を続けながら、0.5秒から最大60秒まで録音できます。' : <>
+          {longTake ? 'モノラルで最大10分' : '最大60秒'}の音声を端末内だけで録音します。準備が整い次第、
           {recordingCycleEnabled
             ? 'ループ左端から伴奏と録音を同時に始め、指定回数をテイクフォルダへまとめます。'
             : recordingPunchEnabled
               ? `プリロールから伴奏を始め、パンチ範囲だけを${recordingTarget}へ非破壊録音します。`
-              : `現在位置から伴奏と録音を同時に始め、${recordingTarget}へ配置します。`}
+              : `現在位置から伴奏と録音を同時に始め、${recordingTarget}へ配置します。`} </>}
         </p>
 
+        {!['processing', 'stopping', 'postroll'].includes(phase) && (
+          <label className="audio-track-recording__mode">
+            録音中に入力を聴く
+            <select aria-label="入力モニター" value={monitorInput} onChange={event => {
+              mode.current = event.target.value as InputMonitoringMode;
+              setMonitorInput(mode.current);
+              updateMonitor();
+            }}>
+              <option value="off">オフ</option>
+              <option value="auto">自動</option>
+              <option value="always">常に聴く</option>
+            </select>
+            <small>初期値はOFFです。ヘッドホンを使用してください。自動では、マイクの準備後に停止中と録音区間だけ入力が聞こえます。</small>
+          </label>
+        )}
+        {phase === 'standby' && <>
+          <p role="status">録音待機中。音を確認してから録音できます。</p>
+          <button type="button" ref={stopButtonRef} onClick={() => {
+            const resume = standby.current;
+            standby.current = null;
+            resume?.();
+          }}>{quickActive ? 'ここから録る' : '録音を始める'}</button>
+          <button type="button" onClick={cancelRecording}>待機を解除</button>
+        </>}
         {phase === 'idle' || phase === 'error' ? (
           <>
             <div className="audio-track-recording__input-device">
@@ -1539,17 +1639,13 @@ export function AudioTrackRecordingDialog({
                 正の値で録音を早め、負の値で遅らせます（-500〜+500 ms）。
               </small>
             </fieldset>
-            <label className="audio-track-recording__monitor">
-              <input
-                type="checkbox"
-                checked={monitorInput}
-                onChange={(event) => setMonitorInput(event.target.checked)}
-              />
-              <span>
-                <strong>録音中に入力を聴く</strong>
-                <small>初期値はOFFです。ONにする場合は、ハウリングを防ぐためヘッドホンを使用してください。</small>
-              </span>
-            </label>
+            {!recordingPunchEnabled && !recordingCycleEnabled && !quickAvailable && (
+              <label className="audio-track-recording__monitor">
+                <input type="checkbox" checked={longTake} onChange={event => setLongTake(event.target.checked)} />
+                <span>長めに録る（最大10分）<small>モノラルで曲の終わりまで録音し、最大60秒ずつに分けて並べます。空きメモリが必要です。</small></span>
+              </label>
+            )}
+            {!quickAvailable && <small>再生中に一部分だけ録るには、既存のオーディオトラックを録音待機にし、ループとオートパンチをオフにして再生してください。</small>}
             {recordingPunchEnabled ? (
               <fieldset className="audio-track-recording__latency">
                 <legend>オートパンチ録音</legend>
@@ -1616,6 +1712,7 @@ export function AudioTrackRecordingDialog({
             ) : null}
             <p>
               録音音声はエフェクトを通さないドライ音です。
+              {!quickAvailable && ' 直接録音を開始すると、3秒のカウントが入ります。'}
               {recordingCycleEnabled
                 ? ' 途中停止・キャンセルでは全テイクを破棄し、指定回数を完走した場合だけ保存します。'
                 : ''}
@@ -1629,9 +1726,9 @@ export function AudioTrackRecordingDialog({
                 className="track-management__primary"
                 data-modal-initial-focus
                 disabled={!recordingConfigurationValid}
-                onClick={() => void beginRecording()}
+                onClick={() => void beginRecording(quickAvailable)}
               >
-                {phase === 'error'
+                {quickAvailable ? 'マイクを準備' : phase === 'error'
                   ? 'マイクを再試行'
                   : recordingCycleEnabled
                     ? `${effectiveCyclePassCount}テイクを録音`
@@ -1639,6 +1736,10 @@ export function AudioTrackRecordingDialog({
                       ? 'オートパンチを開始'
                       : '録音を開始'}
               </button>
+              {!quickAvailable && currentState.transport.phase === 'stopped' && (
+                <button type="button" disabled={!recordingConfigurationValid}
+                  onClick={() => void beginRecording(true)}>マイクを準備</button>
+              )}
               {onBack ? <button type="button" onClick={onBack}>録音方法へ戻る</button> : null}
               <button type="button" onClick={onClose}>キャンセル</button>
             </div>
@@ -1704,14 +1805,14 @@ export function AudioTrackRecordingDialog({
                   ? 'サイクル録音を破棄しています…'
                   : activePunch
                     ? 'パンチ録音を破棄しています…'
-                    : '録音と伴奏を終了しています…'}
+                    : quickActive ? '録音を終了しています…' : '録音と伴奏を終了しています…'}
             </p>
             <p className="audio-track-recording__time" role="timer" aria-label="録音時間">
               {formatElapsed(elapsedSeconds)} / {activeCycle && totalCycleDurationSeconds !== null
                 ? formatCycleDuration(totalCycleDurationSeconds)
                 : activePunch && punchDurationSeconds !== null
                   ? formatCycleDuration(punchDurationSeconds)
-                : '1:00'}
+                : longTake && !quickActive ? '10:00' : '1:00'}
             </p>
             <div
               className="audio-track-recording__meter"
@@ -1734,7 +1835,7 @@ export function AudioTrackRecordingDialog({
                 disabled={phase !== 'recording'}
                 onClick={stopRecording}
               >
-                {activeCycle
+                {quickActive ? 'ここまで録る' : activeCycle
                   ? 'サイクル録音を中止して破棄'
                   : activePunch
                     ? 'パンチ録音を中止して破棄'
@@ -1779,8 +1880,14 @@ export function AudioTrackRecordingDialog({
               aria-live="polite"
               tabIndex={-1}
             >
-              {status ?? '録音を保存しています…'}{progress !== null ? ` ${progress}%` : ''}
+              {quickActive ? '録音完了。再生を止めると反映' : status ?? '録音を保存しています…'}
+              {!quickActive && progress !== null ? ` ${progress}%` : ''}
             </p>
+            {quickActive && currentState.transport.phase === 'playing' &&
+              <button type="button" onClick={() => {
+                const state = useStore.getState();
+                if (state.transport.phase === 'playing' && state.transport.playbackRequestId === quickId.current) state.stop();
+              }}>再生を止めて反映</button>}
             <button ref={cancelButtonRef} type="button" onClick={cancelRecording}>
               保存を中止して破棄
             </button>

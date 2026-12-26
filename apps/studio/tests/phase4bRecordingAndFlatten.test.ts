@@ -10,6 +10,7 @@ import {
 import {
   ChunkedPcm16Recorder,
   QuickPunchController,
+  recordingWindows,
   shouldMonitorInput,
 } from '../src/audio/streamingRecording';
 
@@ -46,7 +47,7 @@ describe('Phase 4B: Chunked >60s recording, Quick Punch, Auto Monitoring & Take 
   });
 
   it('flattens an AudioTakeFolder into ordinary valid AudioClips in 1 immutable update', () => {
-    const base = createEmptyProject({ clock: () => new Date('2026-01-01T00:00:00.000Z') });
+    const base = createEmptyProject({ bpm: 120, clock: () => new Date('2026-01-01T00:00:00.000Z') });
     const track = createTrack('Vocal', 'audio');
     const asset: ReadyAudioAsset = {
       id: 'asset-v',
@@ -97,6 +98,33 @@ describe('Phase 4B: Chunked >60s recording, Quick Punch, Auto Monitoring & Take 
       },
     };
 
+    expect(flattenAudioTakeFolder(project, folder.id, () => folder.takes[0]!.id)).toBeNull();
+    expect(flattenAudioTakeFolder(project, folder.id, () => 'duplicate')).toBeNull();
+    const withFrameCount = (sourceFrameCount: number) => ({
+      ...project,
+      audioTakeFolders: [{
+        ...folder,
+        takes: [
+          { ...folder.takes[0]!, sourceFrameCount },
+          { ...folder.takes[0]!, id: 'tk-2' },
+        ],
+        compSegments: [{ ...folder.compSegments[0]!, lengthBeats: 4 }],
+      }],
+    });
+    const rounded = withFrameCount(95_999);
+    expect(validateProject(rounded)).toMatchObject({ valid: true, errors: [] });
+    const clamped = flattenAudioTakeFolder(rounded, folder.id);
+    expect(clamped?.tracks[0]?.clips).toMatchObject([
+      { sourceStartFrame: 0, sourceFrameCount: 95_999 },
+    ]);
+    expect(validateProject(clamped!).valid).toBe(true);
+    expect(flattenAudioTakeFolder(withFrameCount(95_998), folder.id)).toBeNull();
+    for (const invalid of [
+      { ...folder, compSegments: [folder.compSegments[0]!, { ...folder.compSegments[1]!, takeId: 'missing' }] },
+      { ...folder, compSegments: [folder.compSegments[0]!] },
+    ]) {
+      expect(flattenAudioTakeFolder({ ...project, audioTakeFolders: [invalid] }, folder.id)).toBeNull();
+    }
     const flattened = flattenAudioTakeFolder(project, folder.id);
     expect(flattened).not.toBeNull();
     expect(flattened!.audioTakeFolders).toHaveLength(0);
@@ -104,4 +132,17 @@ describe('Phase 4B: Chunked >60s recording, Quick Punch, Auto Monitoring & Take 
     expect(vocalTrack.clips).toHaveLength(2);
     expect(validateProject(flattened!).valid).toBe(true);
   });
+});
+
+it('caps mono streaming at exactly ten minutes and shifts a short final window without a gap', () => {
+  const recorder = new ChunkedPcm16Recorder();
+  const block = new Float32Array(48_000).fill(-0.5);
+  for (let second = 0; second < 600; second++) recorder.appendFloat32(block);
+  expect(recorder.recordedFrames).toBe(28_800_000);
+  expect(recorder.appendFloat32(Float32Array.of(1))).toEqual({ acceptedFrames: 0, limitReached: true });
+  expect(recorder.readWindow(28_799_999, 1)[0]).toBe(-0.5);
+  expect(recordingWindows(recorder.recordedFrames, 48_000)).toHaveLength(10);
+  expect(recordingWindows(2_880_001, 48_000)).toEqual([
+    { start: 0, length: 2_832_000 }, { start: 2_832_000, length: 48_001 },
+  ]);
 });

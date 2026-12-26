@@ -63,6 +63,25 @@ export class ChunkedPcm16Recorder {
     return { acceptedFrames: count, limitReached: this.totalFrames >= this.maxFrames };
   }
 
+  /** Read one bounded WAV window without materializing a full-length buffer. */
+  readWindow(start: number, count: number): Float32Array {
+    if (!Number.isSafeInteger(start) || !Number.isSafeInteger(count)
+      || start < 0 || count <= 0 || count > this.sampleRate * 60
+      || start + count > this.totalFrames) throw new RangeError('Invalid PCM window');
+    const samples = new Float32Array(count);
+    let offset = 0;
+    for (const chunk of this.chunks) {
+      if (offset >= start + count) break;
+      const end = Math.min(chunk.length, start + count - offset);
+      for (let i = Math.max(0, start - offset); i < end; i++) {
+        const value = chunk[i]!;
+        samples[offset + i - start] = value / (value < 0 ? 32768 : 32767);
+      }
+      offset += chunk.length;
+    }
+    return samples;
+  }
+
   finalize(): Int16Array {
     this.finalized = true;
     const merged = new Int16Array(this.totalFrames);
@@ -122,4 +141,21 @@ export class QuickPunchController {
     this.activePunchInBeat = null;
     this.completedSpans.length = 0;
   }
+}
+
+/** Use whole seconds for interior boundaries, including at non-48 kHz rates. */
+export function recordingWindows(frames: number, rate: number) {
+  if (!Number.isSafeInteger(rate) || rate <= 0 || !Number.isSafeInteger(frames)
+    || frames < rate / 2 || frames > rate * MAX_STREAMING_RECORDING_SECONDS) {
+    throw new RangeError('Invalid recording length');
+  }
+  const windows = [];
+  for (let start = 0; start < frames;) {
+    const remaining = frames - start;
+    const length = remaining <= 60 * rate ? remaining
+      : remaining < 60.5 * rate ? 59 * rate : 60 * rate;
+    windows.push({ start, length });
+    start += length;
+  }
+  return windows;
 }
