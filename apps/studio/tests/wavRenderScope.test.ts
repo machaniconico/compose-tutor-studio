@@ -642,6 +642,12 @@ describe('WAV render scope', () => {
     expect(mix.edgeGains.get('send:selected-send')).toBe(1.5);
     expect(mix.edgeGains.get(`output:${unrelated.id}`)).toBe(0);
     expect(bus.mute).toBe(true);
+    const muted = (id: string) => resolveSelectedTrackRoutingMix({ ...project, vcaGroups: [
+      { id: "v", name: "V", gain: 1, mute: true, memberTrackIds: [id] },
+    ] }, selected.id, compiled.plan);
+    expect(muted(bus.id).audibleChannelIds).toEqual(new Set([selected.id, nested.id]));
+    expect(muted(nested.id).audibleChannelIds).toEqual(new Set([selected.id, bus.id]));
+    expect(muted(selected.id).activeEdgeIds.size).toBe(0);
     expect(project.tracks.find((track) => track.id === bus.id)?.mute).toBe(true);
   });
 

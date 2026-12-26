@@ -1,3 +1,39 @@
+import { realizeChordTrack, type Project } from '@cts/project-model';
+
+export function activeSidechains(project: Pick<Project, 'sidechains'>): ReadonlyMap<string, SidechainConfig> {
+  return new Map(project.sidechains.filter(r => r.enabled).map(r => [r.targetTrackId, r]));
+}
+
+export function hasActiveSidechainChanged(current: Project, next: Project): boolean {
+  if (current.sidechains === next.sidechains) return false;
+  const a = activeSidechains(current), b = activeSidechains(next);
+  if (a.size !== b.size) return true;
+  for (const [id, route] of a) {
+    const other = b.get(id);
+    if (!other || route.sourceTrackId !== other.sourceTrackId || route.amount !== other.amount ||
+        route.attackSeconds !== other.attackSeconds || route.releaseSeconds !== other.releaseSeconds) return true;
+  }
+  return false;
+}
+
+export function triggerContentChanged(a: Project, b: Project): boolean {
+  if (a.tracks === b.tracks && a.chordTrack === b.chordTrack) return false;
+  const sources = new Set(a.sidechains.filter(r => r.enabled).map(r => r.sourceTrackId));
+  if (!sources.size) return false;
+  for (const track of a.tracks) {
+    if (!sources.has(track.id)) continue;
+    const clips = b.tracks.find(t => t.id === track.id)?.clips;
+    if (clips !== track.clips && JSON.stringify(clips) !== JSON.stringify(track.clips)) return true;
+  }
+  const chords = (p: Project) => {
+    const realized = realizeChordTrack(p);
+    return realized && sources.has(realized.track.id) ? realized.notes : null;
+  };
+  return a.chordTrack !== b.chordTrack && JSON.stringify(chords(a)) !== JSON.stringify(chords(b));
+}
+
+export type DuckState = { onset: number; gain: number };
+
 /**
  * Deterministic side-chain ducking envelope planner.
  * Shared between live AudioContext and OfflineAudioContext WAV export so
@@ -27,22 +63,7 @@ function clamp(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value));
 }
 
-/** Validate that targetTrackId cannot side-chain from itself or form a cycle. */
-export function hasSidechainCycle(
-  edges: ReadonlyMap<string, string>,
-  targetTrackId: string,
-  sourceTrackId: string,
-): boolean {
-  if (targetTrackId === sourceTrackId) return true;
-  const visited = new Set<string>([targetTrackId]);
-  let cursor: string | undefined = sourceTrackId;
-  while (cursor !== undefined) {
-    if (visited.has(cursor)) return true;
-    visited.add(cursor);
-    cursor = edges.get(cursor);
-  }
-  return false;
-}
+export { hasSidechainCycle } from '@cts/project-model';
 
 /**
  * Compile trigger onset times (seconds) into monotonic AudioParam gain ramps
@@ -51,6 +72,7 @@ export function hasSidechainCycle(
 export function compileSidechainGainRamps(
   triggerTimesSeconds: readonly number[],
   config: SidechainConfig,
+  state: DuckState = { onset: -1, gain: 1 },
 ): SidechainGainRamp[] {
   const amount = clamp(config.amount, 0, 1);
   if (amount <= 1e-4 || triggerTimesSeconds.length === 0) return [];
@@ -63,21 +85,35 @@ export function compileSidechainGainRamps(
     .sort((a, b) => a - b);
 
   const ramps: SidechainGainRamp[] = [];
-  let lastTime = -1;
-  for (let i = 0; i < sorted.length; i += 1) {
-    const start = sorted[i]!;
-    if (start <= lastTime + 1e-4) continue;
-    const nextStart = sorted[i + 1];
-    const dipAt = start + attack;
-    const rawReleaseEnd = dipAt + release;
-    const releaseEnd = nextStart !== undefined && nextStart < rawReleaseEnd
-      ? Math.max(dipAt + 1e-4, nextStart - 1e-4)
-      : rawReleaseEnd;
-
-    ramps.push({ timeSeconds: start, gain: 1, kind: 'set' });
-    ramps.push({ timeSeconds: dipAt, gain: duckLinear, kind: 'linear' });
-    ramps.push({ timeSeconds: releaseEnd, gain: 1, kind: 'linear' });
-    lastTime = start;
+  for (const start of sorted) {
+    const elapsed = start - state.onset;
+    if (start <= state.onset + 1e-4) continue;
+    let gain = 1;
+    if (state.onset >= 0 && elapsed < attack + release) {
+      // Replace only the future suffix. A linear endpoint keeps the prior
+      // ramp intact even when its original endpoint was in an earlier batch.
+      while (ramps.length && ramps[ramps.length - 1]!.timeSeconds >= start) ramps.pop();
+      if (elapsed <= attack) {
+        gain = state.gain + (duckLinear - state.gain) * elapsed / attack;
+      } else {
+        gain = duckLinear + (1 - duckLinear) * (elapsed - attack) / release;
+        // End the shortened release just before retrigger, on the original
+        // line. Never rewind half a long release into a previous window.
+        const lead = Math.min(1e-4, (elapsed - attack) / 2);
+        ramps.push({
+          timeSeconds: start - lead,
+          gain: gain - (1 - duckLinear) * lead / release,
+          kind: 'linear',
+        });
+      }
+      ramps.push({ timeSeconds: start, gain, kind: 'linear' });
+    } else {
+      ramps.push({ timeSeconds: start, gain, kind: 'set' });
+    }
+    state.onset = start;
+    state.gain = gain;
+    ramps.push({ timeSeconds: start + attack, gain: duckLinear, kind: 'linear' });
+    ramps.push({ timeSeconds: start + attack + release, gain: 1, kind: 'linear' });
   }
   return ramps;
 }

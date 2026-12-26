@@ -5,7 +5,8 @@
 // carries a monotonically increasing request id; late work is disposed instead
 // of being allowed to attach itself to a newer play request.
 
-import { sidechainStore } from '../features/mixer/sidechainStore';
+import { reserveHeavyAudioResources } from './audioResourceReservation';
+import { activeSidechains } from './sidechain';
 import { getFrozenEntry, trackFreezeStore } from '../features/mixer/trackFreezeStore';
 import {
   beatTick,
@@ -144,6 +145,7 @@ type RuntimeSession = PlaybackSession & {
   engineMaster: GainNode;
   masterAutomation: MasterAutomationGraph;
   graphs: Map<string, TrackGraph>;
+  sidechains: ReturnType<typeof activeSidechains>;
   frozenSources: Map<string, AudioBufferSourceNode>;
   frozenDue: DueEvent[];
   synths: Map<string, SynthVoiceManager>;
@@ -1281,7 +1283,9 @@ export function initAudioBridge(): () => void {
       previous.project.audioRouting,
       next.project.audioRouting,
     );
-    if (!trackMixChanged && !routingMixChanged) return;
+    const vcaChanged = hasLiveMixChanged(next.project.tracks, next.project.tracks,
+      previous.project.vcaGroups, next.project.vcaGroups);
+    if (!trackMixChanged && !routingMixChanged && !vcaChanged) return;
     const previousMasterMix = resolveMasterMix(previous.project.tracks);
     const nextMasterMix = resolveMasterMix(next.project.tracks);
     const masterMixChanged = previousMasterMix.trackId !== nextMasterMix.trackId
@@ -1324,8 +1328,8 @@ export function initAudioBridge(): () => void {
       ) {
         throw new Error('A manual automation override owns the Master fader.');
       }
-      if (trackMixChanged) {
-        applyMixState(session.graphs, next.project, now, session.routingPlan);
+      if (trackMixChanged || vcaChanged) {
+        applyMixState(session.graphs, next.project, now, session.routingPlan, trackMixChanged ? 'full' : 'vca', routingMix);
       } else {
         applyRoutingMixState(
           session.graphs,
@@ -1801,12 +1805,15 @@ async function createRuntimeSessionImpl(
   let graphs = new Map<string, TrackGraph>();
   let sessionMasterGraph: SessionMasterGraph | null = null;
   const frozenSources = new Map<string, AudioBufferSourceNode>();
+  const copies = new Map<string, { entry: ReturnType<typeof getFrozenEntry>; release: () => void }>();
+  const stillFrozen = (id: string) => copies.get(id)?.entry === getFrozenEntry(useStore.getState().project, id);
   let unsubscribeFreeze = () => {};
-  let unsubscribeSidechains = () => {};
   function stopFrozen(id: string, source: AudioBufferSourceNode) {
     try { source.stop(); } catch { /* Startup may have failed before start(). */ }
-    source.disconnect();
+    try { source.disconnect(); } catch { /* already disconnected */ }
     frozenSources.delete(id);
+    copies.get(id)?.release();
+    copies.delete(id);
   }
   const synths = new Map<string, SynthVoiceManager>();
   const drums = new Map<string, DrumVoiceManager>();
@@ -1822,7 +1829,8 @@ async function createRuntimeSessionImpl(
   // position, and metronome value only after the final await. Loop/topology
   // edits increment the request id and have already failed isCurrent above.
   const startupStore = useStore.getState();
-  if (startupStore.project.id !== project.id || !isCurrent()) {
+  if (startupStore.project.id !== project.id ||
+      startupStore.saveState.activationId !== initialStore.saveState.activationId || !isCurrent()) {
     audioBuffers.release();
     throw new CancelledPlaybackRequest();
   }
@@ -1897,7 +1905,6 @@ async function createRuntimeSessionImpl(
     session?.scheduler.stop();
     cancelMetronomeClicks();
     unsubscribeFreeze();
-    unsubscribeSidechains();
     for (const [id, source] of frozenSources) stopFrozen(id, source);
     for (const synth of synths.values()) {
       try {
@@ -1952,11 +1959,11 @@ async function createRuntimeSessionImpl(
     graphs = buildTrackGraphs(context, runtimeOutput, {
       ...project,
       tracks: startupTracks,
+      vcaGroups: startupStore.project.vcaGroups,
       audioRouting: startupStore.project.audioRouting,
     }, now, 'live', routingPlan, undefined, runtimeMasterFader);
-    const refreshSidechains = () => configureSidechains(graphs, sidechainStore.getSnapshot());
-    if (sidechainStore.getSnapshot().size) refreshSidechains();
-    unsubscribeSidechains = sidechainStore.subscribe(refreshSidechains);
+    const sidechains = activeSidechains(project);
+    if (sidechains.size) configureSidechains(graphs, sidechains);
     let sharedDrumNoise: AudioBuffer | undefined;
     for (const track of startupTracks) {
       const graph = graphs.get(track.id);
@@ -2000,9 +2007,9 @@ async function createRuntimeSessionImpl(
       fire: (due) => {
         if (session) fireEvents(session, due);
       },
-      onScheduleWindow: (window) => {
+      onScheduleWindow: (window, due) => {
         if (session) {
-          scheduleAudioForWindow(session, window.startBeat, window.endBeat);
+          scheduleAudioForWindow(session, window.startBeat, window.endBeat, due);
           scheduleAutomationForWindow(session, window.startBeat, window.endBeat);
         }
         if (session?.metronomeOn) {
@@ -2025,20 +2032,27 @@ async function createRuntimeSessionImpl(
     // continue through the natural drain after a finite recording.
     if (!synchronizedIntent) {
       for (const [id, graph] of graphs) {
-        const entry = getFrozenEntry(project, id);
+        const entry = getFrozenEntry(startupStore.project, id);
         if (!entry || entry.frameCount < Math.ceil(tempo.beatToSeconds(lengthBeats) * entry.sampleRate)) continue;
-        const buffer = context.createBuffer(entry.channelCount, entry.frameCount, entry.sampleRate);
-        buffer.getChannelData(0).set(entry.pcmLeft);
-        if (entry.channelCount === 2) buffer.getChannelData(1).set(entry.pcmRight);
-        const source = context.createBufferSource();
-        source.buffer = buffer;
-        if (loop) {
-          source.loop = true;
-          source.loopStart = tempo.beatToSeconds(loop.startBeat);
-          source.loopEnd = tempo.beatToSeconds(loop.endBeat);
+        let claim;
+        try {
+          claim = reserveHeavyAudioResources(entry.frameCount * entry.channelCount * 4);
+          const buffer = context.createBuffer(entry.channelCount, entry.frameCount, entry.sampleRate);
+          buffer.getChannelData(0).set(entry.pcmLeft);
+          if (entry.channelCount === 2) buffer.getChannelData(1).set(entry.pcmRight);
+          const source = context.createBufferSource();
+          source.buffer = buffer;
+          if (loop) {
+            source.loop = true;
+            source.loopStart = tempo.beatToSeconds(loop.startBeat);
+            source.loopEnd = tempo.beatToSeconds(loop.endBeat);
+          }
+          source.connect(graph.input);
+          frozenSources.set(id, source);
+          copies.set(id, { entry, release: claim.release });
+        } catch {
+          claim?.release(); // Scheduled voices remain available under memory pressure.
         }
-        source.connect(graph.input);
-        frozenSources.set(id, source);
       }
     }
 
@@ -2209,6 +2223,7 @@ async function createRuntimeSessionImpl(
       engineMaster,
       masterAutomation: runtimeMasterAutomation,
       graphs,
+      sidechains,
       frozenSources,
       frozenDue: [],
       synths,
@@ -2282,21 +2297,31 @@ async function createRuntimeSessionImpl(
       }
     }
     for (const [id, source] of frozenSources) {
-      if (getFrozenEntry(project, id)) source.start(anchorTime, tempo.beatToSeconds(startBeat));
+      if (stillFrozen(id)) source.start(anchorTime, tempo.beatToSeconds(startBeat));
       else stopFrozen(id, source);
     }
     unsubscribeFreeze = trackFreezeStore.subscribe(() => {
       const released = new Set<string>();
       for (const [id, source] of frozenSources) {
-        if (getFrozenEntry(project, id)) continue;
+        if (stillFrozen(id)) continue;
         stopFrozen(id, source);
         released.add(id);
       }
       // The scheduler has already advanced past these pending onsets.
       if (released.size && scheduler.isRunning) {
+        const latest = useStore.getState();
+        if (latest.transport.playbackRequestId !== requestId || latest.project.id !== project.id) return;
+        if (hasScheduleContentChanged(runtimeSession.scheduleProject, latest.project)) {
+          try {
+            applyRuntimeScheduleContentEdit(runtimeSession, latest.project, engine.now(), released);
+          } catch {
+            handlers.onInterrupted();
+          }
+          return;
+        }
         const pending = runtimeSession.frozenDue.filter(event =>
           event.time >= engine.now() && released.has((event.payload as SchedulePayload).trackId));
-        if (pending.length) fireEvents(runtimeSession, pending, false);
+        if (pending.length) fireEvents(runtimeSession, pending);
       }
     });
     startupAnchorTime = anchorTime;
@@ -2435,6 +2460,7 @@ function scheduleAudioForWindow(
   session: RuntimeSession,
   windowStartBeat: number,
   windowEndBeat: number,
+  due: readonly DueEvent[],
 ): void {
   const plans = planAudioClipPlaybackWindow(session.projectSnapshot, {
     windowStartBeat,
@@ -2443,8 +2469,10 @@ function scheduleAudioForWindow(
     transportLoop: session.loop,
     index: session.audioClipIndex,
   });
-  const configs = sidechainStore.getSnapshot();
-  const onsets: { trackId: string; time: number }[] = [];
+  const configs = session.sidechains;
+  const onsets = configs.size ? due.map(event => ({
+    trackId: (event.payload as SchedulePayload).trackId, time: event.time,
+  })) : [];
   for (const plan of plans) {
     const voice = session.audioVoices.get(plan.trackId);
     const buffer = session.audioBuffers.bufferForPlan(plan);
@@ -2471,17 +2499,13 @@ function scheduleAudioForWindow(
 }
 
 /** Schedule a batch of due note/drum events for one generation only. */
-function fireEvents(session: RuntimeSession, due: DueEvent[], triggerSidechains = true): void {
+function fireEvents(session: RuntimeSession, due: DueEvent[]): void {
   const now = getAudioEngine().now();
   session.firedVoices = session.firedVoices.filter((voice) => voice.endTime >= now);
-  const configs = sidechainStore.getSnapshot();
   if (session.frozenDue?.length) {
     session.frozenDue = session.frozenDue.filter(event =>
       event.time >= now && session.frozenSources.has((event.payload as SchedulePayload).trackId));
   }
-  if (triggerSidechains && configs.size) scheduleSidechains(session.graphs, configs, due.map(event => ({
-    trackId: (event.payload as SchedulePayload).trackId, time: event.time,
-  })));
   for (const event of due) {
     const payload = event.payload as SchedulePayload;
     if (session.frozenSources?.has(payload.trackId)) {
@@ -2746,6 +2770,7 @@ export function applyRuntimeScheduleContentEdit(
   session: RuntimeSession,
   project: Project,
   now: number,
+  released?: ReadonlySet<string>,
 ): void {
   const { events, sources } = buildLiveSchedule(project);
   const index = createScheduleEventIndex(events, session.loop);
@@ -2798,9 +2823,13 @@ export function applyRuntimeScheduleContentEdit(
   }
   const added: DueEvent[] = [];
   for (const event of due) {
-    if ((event.payload as SchedulePayload).kind !== 'note') continue;
     const payload = event.payload as SchedulePayload;
-    const slot = `${scheduleEventKey(payload, event.beat, payload.kind === 'note' ? noteSourceOf(sources, payload) : null)}@${event.time}`;
+    if (payload.kind !== 'note') {
+      if (released?.has(payload.trackId)) added.push(event);
+      continue;
+    }
+    if (session.frozenSources?.has(payload.trackId)) continue;
+    const slot = `${scheduleEventKey(payload, event.beat, noteSourceOf(sources, payload))}@${event.time}`;
     if (!pending.get(slot)?.pop()) added.push(event);
   }
 

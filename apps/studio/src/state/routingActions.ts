@@ -1,4 +1,7 @@
 import {
+  addVcaGroup, createVcaGroup, updateVcaGroup, removeVcaGroup, assignTrackToVca,
+  setSidechainRoute, setTrackFreezeRecord, makeId, type VcaGroupPatch,
+  type MixerMutationErrorCode, type MixerMutationResult, type SidechainRouteInput,
   addAudioSend,
   addTrack,
   defaultAudioSendInput,
@@ -181,8 +184,16 @@ export function addStudioReverbReturn(sourceTrackId: string): StudioReverbReturn
   return committed.ok ? { ...committed, returnId: returnTrack.id, reusedReturn } : committed;
 }
 
-export function studioRoutingErrorMessage(code: StudioRoutingErrorCode): string {
+export function studioRoutingErrorMessage(code: StudioRoutingErrorCode | MixerMutationErrorCode): string {
   switch (code) {
+    case 'sidechain-cycle':
+      return '音量を下げるきっかけが循環します。別のトラックを選んでください。';
+    case 'limit':
+      return '設定できる数の上限に達しました。';
+    case 'group-not-found':
+    case 'ineligible-track':
+    case 'invalid-value':
+      return 'このミキサー設定は使えません。設定を確認してください。';
     case 'invalid-routing':
       return 'この接続は、音が同じ経路を回る、同じバスへ重複する、またはプロジェクトの接続数上限を超えるため設定できません。プロジェクトは変更されていません。';
     case 'track-not-found':
@@ -204,4 +215,37 @@ export function studioRoutingErrorMessage(code: StudioRoutingErrorCode): string 
     case 'unexpected':
       return '経路を変更できませんでした。プロジェクトは変更されていません。';
   }
+}
+
+export type StudioMixerResult =
+  | { ok: true; changed: boolean; playbackStopped: boolean }
+  | { ok: false; code: MixerMutationErrorCode | 'commit-rejected' };
+
+function mixer(build: (p: Project) => MixerMutationResult, token?: object): StudioMixerResult {
+  const state = useStore.getState();
+  const result = build(state.project);
+  if (!result.ok) return result;
+  if (result.changed && !state.applyMixerProjectChange(state.project, result.project, token)) {
+    return { ok: false, code: 'commit-rejected' };
+  }
+  return { ok: true, changed: result.changed,
+    playbackStopped: state.transport.phase !== 'stopped' && useStore.getState().transport.phase === 'stopped' };
+}
+
+export const addStudioVcaGroup = (name: string) => mixer(p => addVcaGroup(p, createVcaGroup(name)));
+export const updateStudioVcaGroup = (id: string, patch: VcaGroupPatch, token?: object) =>
+  mixer(p => updateVcaGroup(p, id, patch), token);
+export const assignStudioTrackToVca = (id: string, group: string | null) => mixer(p => assignTrackToVca(p, id, group));
+export const removeStudioVcaGroup = (id: string) => mixer(p => removeVcaGroup(p, id));
+export const setStudioTrackFreezeRecord = (id: string, digest: string | null) =>
+  mixer(p => setTrackFreezeRecord(p, id, digest));
+
+export function setStudioSidechain(id: string, patch: Readonly<Partial<Omit<SidechainRouteInput, 'id'>>> | null, token?: object) {
+  return mixer(p => {
+    const old = p.sidechains.find(r => r.targetTrackId === id);
+    return setSidechainRoute(p, id, patch && {
+      ...(old ?? { id: makeId('sidechain'), sourceTrackId: '', enabled: true, amount: .5, attackSeconds: .01, releaseSeconds: .2 }),
+      ...patch,
+    });
+  }, token);
 }

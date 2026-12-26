@@ -1,4 +1,3 @@
-import { canSidechain, isSidechainSource, setSidechain, sidechainStore } from './sidechainStore';
 import { freezeBlocked, trackFreezeStore } from './trackFreezeStore';
 import {
   useSyncExternalStore,
@@ -18,7 +17,7 @@ import {
 import { Term } from '../common/Term';
 import { FeatureHint } from '../common/FeatureHint';
 import {
-  effectiveMasterTrackId,
+  effectiveMasterTrackId, canFreeze, canSetSidechainSource, MAX_VCA_GROUPS, type VcaGroup,
   MAX_AUDIO_SENDS_PER_SOURCE,
   type EffectConfig,
   type Track,
@@ -62,11 +61,13 @@ import './mixerSpectrum.css';
 import { accessibleTrackName } from '../tracklist/trackPresentation';
 import {
   trackSilenceLabel,
-  trackSilenceReason,
+  projectSilenceReasons,
   type TrackSilenceReason,
 } from '../tracklist/trackAudibility';
 import '../tracklist/trackAudibility.css';
 import {
+  addStudioVcaGroup, updateStudioVcaGroup, assignStudioTrackToVca, removeStudioVcaGroup,
+  setStudioSidechain, type StudioMixerResult,
   addStudioAudioSend,
   addStudioReverbReturn,
   removeStudioAudioSend,
@@ -301,6 +302,7 @@ export function MixerStrip(props: MixerStripProps = {}) {
   } = props;
   const project = useStore((s) => s.project);
   const tracks = project.tracks;
+  const silenceFor = projectSilenceReasons(project);
   const channels = tracks.filter((t) => t.type !== 'master');
   const buses = channels.filter((track) => track.type === 'bus');
   const masterId = effectiveMasterTrackId(project);
@@ -469,10 +471,11 @@ export function MixerStrip(props: MixerStripProps = {}) {
               track={track}
               accessibleName={accessibleTrackName(tracks, track)}
               buses={buses}
-              silenceReason={trackSilenceReason(tracks, track)}
+              silenceReason={silenceFor(track)}
             />
           ))}
         </div>
+        <GroupRow groups={project.vcaGroups} />
         {master ? (
           <div className="mixer-strip__master">
             <ChannelStrip
@@ -642,7 +645,7 @@ function ChannelStrip(props: {
       ) : null}
 
       {!isMaster ? (
-        <SessionControls track={track} name={accessibleName} />
+        <MixerControls track={track} name={accessibleName} />
       ) : null}
       {!isMaster ? (
         <RoutingControls track={track} accessibleName={accessibleName} buses={buses} />
@@ -653,63 +656,117 @@ function ChannelStrip(props: {
   );
 }
 
-function SessionControls({ track, name }: { track: Track; name: string }) {
+function GroupRow({ groups }: { groups: VcaGroup[] }) {
+  const blocked = useStore(freezeBlocked);
+  function add() {
+    let n = 1;
+    while (groups.some(g => g.name === '音量グループ' + n)) n++;
+    reportRoutingResult(addStudioVcaGroup('音量グループ' + n));
+  }
+  return <div className="mixer-strip__row" role="group" aria-label="音量グループ">
+    <div className="mix-ch__routing-field mixer-group">
+      <button type="button" className="mini-btn" disabled={blocked || groups.length >= MAX_VCA_GROUPS}
+        onClick={add}>音量グループを追加</button>
+      <span>複数のトラックの音量をまとめて調整できます。</span>
+    </div>
+    {groups.map(group => <GroupStrip key={group.id} group={group} blocked={blocked} />)}
+  </div>;
+}
+
+function GroupStrip({ group, blocked }: { group: VcaGroup; blocked: boolean }) {
+  const range = useRangeTransaction(group.id);
+  const { id, name, gain, mute } = group;
+  return <div className="mix-ch mixer-group">
+    <span className="mix-ch__name" title={name}>{name}</span>
+    <label className="mix-ch__routing-field">音量 {gainToDbLabel(gain)}
+      <input type="range" min={0} max={2} step={0.01} value={gain} disabled={blocked}
+        aria-label={name + ' 音量'} {...range.props}
+        onChange={range.guard((e, token) => reportRoutingResult(updateStudioVcaGroup(id, { gain: e.currentTarget.valueAsNumber }, token)))} />
+    </label>
+    <div className="mix-ch__buttons">
+      <button type="button" className={mute ? 'mini-btn is-active' : 'mini-btn'} disabled={blocked}
+        aria-label={name + ' ミュート'} aria-pressed={mute}
+        onClick={() => reportRoutingResult(updateStudioVcaGroup(id, { mute: !mute }))}>ミュート</button>
+      <button type="button" className="mini-btn" disabled={blocked} aria-label={name + ' 削除'}
+        onClick={() => reportRoutingResult(removeStudioVcaGroup(id))}>削除</button>
+    </div>
+  </div>;
+}
+
+function MixerControls({ track, name }: { track: Track; name: string }) {
   const project = useStore(s => s.project);
   const blocked = useStore(freezeBlocked);
   const id = useId();
-  const config = useSyncExternalStore(sidechainStore.subscribe,
-    sidechainStore.getSnapshot, sidechainStore.getSnapshot).get(track.id);
+  const config = project.sidechains.find(r => r.targetTrackId === track.id);
+  const group = project.vcaGroups.find(g => g.memberTrackIds.includes(track.id));
+  const range = useRangeTransaction(track.id);
+  const change = (patch: Parameters<typeof setStudioSidechain>[1], token?: object) =>
+    reportRoutingResult(setStudioSidechain(track.id, patch, token));
   const freeze = trackFreezeStore;
   useSyncExternalStore(freeze.subscribe, freeze.getSnapshot, freeze.getSnapshot);
-  const frozen = freeze.isFrozen(project, track.id);
-  const pending = freeze.isFreezing(track.id);
+  const status = freeze.getTrackFreezeStatus(project, track.id);
+  const frozen = status === 'active';
+  const pending = status === 'pending';
+  const repair = status === 'stale' || status === 'needs-render';
+  const action = repair ? '再フリーズ' : 'フリーズ';
   return (
     <>
+      <label className="mix-ch__routing-field mixer-membership">音量グループ
+        <select disabled={blocked} aria-label={name + ' 音量グループ'} value={group?.id ?? ''}
+          onChange={e => reportRoutingResult(assignStudioTrackToVca(track.id, e.target.value || null))}>
+          <option value="">なし</option>
+          {project.vcaGroups.map(g => <option key={g.id} value={g.id}>{g.name}</option>)}
+        </select>
+      </label>
       <details className="mix-ch__sidechain">
         <summary>サイドチェイン</summary>
         <div className="mix-ch__routing-field">
           <label htmlFor={id}>音量を下げるきっかけ</label>
           <select id={id} aria-label={`${name} 音量を下げるきっかけ（サイドチェイン）`} value={config?.sourceTrackId ?? ''}
-            onChange={e => setSidechain(track.id, e.target.value ? {
-              amount: 0.5, attackSeconds: 0.01, releaseSeconds: 0.2,
-              ...config, sourceTrackId: e.target.value,
-            } : null)}>
+            disabled={blocked} onChange={e => change(e.target.value ? { sourceTrackId: e.target.value } : null)}>
             <option value="">なし</option>
-            {project.tracks.filter(t => isSidechainSource(t) && canSidechain(track.id, t.id))
+            {project.tracks.filter(t => canSetSidechainSource(project, track.id, t.id))
               .map(t => <option key={t.id} value={t.id}>{accessibleTrackName(project.tracks, t)}</option>)}
           </select>
           {config && <>
+            <label><input type="checkbox" checked={config.enabled} disabled={blocked}
+              aria-label={name + ' サイドチェイン 有効'} onChange={e => change({ enabled: e.target.checked })} />有効</label>
             <label>深さ {Math.round(config.amount * 100)}%
               <input type="range" aria-label={`${name} サイドチェイン 深さ`} min={0} max={100}
                 value={Math.round(config.amount * 100)}
-                onChange={e => setSidechain(track.id, { ...config, amount: +e.target.value / 100 })} />
+                disabled={blocked} {...range.props}
+                onChange={range.guard((e, token) => change({ amount: +e.target.value / 100 }, token))} />
             </label>
             <label>戻り {Math.round(config.releaseSeconds * 1000)}ms
               <input type="range" aria-label={`${name} サイドチェイン 戻り`} min={30} max={600}
                 value={Math.round(config.releaseSeconds * 1000)}
-                onChange={e => setSidechain(track.id, { ...config, releaseSeconds: +e.target.value / 1000 })} />
+                disabled={blocked} {...range.props}
+                onChange={range.guard((e, token) => change({ releaseSeconds: +e.target.value / 1000 }, token))} />
             </label>
           </>}
-          <span>この設定は今回のセッションのみ有効です。</span>
         </div>
       </details>
-      {(track.type === 'instrument' || track.type === 'drum') && <>
+      {canFreeze(track) && <>
         <button type="button" className="mini-btn" disabled={blocked || pending}
-          aria-label={`${name} フリーズ`} aria-pressed={frozen} aria-busy={pending}
+          aria-label={name + ' ' + action} aria-pressed={frozen} aria-busy={pending}
           onClick={() => {
             if (frozen) freeze.unfreezeTrack(track.id);
-            else void freeze.freezeTrack(project, track.id).catch(() =>
-              pushToast('フリーズできませんでした。', 'error'));
-          }}>フリーズ</button>
+            else void freeze.freezeTrack(project, track.id);
+          }}>{pending ? '処理中…' : action}</button>
         {frozen && <span className="mix-ch__routing-title">フリーズ中（編集すると自動解除）</span>}
+        {repair && <>
+          <span className="mix-ch__routing-title">{status === 'stale' ? '編集内容が変わりました' : '再レンダーが必要'}</span>
+          <button type="button" className="mini-btn" aria-label={name + ' フリーズ解除'} disabled={blocked}
+            onClick={() => freeze.unfreezeTrack(track.id)}>解除</button>
+        </>}
       </>}
     </>
   );
 }
 
 function reportRoutingResult(
-  result: StudioRoutingCommandResult,
-  successMessage: string,
+  result: StudioRoutingCommandResult | StudioMixerResult,
+  successMessage = '',
 ): boolean {
   if (!result.ok) {
     pushToast(studioRoutingErrorMessage(result.code), 'error');

@@ -1,9 +1,11 @@
 // @vitest-environment jsdom
+import { installSerialLocks } from './startEmptyProject';
 import { expect, it, vi } from 'vitest';
 import { useStore } from '../src/state/store';
 import { makeProject, melodyClip, off, on, options, ticksOf } from './acceptance/p42-helpers';
 
 it('warns before unload and finalizes the take before the synchronous pagehide save', async () => {
+  installSerialLocks();
   const listeners = vi.spyOn(window as EventTarget, 'addEventListener');
   const root = document.createElement('div');
   root.id = 'root';

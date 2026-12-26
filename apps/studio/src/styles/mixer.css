@@ -145,6 +145,10 @@
   flex: 1;
 }
 
+.mixer-group { flex: 0 0 150px; font-size: var(--fs-xs); }
+.mix-ch.mixer-group { width: 150px; flex-basis: 150px; }
+.mixer-membership { font-size: var(--fs-xs); }
+
 .mixer-strip__master {
   display: flex;
   align-items: flex-start;

@@ -778,7 +778,7 @@ export type EndFn = () => void;
 export type SchedulerErrorFn = (error: unknown) => void;
 
 /** Called whenever the scheduler advances its raw lookahead window. */
-export type ScheduleWindowFn = (window: ScheduleWindow) => void;
+export type ScheduleWindowFn = (window: ScheduleWindow, due: readonly DueEvent[]) => void;
 
 export type SchedulerOptions = {
   clock: ClockFn;
@@ -1017,7 +1017,6 @@ export class Scheduler {
     // current playhead while retaining the normal ahead-of-playhead frontier.
     const windowStartBeat = Math.max(this.scheduledBeat, playheadBeat);
     if (effectiveHorizon > windowStartBeat) {
-      this.onScheduleWindow?.({ startBeat: windowStartBeat, endBeat: effectiveHorizon });
       const due = nextIndexedEventsInWindow(
         this.eventIndex,
         windowStartBeat,
@@ -1026,6 +1025,7 @@ export class Scheduler {
         this.anchorBeat,
         this.anchorTime,
       );
+      this.onScheduleWindow?.({ startBeat: windowStartBeat, endBeat: effectiveHorizon }, due);
       if (due.length > 0) this.fire(due);
     }
     this.scheduledBeat = Math.max(this.scheduledBeat, effectiveHorizon);

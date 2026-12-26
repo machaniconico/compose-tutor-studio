@@ -71,3 +71,26 @@ describe('Phase 2C: Track Folders / Group Stacks & Track Freeze', () => {
     expect(manager.isFrozen(faster, track.id)).toBe(false);
   });
 });
+
+it('includes linked clip content and cutoff Read while ignoring wet controls', () => {
+  const p = createEmptyProject();
+  const t = p.tracks.find(t => t.type === 'instrument')!;
+  const owner = t.clips[0]!;
+  owner.notes = [{id:'n',startBeat:0,pitch:60,velocity:80,durationBeats:1}];
+  t.clips.push({...owner,id:'copy',aliasOf:owner.id,startBeat:4,notes:[]});
+  p.automationLanes.push({id:'cut',target:{trackId:t.id,type:'track-filter-cutoff'},bypassed:false,
+    points:[{id:'point',beat:0,value:1,interpolation:'hold'}]});
+  const key = () => computeTrackFreezeKey(p,t.id);
+  const original = key();
+  t.pan = .5;
+  t.volume = 0;
+  t.mute = true;
+  t.solo = true;
+  p.vcaGroups.push({id:'v',name:'V',memberTrackIds:[t.id],gain:2,mute:true});
+  expect(key()).toBe(original);
+  owner.notes[0]!.pitch++;
+  const edited = key();
+  expect(edited).not.toBe(original);
+  p.automationReadState.disabledTrackIds.push(t.id);
+  expect(key()).not.toBe(edited);
+});

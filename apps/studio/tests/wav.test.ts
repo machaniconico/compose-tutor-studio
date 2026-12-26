@@ -1,3 +1,4 @@
+import { createProjectMusicalTime } from '../src/audio/musicalTime';
 import { buildStemZip, planStemZip } from '../src/features/export/exportStems';
 import { integratedLoudness, truePeak } from '../src/audio/loudness';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -64,6 +65,7 @@ import {
   floatToInt24,
   planWavRender,
   renderProjectToWav,
+  renderFrozenTrackPcm,
   renderSelectedTrackToWav,
   resolveSelectedTrackRoutingMix,
   resolveWavRenderProject,
@@ -2762,4 +2764,54 @@ describe('P50 WAV export options', () => {
     expect(view.getUint16(34, true)).toBe(24);
     expect(bytes.byteLength).toBe(44 + 2 * 2 * 3);
   });
+});
+
+it('retains only a shared mono claim and dry frames ignore VCA and ducking', async () => {
+  const project = projectWithMasterOnly();
+  const master = project.tracks[0]!;
+  for (const id of ['a','b']) {
+    project.tracks.push({ ...master,id,type:'instrument' });
+    project.audioRouting.outputs.push({ sourceTrackId:id,destination:{ type:'master' } });
+  }
+  const { context } = installAudioClipOfflineContext();
+  vi.stubGlobal('OfflineAudioContext', function (channels: number, length: number, sampleRate: number) {
+    expect(channels).toBe(1);
+    return { ...context, startRendering: async () => ({
+      length,sampleRate,numberOfChannels:channels,getChannelData:()=>new Float32Array(length).fill(.2),
+    }) };
+  });
+  const dry = await renderFrozenTrackPcm(project,'a');
+  const count = context.createGain.mock.calls.length;
+  const wet = await renderFrozenTrackPcm({...project,
+    vcaGroups:[{id:'g',name:'G',gain:2,mute:true,memberTrackIds:['a']}],
+    sidechains:[{id:'s',targetTrackId:'a',sourceTrackId:'b',enabled:true,amount:1,attackSeconds:.01,releaseSeconds:.1}],
+  },'a');
+  try {
+    expect(context.createGain).toHaveBeenCalledTimes(count*2);
+    expect(dry.pcmLeft).toBe(dry.pcmRight);
+    expect(wet.pcmLeft.length).toBe(dry.pcmLeft.length);
+    expect(wet.pcmLeft.every((value,i)=>value===dry.pcmLeft[i])).toBe(true);
+    expect(getReservedHeavyAudioResourceBytes()).toBe(2*dry.pcmLeft.byteLength);
+  } finally {
+    dry.release();
+    dry.release();
+    wet.release();
+  }
+  expect(getReservedHeavyAudioResourceBytes()).toBe(0);
+});
+
+it('ducks a selected channel from a muted Audio Clip outside the stem', async () => {
+  const p = await projectWithAudioClip(canonicalMonoPcm16Wav(48000));
+  const audio = p.tracks[0]!;
+  audio.mute = true;
+  p.tracks.push({...audio,id:'target',type:'instrument',mute:false,clips:[]});
+  p.audioRouting.outputs.push({sourceTrackId:'target',destination:{type:'master'}});
+  p.sidechains.push({id:'r',sourceTrackId:audio.id,targetTrackId:'target',enabled:true,
+    amount:1,attackSeconds:.01,releaseSeconds:.2});
+  const {gains} = installAudioClipOfflineContext();
+  (await renderSelectedTrackToWav(p,'target')).release();
+  const dips = gains.flatMap(g => g.gain.commands.filter(c=>c.kind==='linear' && c.value===10**(-24/20)));
+  const {tempo} = createProjectMusicalTime(p);
+  expect(dips.map(c=>c.time)).toEqual(buildWavAudioClipPlans(p).map(plan=>tempo.beatToSeconds(plan.startBeat)+.01));
+  expect(dips.length).toBeGreaterThan(0);
 });

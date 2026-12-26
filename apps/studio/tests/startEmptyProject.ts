@@ -1,7 +1,7 @@
 import { useStore } from '../src/state/store';
 import { installLocalStorage } from './localStorageStub';
 
-function installSerialLocks(): void {
+export function installSerialLocks(): void {
   let tail: Promise<unknown> = Promise.resolve();
   const locks = {
     request<T>(_name: string, _options: unknown, callback: () => Promise<T> | T): Promise<T> {

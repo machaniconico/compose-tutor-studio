@@ -20,7 +20,7 @@ import {
   focusTrackSelectionControl,
   trackSelectionControlId,
 } from './trackPresentation';
-import { trackSilenceLabel, trackSilenceReason } from './trackAudibility';
+import { trackSilenceLabel, projectSilenceReasons } from './trackAudibility';
 import './trackAudibility.css';
 
 const loadAddTrackDialog = () =>
@@ -45,6 +45,7 @@ export function TrackList() {
   const [renamingTrackId, setRenamingTrackId] = useState<string | null>(null);
   const project = useStore((s) => s.project);
   const tracks = project.tracks;
+  const silenceFor = projectSilenceReasons(project);
   const audioAssets = project.audioAssets;
   const audioAssetIssues = useStore((s) => s.audioAssetIssues);
   const selectedTrackId = useStore((s) => s.editor.selectedTrackId);
@@ -92,7 +93,7 @@ export function TrackList() {
         {tracks.map((track) => {
           const isSelected = track.id === selectedTrackId;
           const controlName = accessibleTrackName(tracks, track);
-          const silenceReason = trackSilenceReason(tracks, track);
+          const silenceReason = silenceFor(track);
           const silenceLabel = trackSilenceLabel(silenceReason);
           const assetStatus = track.type === 'audio'
             ? audioTrackAssetSummary(track, audioAssets, audioAssetIssues)

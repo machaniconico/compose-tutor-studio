@@ -1,4 +1,4 @@
-// R3-2: v14 の新しい項目が再生・書き出しを変えないことの受け入れテスト (AC-70〜AC-72、AC-57 の GC 側)。
+// R3-2: v14 の未接続の項目が再生・書き出しを変えないことの受け入れテスト (AC-70〜AC-72、AC-57 の GC 側)。
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
@@ -164,9 +164,24 @@ afterEach(() => {
 });
 
 describe('R3-2 runtime compatibility', () => {
-  it('R3-2-AC-70 offline rendering ignores every new v14 entity and lane', async () => {
-    const before = await renderLog(accept(plain()));
-    const after = await renderLog(accept(enriched()));
+  it('R3-2-AC-70 offline rendering ignores metadata and unused lanes at both neutral and active mixer settings', async () => {
+    const full = accept(enriched());
+    const neutral = accept(plain());
+    const baseline = await renderLog(neutral);
+    expect(await renderLog({
+      ...full,
+      vcaGroups: full.vcaGroups.map(group => ({ ...group, gain: 1, mute: false })),
+      sidechains: full.sidechains.map(route => ({ ...route, enabled: false })),
+    })).toEqual(baseline);
+
+    // Phase 6C wires these two controls. Everything else must still leave
+    // every node, connection and AudioParam command identical.
+    const grouped = { ...neutral, vcaGroups: full.vcaGroups };
+    const groupLog = await renderLog(grouped);
+    expect(groupLog).not.toEqual(baseline);
+    const before = await renderLog({ ...grouped, sidechains: full.sidechains });
+    expect(before).not.toEqual(groupLog);
+    const after = await renderLog(full);
     expect(before.length).toBeGreaterThan(0);
     expect(after).toEqual(before);
   });

@@ -711,6 +711,17 @@ describe('buildTrackGraphs', () => {
     const plan = compileRouting(project);
     expect(estimateRoutingGraphNodeCount(project, plan, 'live')).toBe(4_095);
 
+    const route = { id:'duck', targetTrackId:'channel-0', sourceTrackId:'channel-2',
+      amount:0, attackSeconds:.01, releaseSeconds:.2, enabled:true };
+    const atCap = { ...project, sidechains:[route] };
+    expect(assertRoutingGraphNodeBudget(atCap, plan, 'live')).toBe(4096);
+    expect(estimateRoutingGraphNodeCount({...project,sidechains:[{...route,enabled:false}]},plan,'live')).toBe(4095);
+    const over = {...project,sidechains:[route,{...route,id:'other',targetTrackId:'channel-1'}]};
+    const probe = routingContext();
+    expect(() => buildTrackGraphs(probe.context, {} as AudioNode, over, 0, 'live', plan))
+      .toThrowError(expect.objectContaining({observedNodes:4097}));
+    expect(probe.context.createGain).not.toHaveBeenCalled();
+
     const extraReverb = {
       id: `reverb-${effectOrdinal++}`,
       type: 'reverb' as const,
@@ -1018,4 +1029,65 @@ describe('buildTrackGraphs', () => {
     expect(sessionMaster.master.disconnect).toHaveBeenCalledWith(engineMaster);
     expect(sessionMaster.master.disconnect).toHaveBeenCalledTimes(2);
   });
+});
+
+it('keeps both independent gains above unity and leaves automated and overridden params alone', () => {
+  const project = routingProject([track('a',{volume:2})], {
+    outputs:[{sourceTrackId:'a',destination:{type:'master'}}], sends:[],
+  });
+  const plan = compileRouting(project);
+  const {context,gains,panners} = routingContext();
+  const group = {id:'g',name:'G',memberTrackIds:['a'],mute:false,gain:2};
+  project.vcaGroups = [group];
+  const graphs = buildTrackGraphs(context,new RoutingTestNode() as unknown as AudioNode,project,0,'disabled',plan);
+  const graph = graphs.get('a')!;
+  expect(estimateRoutingGraphNodeCount(project,plan,'disabled')).toBe(5);
+  expect(gains[1]!.connections).toEqual([gains[2]]);
+  expect(gains[2]!.connections).toEqual([panners[0]]);
+  expect(panners[0]!.connections).toEqual([gains[3]]);
+  for (const gain of gains.slice(1,3)) expect(gain.gain.setValueAtTime).toHaveBeenCalledWith(2,0);
+  graph.scheduleAutomation('track-volume',1.3,4,'linear',true);
+  graph.beginAutomationOverride('track-pan',.7,1);
+  const pan = panners[0]!.pan;
+  const count = pan.cancelAndHoldAtTime.mock.calls.length;
+  applyMixState(graphs,{...project,vcaGroups:[{...group,gain:.5}]},2,plan,'vca');
+  expect(gains[2]!.gain.setTargetAtTime).toHaveBeenCalledWith(.5,2,.01);
+  expect(gains[1]!.gain.cancelAndHoldAtTime).not.toHaveBeenCalled();
+  expect(pan.cancelAndHoldAtTime).toHaveBeenCalledTimes(count);
+  graph.scheduleAutomation('track-pan',0,4,'linear',true);
+  expect(pan.linearRampToValueAtTime).not.toHaveBeenCalledWith(0,4);
+  graph.dispose();
+});
+
+it('falls back to the panner for post-fader edges when an inline meter rejects connections', () => {
+  const project = routingProject([track('a')], {
+    outputs:[{sourceTrackId:'a',destination:{type:'master'}}], sends:[],
+  });
+  const {context,gains,panners} = routingContext();
+  const meter = new RoutingTestNode();
+  meter.connect.mockImplementation(()=>{ throw Error('unavailable'); });
+  Object.assign(context,{createAnalyser:()=>meter});
+  const graphs = buildTrackGraphs(context,new RoutingTestNode() as unknown as AudioNode,project,0,'live');
+  expect(panners[0]!.connections).toContain(gains[3]);
+  graphs.get('a')!.dispose();
+  expect(meter.disconnect).toHaveBeenCalled();
+  expect(panners[0]!.connections).toHaveLength(0);
+});
+
+it('blocks traversal through a VCA-muted nested Bus while a zero gain preserves solo feeds', () => {
+  const project = routingProject([track('a'),track('b',{type:'bus'}),track('c',{type:'bus',solo:true})], {
+    outputs:[
+      {sourceTrackId:'a',destination:{type:'master'}},
+      {sourceTrackId:'b',destination:{type:'bus',trackId:'c'}},
+      {sourceTrackId:'c',destination:{type:'master'}},
+    ],
+    sends:[{id:'send',sourceTrackId:'a',targetBusId:'b',gain:1,position:'pre-fader',enabled:true}],
+  });
+  const plan = compileRouting(project);
+  const mix = (mute:boolean) => resolveAudioRoutingMix({...project,vcaGroups:[
+    {id:'vca',name:'V',memberTrackIds:['b'],gain:0,mute},
+  ]},plan);
+  expect(mix(true).audibleChannelIds).toEqual(new Set(['c']));
+  expect(mix(false).audibleChannelIds).toEqual(new Set(['a','b','c']));
+  expect(mix(false).edgeGains.get('output:a')).toBe(0);
 });

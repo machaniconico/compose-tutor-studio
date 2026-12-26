@@ -272,3 +272,13 @@ describe('Mixer mute/solo accessibility', () => {
     expect(html).toContain('1つのトラックから追加できるセンドは最大16件です。');
   });
 });
+
+it('names VCA controls and omits Master assignments and sidechain inputs', async () => {
+  const {addStudioVcaGroup} = await import('../src/state/routingActions');
+  expect(addStudioVcaGroup('伴奏').ok).toBe(true);
+  Object.assign(useStore.getInitialState(), useStore.getState());
+  const html = renderToStaticMarkup(<MixerStrip />);
+  for (const label of ['伴奏 音量','伴奏 ミュート','伴奏 削除']) expect(html).toContain('aria-label="'+label+'"');
+  expect(html).not.toContain('aria-label="Master 音量グループ"');
+  expect(html).not.toContain('aria-label="Master 音量を下げるきっかけ（サイドチェイン）"');
+});

@@ -1,13 +1,13 @@
 import { isPlaybackTarget } from '@cts/project-model';
 // Per-track audio routing graph and mute/solo resolution.
 //
-// Each non-master track gets: trackGain (volume) -> insert effects -> panner (pan) -> master bus.
+// Each non-master track gets: fader -> VCA -> inserts -> ducking -> pan -> meter -> routes.
 // The master bus + soft limiter live on the AudioEngine. Mute/solo is resolved
 // by the pure `computeAudibleTracks` so the rule ("any solo => only solos; mute
 // always wins") is unit-testable without any audio nodes, then applied to the
 // live gain nodes.
 
-import { applySidechainRamps, compileSidechainGainRamps, type SidechainConfig } from './sidechain';
+import { activeSidechains, applySidechainRamps, compileSidechainGainRamps, type SidechainConfig } from './sidechain';
 import {
   compileAudioRouting,
   type AutomationTarget,
@@ -26,7 +26,7 @@ import {
   applyAudioParam,
   clampPan,
   clampVolume,
-  resolveTrackMix,
+  resolveTrackMix, resolveVcaByTrack,
   type MixUpdateMode,
 } from './mixState';
 import {
@@ -109,21 +109,6 @@ function createMeterAnalyser(ctx: BaseAudioContext): AnalyserNode | null {
     return analyser;
   } catch {
     return null;
-  }
-}
-
-function connectMeter(analyser: AnalyserNode, source: AudioNode, destination: AudioNode): boolean {
-  try {
-    source.connect(analyser);
-    analyser.connect(destination);
-    return true;
-  } catch {
-    try {
-      source.connect(destination);
-    } catch {
-      // If the graph is already torn down, keep meter setup as a no-op.
-    }
-    return false;
   }
 }
 
@@ -243,12 +228,12 @@ export function readMasterSpectrumSnapshot(): MasterSpectrumSnapshot {
  *
  * Pure: returns a Set of audible track ids. Unit tested.
  */
-export function computeAudibleTracks(tracks: readonly Track[]): Set<string> {
+export function computeAudibleTracks(tracks: readonly Track[], vca?: ReturnType<typeof resolveVcaByTrack>): Set<string> {
   const soundTracks = tracks.filter((t) => t.type !== 'master');
-  const anySolo = soundTracks.some((t) => t.solo && !t.mute);
+  const anySolo = soundTracks.some((t) => t.solo && !t.mute && !vca?.get(t.id)?.mute);
   const audible = new Set<string>();
   for (const t of soundTracks) {
-    if (t.mute) continue;
+    if (t.mute || vca?.get(t.id)?.mute) continue;
     if (anySolo && !t.solo) continue;
     audible.add(t.id);
   }
@@ -300,12 +285,13 @@ export function estimateRoutingGraphNodeCount(
   metering: 'live' | 'disabled',
 ): number {
   const channels = project.tracks.filter((track) => track.type !== 'master');
+  const ducks = activeSidechains(project);
   const masterMeterNodes = metering === 'live'
     && project.tracks.some((track) => track.type === 'master')
     ? 2
     : 0;
   return masterMeterNodes + channels.reduce(
-    (count, track) => count + 4 + (metering === 'live' ? 1 : 0)
+    (count, track) => count + 4 + Number(ducks.has(track.id)) + (metering === 'live' ? 1 : 0)
       + effectChainNodeCount(track.effects),
     plan.edges.length,
   );
@@ -361,6 +347,8 @@ export function resolveAudioRoutingMix(
   plan: CompiledAudioRoutingPlan,
 ): ResolvedAudioRoutingMix {
   const tracks = new Map(project.tracks.map((track) => [track.id, track]));
+  const vca = resolveVcaByTrack(project.vcaGroups);
+  const muted = (track: Track) => track.mute || vca.get(track.id)?.mute;
   const sends = currentSendById(project);
   const activeStructuralEdges = plan.edges.filter((edge) => {
     if (edge.kind === 'output') return true;
@@ -381,14 +369,14 @@ export function resolveAudioRoutingMix(
   }
 
   const solos = project.tracks.filter(
-    (track) => track.type !== 'master' && track.solo && !track.mute,
+    (track) => track.type !== 'master' && track.solo && !muted(track),
   );
   const audibleChannelIds = new Set<string>();
   const allowedEdgeIds = new Set<string>();
 
   if (solos.length === 0) {
     for (const track of project.tracks) {
-      if (track.type !== 'master' && !track.mute) audibleChannelIds.add(track.id);
+      if (track.type !== 'master' && !muted(track)) audibleChannelIds.add(track.id);
     }
     for (const edge of activeStructuralEdges) {
       if (audibleChannelIds.has(edge.sourceTrackId)) {
@@ -404,11 +392,11 @@ export function resolveAudioRoutingMix(
         if (!trackId || visited.has(trackId)) continue;
         visited.add(trackId);
         const track = tracks.get(trackId);
-        if (!track || track.type === 'master' || track.mute) continue;
+        if (!track || track.type === 'master' || muted(track)) continue;
         audibleChannelIds.add(trackId);
         for (const edge of incoming.get(trackId) ?? []) {
           const source = tracks.get(edge.sourceTrackId);
-          if (!source || source.type === 'master' || source.mute) continue;
+          if (!source || source.type === 'master' || muted(source)) continue;
           allowedEdgeIds.add(audioRoutingEdgeKey(edge));
           pending.push(edge.sourceTrackId);
         }
@@ -422,7 +410,7 @@ export function resolveAudioRoutingMix(
         if (!trackId || visited.has(trackId)) continue;
         visited.add(trackId);
         const track = tracks.get(trackId);
-        if (!track || track.type === 'master' || track.mute) continue;
+        if (!track || track.type === 'master' || muted(track)) continue;
         audibleChannelIds.add(trackId);
         for (const edge of outgoing.get(trackId) ?? []) {
           allowedEdgeIds.add(audioRoutingEdgeKey(edge));
@@ -474,11 +462,11 @@ export class TrackGraph {
   private readonly ctx: BaseAudioContext;
   private readonly audibilityGate: GainNode | null;
   private ducking: GainNode | null = null;
-  private releaseEnd = 0;
+  private envelope = { onset: -1, gain: 1 };
   private readonly fader: GainNode;
   private readonly panner: StereoPannerNode;
-  private readonly output: AudioNode;
-  private readonly outputGain: GainNode | null;
+  private output: AudioNode;
+  private readonly vcaGain: GainNode | null;
   private readonly meter: AnalyserNode | null;
   private readonly routeEdges = new Map<string, OwnedRouteEdge>();
   private readonly automationOverrides = new Map<
@@ -502,27 +490,33 @@ export class TrackGraph {
     let audibilityGate: GainNode | null = null;
     let fader: GainNode | null = null;
     let panner: StereoPannerNode | null = null;
-    let outputGain: GainNode | null = null;
+    let vcaGain: GainNode | null = null;
     let meter: AnalyserNode | null = null;
     try {
       if (routed) audibilityGate = ctx.createGain();
       fader = ctx.createGain();
       panner = ctx.createStereoPanner();
-      if (routed) outputGain = ctx.createGain();
+      if (routed) vcaGain = ctx.createGain();
       meter = metering === 'live' ? createMeterAnalyser(ctx) : null;
       // Fail silent until buildTrackGraphs applies the resolved initial mix.
       if (audibilityGate) audibilityGate.gain.value = 0;
       fader.gain.value = 0;
       panner.pan.value = clampPan(track.pan);
       if (audibilityGate) audibilityGate.connect(fader);
-      const output = outputGain ?? destination;
-      if (!output) throw new Error('TrackGraph: routed output node is unavailable.');
-      if (!meter) panner.connect(output);
-      else if (connectMeter(meter, panner, output)) {
-        meterAnalysers.set(this.trackId, meter);
+      if (vcaGain) fader.connect(vcaGain);
+      if (meter) {
+        try {
+          panner.connect(meter);
+          if (destination) meter.connect(destination);
+          meterAnalysers.set(this.trackId, meter);
+        } catch {
+          try { panner.disconnect(meter); } catch { /* no connection */ }
+          meter = null;
+        }
       }
+      if (!meter && destination) panner.connect(destination);
     } catch (error) {
-      for (const node of [audibilityGate, fader, panner, meter, outputGain]) {
+      for (const node of [audibilityGate, fader, panner, meter, vcaGain]) {
         try { node?.disconnect(); } catch { /* never connected */ }
       }
       if (meter && meterAnalysers.get(this.trackId) === meter) {
@@ -533,8 +527,8 @@ export class TrackGraph {
     this.audibilityGate = audibilityGate;
     this.fader = fader;
     this.panner = panner;
-    this.outputGain = outputGain;
-    this.output = outputGain ?? panner;
+    this.vcaGain = vcaGain;
+    this.output = meter ?? panner;
     this.meter = meter;
     // Routed voices enter the audibility gate. Legacy/direct construction keeps
     // the historical public input=fader shape used by isolated effect tests.
@@ -562,6 +556,14 @@ export class TrackGraph {
       applyAudioParam(this.fader.gain, mix.gain, when, mode);
     }
     applyAudioParam(this.panner.pan, mix.pan, when, mode);
+  }
+
+  applyVcaGain(gain: number, when: number, mode: MixUpdateMode): void {
+    if (this.vcaGain) applyAudioParam(this.vcaGain.gain, gain, when, mode);
+  }
+
+  private get insertFeed() {
+    return this.vcaGain ?? this.fader;
   }
 
   /** Update only the routed channel gate, preserving fader/pan automation. */
@@ -818,12 +820,12 @@ export class TrackGraph {
     const nextChain = buildEffectChain(this.ctx, configs, bpm);
     const previousChain = this.effectChain;
     try {
-      this.fader.disconnect();
+      this.insertFeed.disconnect();
       this.connectEffectChain(nextChain);
     } catch (error) {
       nextChain.dispose();
       try {
-        this.fader.disconnect();
+        this.insertFeed.disconnect();
         if (previousChain) this.connectEffectChain(previousChain);
       } catch {
         // Preserve the new-chain failure. The caller will surface it and a full
@@ -839,21 +841,21 @@ export class TrackGraph {
 
   private connectEffectChain(chain: BuiltEffectChain): void {
     if (chain.isBypassed || chain.input === null || chain.output === null) {
-      this.fader.connect(this.ducking ?? this.panner);
+      this.insertFeed.connect(this.ducking ?? this.panner);
       return;
     }
-    this.fader.connect(chain.input);
+    this.insertFeed.connect(chain.input);
     chain.output.connect(this.ducking ?? this.panner);
   }
 
   setDucking(enabled: boolean) {
     if (!!this.ducking === enabled) return;
-    const tail = this.effectChain?.output ?? this.fader;
+    const tail = this.effectChain?.output ?? this.insertFeed;
     if (this.ducking) {
       tail.disconnect(this.ducking);
       this.ducking.disconnect();
       this.ducking = null;
-      this.releaseEnd = 0;
+      this.envelope.onset = -1;
       tail.connect(this.panner);
     } else {
       this.ducking = this.ctx.createGain();
@@ -867,16 +869,9 @@ export class TrackGraph {
   duck(config: SidechainConfig, times: number[]) {
     const param = this.ducking?.gain;
     if (!param) return;
-    const ramps = compileSidechainGainRamps([...new Set(times)], config);
-    const first = ramps[0];
-    if (!first) return;
-    // A new lookahead batch may overlap the preceding release.
-    if (first.timeSeconds < this.releaseEnd) {
-      param.cancelScheduledValues(first.timeSeconds);
-      param.linearRampToValueAtTime(1, Math.max(0, first.timeSeconds - 0.0001));
-    }
+    const ramps = compileSidechainGainRamps(times, config, this.envelope);
+    if (ramps[0]?.kind === 'linear') param.cancelScheduledValues(ramps[0].timeSeconds);
     applySidechainRamps(param, ramps);
-    this.releaseEnd = ramps[ramps.length - 1]!.timeSeconds;
   }
 
   /** Allocate and connect one independently gated main/send edge. */
@@ -885,17 +880,25 @@ export class TrackGraph {
     position: 'pre-fader' | 'post-fader',
     destination: AudioNode,
   ): void {
-    if (!this.audibilityGate || !this.outputGain) {
+    if (!this.audibilityGate || !this.vcaGain) {
       throw new Error('TrackGraph: direct graphs cannot own routing edges.');
     }
     if (this.routeEdges.has(key)) {
       throw new Error(`TrackGraph: duplicate routing edge ${key}.`);
     }
-    const tap = position === 'pre-fader' ? this.audibilityGate : this.output;
+    let tap = position === 'pre-fader' ? this.audibilityGate : this.output;
     const gain = this.ctx.createGain();
     gain.gain.value = 0;
     try {
-      tap.connect(gain);
+      try {
+        tap.connect(gain);
+      } catch (error) {
+        if (tap !== this.meter) throw error;
+        // Some WebViews can read an analyser but cannot use it inline.
+        // Existing edges retain their own tap for disposal.
+        tap = this.output = this.panner;
+        tap.connect(gain);
+      }
       gain.connect(destination);
       this.routeEdges.set(key, { key, tap, gain });
     } catch (error) {
@@ -925,7 +928,7 @@ export class TrackGraph {
     }
     this.routeEdges.clear();
     try { this.audibilityGate?.disconnect(); } catch { /* already disconnected */ }
-    this.ducking?.disconnect();
+    try { this.ducking?.disconnect(); } catch { /* already disconnected */ }
     try { this.fader.disconnect(); } catch { /* already disconnected */ }
     this.effectChain?.dispose();
     try { this.panner.disconnect(); } catch { /* already disconnected */ }
@@ -939,7 +942,7 @@ export class TrackGraph {
         meterAnalysers.delete(this.trackId);
       }
     }
-    try { this.outputGain?.disconnect(); } catch { /* already disconnected */ }
+    try { this.vcaGain?.disconnect(); } catch { /* already disconnected */ }
   }
 }
 
@@ -981,6 +984,7 @@ export function buildTrackGraphs(
       graphs.set(track.id, graph);
     }
     if (project && plan && routingMix) {
+      const groups = resolveVcaByTrack(project.vcaGroups);
       for (const edge of plan.edges) {
         const sourceGraph = graphs.get(edge.sourceTrackId);
         if (!sourceGraph) throw new AudioRoutingGraphError(
@@ -1006,6 +1010,7 @@ export function buildTrackGraphs(
       for (const track of tracks) {
         const graph = graphs.get(track.id);
         if (!graph) continue;
+        graph.applyVcaGain(groups.get(track.id)?.gain ?? 1, when, 'immediate');
         graph.apply(track, routingMix.audibleChannelIds.has(track.id), when, 'immediate');
       }
       for (const edge of plan.edges) {
@@ -1042,6 +1047,8 @@ export function applyMixState(
   source: readonly Track[] | Project,
   when: number,
   suppliedPlan?: CompiledAudioRoutingPlan,
+  mode: 'full' | 'vca' = 'full',
+  suppliedMix?: ResolvedAudioRoutingMix,
 ): void {
   const legacyTracks = Array.isArray(source) ? source : null;
   const project = legacyTracks ? null : source as Project;
@@ -1050,14 +1057,20 @@ export function applyMixState(
   // Effect edits can rebuild insert chains while a session is running. Recheck
   // the same static-node ceiling used at startup before touching any live node,
   // so a newly adopted effect cannot bypass the allocation preflight.
-  if (project && plan) assertRoutingGraphNodeBudget(project, plan, 'live');
+  if (project && plan && mode === 'full') assertRoutingGraphNodeBudget(project, plan, 'live');
   const audible = project && plan
-    ? resolveAudioRoutingMix(project, plan)
+    ? suppliedMix ?? resolveAudioRoutingMix(project, plan)
     : null;
+  const groups = resolveVcaByTrack(project?.vcaGroups ?? []);
   const legacyAudible = audible ? null : computeAudibleTracks(tracks);
   for (const track of tracks) {
     const graph = graphs.get(track.id);
     if (!graph) continue;
+    graph.applyVcaGain(groups.get(track.id)?.gain ?? 1, when, 'smoothed');
+    if (mode === 'vca') {
+      graph.applyAudibility(!!audible?.audibleChannelIds.has(track.id), when, 'smoothed');
+      continue;
+    }
     graph.updateEffects(track.effects, project?.bpm);
     graph.apply(
       track,

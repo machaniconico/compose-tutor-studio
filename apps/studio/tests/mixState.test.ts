@@ -152,3 +152,14 @@ describe('audio param application', () => {
     expect(param.setValueAtTime).toHaveBeenCalledWith(0, 0);
   });
 });
+
+it('compares effective VCA scalars independently of identity and name', () => {
+  const tracks = [track('a')];
+  const group = {id:'g', name:'G', memberTrackIds:['a'], gain:1, mute:false};
+  expect(hasLiveMixChanged(tracks,tracks,[],[group])).toBe(false);
+  expect(hasLiveMixChanged(tracks,tracks,[group],[{...group,name:'H'}])).toBe(false);
+  expect(hasLiveMixChanged(tracks,tracks,[],[{...group,gain:2,memberTrackIds:[]}])).toBe(false);
+  for (const patch of [{gain:2},{mute:true}]) {
+    expect(hasLiveMixChanged(tracks,tracks,[group],[{...group,...patch}])).toBe(true);
+  }
+});

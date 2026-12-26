@@ -54,3 +54,20 @@ export function reconcileMixerReferences(project: Project): Project {
   }
   return { ...project, automationLanes, sidechains, trackFreezes, vcaGroups };
 }
+
+/** Validate that targetTrackId cannot side-chain from itself or form a cycle. */
+export function hasSidechainCycle(
+  edges: ReadonlyMap<string, string>,
+  targetTrackId: string,
+  sourceTrackId: string,
+): boolean {
+  if (targetTrackId === sourceTrackId) return true;
+  const visited = new Set<string>([targetTrackId]);
+  let cursor: string | undefined = sourceTrackId;
+  while (cursor !== undefined) {
+    if (visited.has(cursor)) return true;
+    visited.add(cursor);
+    cursor = edges.get(cursor);
+  }
+  return false;
+}

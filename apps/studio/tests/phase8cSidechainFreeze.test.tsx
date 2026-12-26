@@ -1,10 +1,17 @@
 // @vitest-environment jsdom
+import { installSerialLocks } from './startEmptyProject';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { createEmptyProject, createTrack } from '@cts/project-model';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { useStore } from '../src/state/store';
 import { MixerStrip } from '../src/features/mixer/MixerStrip';
-import { setSidechain, sidechainStore } from '../src/features/mixer/sidechainStore';
+import { createHash, webcrypto } from 'node:crypto';
+import { setStudioSidechain } from '../src/state/routingActions';
+import { activeSidechains } from '../src/audio/sidechain';
+import { computeTrackFreezeKey } from '../src/audio/trackFreeze';
+import { getTrackFreezeStatus } from '../src/features/mixer/trackFreezeStore';
+import { MAX_HEAVY_AUDIO_RESOURCE_BYTES, reserveHeavyAudioResources, getReservedHeavyAudioResourceBytes } from '../src/audio/audioResourceReservation';
+import { decodeProjectJson, encodeProjectJson, reconcileMixerReferences } from '@cts/project-model';
 import { freezeTrack, getFrozenEntry, isFreezing, isFrozen, unfreezeTrack } from '../src/features/mixer/trackFreezeStore';
 import { initAudioBridge, startSynchronizedRecordingPlayback } from '../src/audio/playback';
 import * as wav from '../src/audio/wav';
@@ -64,11 +71,15 @@ project.tracks[1]!.clips[0]!.notes = [
   { id: 'trigger', startBeat: 0.1, durationBeats: 1, pitch: 48, velocity: 90 },
 ];
 const config = { sourceTrackId: source, amount: 0.5, attackSeconds: 0.01, releaseSeconds: 0.2 };
-function activate() {
-  useStore.setState(s => ({ project, saveState: { ...s.saveState, activationId: crypto.randomUUID() } }));
+const snapshot = () => useStore.getState().project;
+const setSidechain = (id: string, patch: typeof config | null) => setStudioSidechain(id, patch).ok;
+async function activate(projectToOpen = project) {
+  expect(await useStore.getState().replaceProject(projectToOpen)).toBe(true);
 }
-beforeEach(() => {
-  activate();
+beforeEach(async () => {
+  installSerialLocks();
+  vi.stubGlobal('crypto', webcrypto);
+  await activate();
   live = new Context();
   vi.stubGlobal('OfflineAudioContext', class extends Context {
     constructor(...args: ConstructorParameters<typeof Context>) {
@@ -77,25 +88,27 @@ beforeEach(() => {
     }
   });
 });
-afterEach(() => {
+afterEach(async () => {
   cleanup();
+  await useStore.getState().flushPendingSave();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
 
-it('rejects cycles, removes missing references and clears on either activation change', () => {
+it('rejects cycles, removes missing references and clears on either activation change', async () => {
   expect(setSidechain(source, config)).toBe(false);
   expect(setSidechain(target, config)).toBe(true);
   expect(setSidechain(source, { ...config, sourceTrackId: target })).toBe(false);
-  useStore.setState({ project: { ...project, tracks: project.tracks.filter(t => t.id !== source) } });
-  expect(sidechainStore.getSnapshot().size).toBe(0);
-  activate();
+  const saved = snapshot();
+  useStore.setState({ project: reconcileMixerReferences({ ...saved, tracks: saved.tracks.filter(t => t.id !== source) }) });
+  expect(activeSidechains(snapshot()).size).toBe(0);
+  await activate(saved);
+  expect(activeSidechains(snapshot()).get(target)).toMatchObject(config);
+  await activate();
+  expect(activeSidechains(snapshot()).size).toBe(0);
   setSidechain(target, config);
-  activate();
-  expect(sidechainStore.getSnapshot().size).toBe(0);
-  setSidechain(target, config);
-  useStore.setState({ project: { ...project, id: 'other' } });
-  expect(sidechainStore.getSnapshot().size).toBe(0);
+  await activate({ ...project, id: 'other' });
+  expect(activeSidechains(snapshot()).size).toBe(0);
 });
 
 it('rejects bus and master sidechain sources and omits them from the picker', () => {
@@ -104,7 +117,7 @@ it('rejects bus and master sidechain sources and omits them from the picker', ()
   useStore.setState({ project: { ...project, tracks: [...project.tracks, bus] } });
   expect(setSidechain(target, { ...config, sourceTrackId: bus.id })).toBe(false);
   expect(setSidechain(target, { ...config, sourceTrackId: master.id })).toBe(false);
-  expect(sidechainStore.getSnapshot().has(target)).toBe(false);
+  expect(activeSidechains(snapshot()).has(target)).toBe(false);
 
   render(<MixerStrip />);
   const select = screen.getByLabelText<HTMLSelectElement>('Chords 音量を下げるきっかけ（サイドチェイン）');
@@ -125,10 +138,10 @@ function duckCommands(ctx: Context) {
 }
 
 it('adds only one configured duck gain and matches live and WAV onset times', async () => {
-  (await wav.renderProjectToWav(project)).release();
+  (await wav.renderProjectToWav(snapshot())).release();
   const count = offline.createGain.mock.calls.length;
   setSidechain(target, config);
-  (await wav.renderProjectToWav(project)).release();
+  (await wav.renderProjectToWav(snapshot())).release();
   expect(offline.createGain).toHaveBeenCalledTimes(count + 1);
   const expected = duckCommands(offline);
   const dispose = initAudioBridge();
@@ -141,20 +154,20 @@ it('adds only one configured duck gain and matches live and WAV onset times', as
     dispose();
   }
   setSidechain(target, null);
-  (await wav.renderProjectToWav(project)).release();
+  (await wav.renderProjectToWav(snapshot())).release();
   expect(offline.createGain).toHaveBeenCalledTimes(count);
 });
 
 it('plays dry mono PCM instead of notes, invalidates on edit and supports explicit release', async () => {
-  expect(await freezeTrack(project, source)).toBe(true);
-  expect(isFrozen(project, source)).toBe(true);
+  expect(await freezeTrack(snapshot(), source)).toBe(true);
+  expect(isFrozen(snapshot(), source)).toBe(true);
   expect(offline.channels).toBe(1);
-  expect(getFrozenEntry(project, source)).toMatchObject({
+  expect(getFrozenEntry(snapshot(), source)).toMatchObject({
     channelCount: 1,
     pcmLeft: expect.any(Float32Array),
     pcmRight: expect.any(Float32Array),
   });
-  expect(getFrozenEntry(project, source)?.pcmRight[0]).toBe(0.25);
+  expect(getFrozenEntry(snapshot(), source)?.pcmRight[0]).toBe(0.25);
   const dispose = initAudioBridge();
   try {
     useStore.getState().play();
@@ -164,7 +177,7 @@ it('plays dry mono PCM instead of notes, invalidates on edit and supports explic
     expect(bufferSource.buffer?.numberOfChannels).toBe(1);
     expect(bufferSource.buffer?.getChannelData(0)[0]).toBe(0.25);
     expect(live.createOscillator).not.toHaveBeenCalled();
-    const edited = structuredClone(project);
+    const edited = structuredClone(snapshot());
     edited.tracks[1]!.clips[0]!.notes![0]!.velocity = 100;
     useStore.setState({ project: edited });
     expect(isFrozen(useStore.getState().project, source)).toBe(false);
@@ -174,17 +187,17 @@ it('plays dry mono PCM instead of notes, invalidates on edit and supports explic
     useStore.getState().stop();
     dispose();
   }
-  activate();
-  expect(await freezeTrack(project, source)).toBe(true);
+  await activate();
+  expect(await freezeTrack(snapshot(), source)).toBe(true);
   expect(unfreezeTrack(source)).toBe(true);
-  expect(isFrozen(project, source)).toBe(false);
+  expect(isFrozen(snapshot(), source)).toBe(false);
 });
 
 it.each([
   { mode: 'cycle', cycle: { loopStartBeat: 0, loopEndBeat: 2, passCount: 2 } },
   { mode: 'one-shot', cycle: undefined },
 ])('uses scheduled notes for synchronized $mode playback with a frozen track', async ({ cycle }) => {
-  expect(await freezeTrack(project, source)).toBe(true);
+  expect(await freezeTrack(snapshot(), source)).toBe(true);
   const operationId = 1;
   const previousTransport = useStore.getState().transport;
   useStore.setState({
@@ -204,7 +217,7 @@ it.each([
     const armCapture = vi.fn(async (_context: AudioContext, _startFrame: number) => {});
     const playback = startSynchronizedRecordingPlayback({
       operationId,
-      projectSnapshot: project,
+      projectSnapshot: snapshot(),
       startBeat: 0,
       ...(cycle ? { cycle } : {}),
       signal: controller.signal,
@@ -217,7 +230,7 @@ it.each([
     await vi.advanceTimersByTimeAsync(25);
     await started;
     expect(useStore.getState().transport.phase).toBe('playing');
-    expect(isFrozen(project, source)).toBe(true);
+    expect(isFrozen(snapshot(), source)).toBe(true);
     expect(live.createBufferSource).not.toHaveBeenCalled();
     expect(live.createOscillator).toHaveBeenCalled();
   } finally {
@@ -241,28 +254,28 @@ it('rejects recording, busy and external edits, and discards stale renders', asy
   for (const blocked of [{ midiRecordingActive: true }, { projectOperationBusy: true },
     { audioRecordingOperationId: 1 }]) {
     useStore.setState(blocked);
-    expect(await freezeTrack(project, source)).toBe(false);
+    expect(await freezeTrack(snapshot(), source)).toBe(false);
     useStore.setState({ midiRecordingActive: false, projectOperationBusy: false, audioRecordingOperationId: null });
   }
   const token = {};
   expect(useStore.getState().beginProjectTransaction(token)).toBe(true);
-  expect(await freezeTrack(project, source)).toBe(false);
+  expect(await freezeTrack(snapshot(), source)).toBe(false);
   useStore.getState().cancelProjectTransaction(token);
-  const first = freezeTrack(project, source);
+  const first = freezeTrack(snapshot(), source);
   expect(isFreezing(source)).toBe(true);
-  activate();
-  const retry = freezeTrack(project, source);
+  await activate();
+  const retry = freezeTrack(snapshot(), source);
   expect(await first).toBe(false);
   expect(await retry).toBe(true);
-  activate();
-  expect(isFrozen(project, source)).toBe(false);
-  const pending = freezeTrack(project, source);
+  await activate();
+  expect(isFrozen(snapshot(), source)).toBe(false);
+  const pending = freezeTrack(snapshot(), source);
   useStore.setState({ project: { ...project, lengthBeats: 8 } });
   expect(await pending).toBe(false);
   expect(isFreezing(source)).toBe(false);
 });
 
-it('edits the session controls and exposes disabled and pressed states', async () => {
+it('edits the persisted controls and exposes disabled and pressed states', async () => {
   render(<MixerStrip />);
   const selectName = 'Chords 音量を下げるきっかけ（サイドチェイン）';
   const select = screen.getByLabelText<HTMLSelectElement>(selectName);
@@ -272,7 +285,7 @@ it('edits the session controls and exposes disabled and pressed states', async (
   fireEvent.change(select, { target: { value: source } });
   fireEvent.change(screen.getByLabelText('Chords サイドチェイン 深さ'), { target: { value: '76' } });
   fireEvent.change(screen.getByLabelText('Chords サイドチェイン 戻り'), { target: { value: '320' } });
-  expect(sidechainStore.getSnapshot().get(target)).toMatchObject({ amount: 0.76, releaseSeconds: 0.32 });
+  expect(activeSidechains(snapshot()).get(target)).toMatchObject({ amount: 0.76, releaseSeconds: 0.32 });
   expect(screen.getByLabelText('Bass 音量を下げるきっかけ（サイドチェイン）')
     .querySelector(`option[value="${target}"]`)).toBeNull();
   const button = screen.getByRole<HTMLButtonElement>('button', { name: 'Chords フリーズ', pressed: false });
@@ -289,4 +302,219 @@ it('edits the session controls and exposes disabled and pressed states', async (
   expect(button.textContent).toBe('フリーズ');
   fireEvent.click(screen.getByRole('button', { name: 'Chords フリーズ', pressed: true }));
   expect(button.getAttribute('aria-pressed')).toBe('false');
+});
+
+it('persists only the UTF-8 digest and repairs a cold cache without history', async () => {
+  const key = computeTrackFreezeKey(project, source)!;
+  const bytes = getReservedHeavyAudioResourceBytes();
+  expect(await freezeTrack(snapshot(), source)).toBe(true);
+  const frozen = snapshot();
+  const entry = getFrozenEntry(frozen,source)!;
+  expect(entry.pcmLeft).toBe(entry.pcmRight);
+  expect(getReservedHeavyAudioResourceBytes()).toBe(bytes + entry.pcmLeft.byteLength);
+  expect(frozen.trackFreezes).toEqual([{trackId:source,contentKeySha256:createHash('sha256').update(key).digest('hex')}]);
+  const encoded = encodeProjectJson(frozen);
+  if (!encoded.ok) throw Error('encode');
+  expect(encoded.json).not.toContain('pcmLeft');
+  const reopened = decodeProjectJson(encoded.json);
+  if (!reopened.ok) throw Error('decode');
+  expect(computeTrackFreezeKey(reopened.project,source)).toBe(key);
+  await activate(reopened.project);
+  expect(getReservedHeavyAudioResourceBytes()).toBe(bytes);
+  expect(getTrackFreezeStatus(snapshot(),source)).toBe('needs-render');
+  const before = useStore.getState();
+  expect(await freezeTrack(snapshot(),source)).toBe(true);
+  expect(useStore.getState().past).toBe(before.past);
+  expect(useStore.getState().saveState.revision).toBe(before.saveState.revision);
+  expect(setSidechain(target,config)).toBe(true);
+  expect(getTrackFreezeStatus(snapshot(),source)).toBe('active');
+  const edit = structuredClone(snapshot());
+  edit.tracks[1]!.clips[0]!.notes![0]!.velocity++;
+  useStore.setState({project:edit});
+  await vi.waitFor(()=>expect(getTrackFreezeStatus(snapshot(),source)).toBe('stale'));
+  expect(await freezeTrack(snapshot(),source)).toBe(true);
+  expect(snapshot().trackFreezes).not.toEqual(frozen.trackFreezes);
+  expect(unfreezeTrack(source)).toBe(true);
+  useStore.getState().undo();
+  expect(getTrackFreezeStatus(snapshot(),source)).toBe('needs-render');
+  useStore.getState().redo();
+  expect(snapshot().trackFreezes).toEqual([]);
+});
+
+function holdRender() {
+  let finish!: () => void;
+  const release = vi.fn();
+  const mono = new Float32Array(32);
+  const wait = new Promise<void>(resolve => { finish = resolve; });
+  const render = vi.spyOn(wav,'renderFrozenTrackPcm').mockImplementationOnce(async () => {
+    await wait;
+    return { pcmLeft:mono,pcmRight:mono,sampleRate:48000,channelCount:1,release };
+  });
+  return { finish, release, render, mono };
+}
+
+it('clear and retry supersede a late render without losing intervening mixer changes', async () => {
+  const first = holdRender();
+  const old = freezeTrack(snapshot(),source);
+  await vi.waitFor(()=>expect(first.render).toHaveBeenCalledOnce());
+  expect(unfreezeTrack(source)).toBe(true);
+  const second = holdRender();
+  const retry = freezeTrack(snapshot(),source);
+  await vi.waitFor(()=>expect(second.render).toHaveBeenCalledOnce());
+  expect(setSidechain(target,config)).toBe(true);
+  second.finish();
+  expect(await retry).toBe(true);
+  first.finish();
+  expect(await old).toBe(false);
+  expect(first.release).toHaveBeenCalledOnce();
+  expect(second.release).not.toHaveBeenCalled();
+  expect(getFrozenEntry(snapshot(),source)?.pcmLeft).toBe(second.mono);
+  expect(snapshot().sidechains).toHaveLength(1);
+  expect(unfreezeTrack(source)).toBe(true);
+  expect(second.release).toHaveBeenCalledOnce();
+});
+
+it.each(['switch','edit','refusal'])('releases rendered PCM after %s',async reason=>{
+  const pending = holdRender();
+  const task = freezeTrack(snapshot(),source);
+  await vi.waitFor(()=>expect(pending.render).toHaveBeenCalledOnce());
+  if (reason === 'switch') await activate();
+  else if (reason === 'edit') useStore.setState({project:{...snapshot(),swing:.1}});
+  else vi.spyOn(useStore.getState(),'applyMixerProjectChange').mockReturnValue(false);
+  pending.finish();
+  expect(await task).toBe(false);
+  expect(pending.release).toHaveBeenCalledOnce();
+  expect(snapshot().trackFreezes).toEqual([]);
+});
+
+it('preserves a saved record across digest and renderer failure',async()=>{
+  const stale = {...project,trackFreezes:[{trackId:source,contentKeySha256:'f'.repeat(64)}]};
+  await activate(stale);
+  vi.spyOn(webcrypto.subtle,'digest').mockRejectedValueOnce(Error('hash'));
+  expect(await freezeTrack(snapshot(),source)).toBe(false);
+  vi.spyOn(wav,'renderFrozenTrackPcm').mockRejectedValueOnce(Error('render'));
+  expect(await freezeTrack(snapshot(),source)).toBe(false);
+  expect(snapshot().trackFreezes).toEqual(stale.trackFreezes);
+  expect(isFreezing(source)).toBe(false);
+});
+
+it('uses snapshot triggers outside stems and renders identical bytes with warm and cold PCM',async()=>{
+  expect(setSidechain(target,config)).toBe(true);
+  expect(await freezeTrack(snapshot(),source)).toBe(true);
+  const a = snapshot();
+  const bytes = async () => {
+    const lease = await wav.renderProjectToWav(a);
+    try {
+      duckCommands(offline);
+      return await new Promise<ArrayBuffer>((resolve,reject)=>{
+        const reader = new FileReader();
+        reader.onload = () => resolve(reader.result as ArrayBuffer);
+        reader.onerror = reject;
+        reader.readAsArrayBuffer(lease.blob);
+      });
+    } finally { lease.release(); }
+  };
+  const warm = await bytes();
+  await activate();
+  const cold = await bytes();
+  expect(Buffer.compare(Buffer.from(warm),Buffer.from(cold))).toBe(0);
+  const range = {startBeat:1,endBeat:2,startTick:480,endTick:960};
+  (await wav.renderSelectedTrackToWav(a,target,{range})).release();
+  duckCommands(offline);
+  const bus = createTrack('Bus','bus');
+  const routed = {...a, tracks:[...a.tracks,bus], audioRouting:{...a.audioRouting,outputs:[
+    ...a.audioRouting.outputs.map(o=>o.sourceTrackId===target ? {...o,destination:{type:'bus' as const,trackId:bus.id}} : o),
+    {sourceTrackId:bus.id,destination:{type:'master' as const}},
+  ]}};
+  (await wav.renderBusTrackToWav(routed,bus.id,{range})).release();
+  duckCommands(offline);
+});
+
+it('groups tracks, rolls back Escape, saves a drag once and controls persisted sidechains', () => {
+  vi.stubGlobal('PointerEvent', MouseEvent);
+  render(<MixerStrip />);
+  const add = screen.getByText('音量グループを追加');
+  fireEvent.click(add);
+  fireEvent.click(add);
+  const select = screen.getByLabelText('Bass 音量グループ');
+  const [one,two] = snapshot().vcaGroups;
+  for (const value of [one!.id,two!.id]) fireEvent.change(select,{target:{value}});
+  expect(snapshot().vcaGroups.map(g=>g.memberTrackIds)).toEqual([[],[source]]);
+  const gain = screen.getByLabelText('音量グループ2 音量');
+  const before = useStore.getState();
+  const change = (value:string) => fireEvent.change(gain,{target:{value}});
+  fireEvent.pointerDown(gain,{button:0});
+  change('1.3');
+  expect(snapshot().vcaGroups[1]?.gain).toBe(1.3);
+  fireEvent.keyDown(gain,{key:'Escape',code:'Escape'});
+  fireEvent.pointerUp(gain);
+  expect(snapshot()).toBe(before.project);
+  fireEvent.pointerDown(gain,{button:0});
+  change('1.4');
+  change('1.6');
+  fireEvent.pointerUp(gain);
+  expect(useStore.getState().past.length).toBe(before.past.length+1);
+  expect(useStore.getState().saveState.revision).toBe(before.saveState.revision+1);
+  change('1.61');
+  expect(useStore.getState().past.length).toBe(before.past.length+2);
+  fireEvent.click(screen.getByLabelText('音量グループ2 ミュート'));
+  expect(screen.getByText('音量グループでミュート中')).toBeTruthy();
+  fireEvent.click(screen.getByLabelText('音量グループ2 削除'));
+  expect(snapshot().vcaGroups).toHaveLength(1);
+  act(()=>{ setStudioSidechain(target,{sourceTrackId:source,attackSeconds:.044}); });
+  fireEvent.click(screen.getByLabelText('Chords サイドチェイン 有効'));
+  expect(snapshot().sidechains[0]).toMatchObject({enabled:false,attackSeconds:.044});
+});
+
+it('offers a stale record repair and direct clear after reopening', async()=>{
+  await activate({...project,trackFreezes:[{trackId:source,contentKeySha256:'0'.repeat(64)}]});
+  render(<MixerStrip />);
+  await screen.findByText('編集内容が変わりました');
+  fireEvent.click(screen.getByLabelText('Bass 再フリーズ'));
+  await screen.findByText('フリーズ中（編集すると自動解除）');
+  await act(()=>activate(snapshot()));
+  expect(screen.getByText('再レンダーが必要')).toBeTruthy();
+  fireEvent.click(screen.getByLabelText('Bass フリーズ解除'));
+  expect(snapshot().trackFreezes).toEqual([]);
+});
+
+it('recovers an unsounded frozen note exactly once without retriggering its duck', async () => {
+  const { SynthVoiceManager } = await import('../src/audio/synth');
+  expect(setSidechain(target,config)).toBe(true);
+  expect(await freezeTrack(snapshot(),source)).toBe(true);
+  const notes = vi.spyOn(SynthVoiceManager.prototype,'noteOn');
+  const dispose = initAudioBridge();
+  try {
+    useStore.getState().play();
+    await vi.waitFor(()=>expect(useStore.getState().transport.phase).toBe('playing'));
+    expect(notes).not.toHaveBeenCalled();
+    expect(duckCommands(live)).toHaveLength(2);
+    expect(unfreezeTrack(source)).toBe(true);
+    expect(notes).toHaveBeenCalledOnce();
+    expect(duckCommands(live)).toHaveLength(2);
+    expect(live.createBufferSource.mock.results[0]!.value.disconnect).toHaveBeenCalledOnce();
+  } finally {
+    useStore.getState().stop();
+    dispose();
+  }
+});
+
+it('synthesizes when the shared ledger cannot admit a live copy', async () => {
+  expect(await freezeTrack(snapshot(),source)).toBe(true);
+  const held = getReservedHeavyAudioResourceBytes();
+  const claim = reserveHeavyAudioResources(MAX_HEAVY_AUDIO_RESOURCE_BYTES-held);
+  const dispose = initAudioBridge();
+  try {
+    useStore.getState().play();
+    await vi.waitFor(()=>expect(useStore.getState().transport.phase).toBe('playing'));
+    expect(live.createBufferSource).not.toHaveBeenCalled();
+    expect(live.createOscillator).toHaveBeenCalled();
+    expect(isFrozen(snapshot(),source)).toBe(true);
+  } finally {
+    useStore.getState().stop();
+    dispose();
+    claim.release();
+  }
+  expect(getReservedHeavyAudioResourceBytes()).toBe(held);
+  expect(unfreezeTrack(source)).toBe(true);
 });

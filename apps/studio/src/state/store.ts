@@ -72,6 +72,7 @@ import {
   nativeAppLifecycleGateway,
   type NativeCloseAuthorization,
 } from '../platform/nativeAppLifecycle';
+import { hasActiveSidechainChanged, triggerContentChanged } from '../audio/sidechain';
 import { hasLiveMixChanged } from '../audio/mixState';
 import { checkSplitParity } from '../audio/clipSplitParity';
 import { areRendererStorageWritesFenced, fenceRendererStorageWrites } from '../platform/rendererStorageFence';
@@ -392,6 +393,7 @@ export type StoreState = {
   future: Project[];
 
   /** Generic escape hatch: apply an immutable project change (bumps updatedAt, pushes history, saves). */
+  applyMixerProjectChange: (expected: Project, candidate: Project, token?: object) => boolean;
   applyProjectChange: (fn: (p: Project) => Project) => boolean;
   splitClipAtBeat: (clipId: string, beat: unknown) => SplitClipResult;
   /** Adopt exactly one already-stored ReadyAudioAsset without re-reading it. */
@@ -911,6 +913,7 @@ function audioTakeFolderTopologyEqual(left: Project, right: Project): boolean {
  */
 export function hasPlaybackTopologyChanged(current: Project, next: Project): boolean {
   if (current === next) return false;
+  if (hasActiveSidechainChanged(current, next) || triggerContentChanged(current, next)) return true;
   if (current.swing !== next.swing || current.hiHatChoke !== next.hiHatChoke) return true;
   if (!musicalTimelineTopologyEqual(current, next)) return true;
   if (!audioAssetTopologyEqual(current, next)) return true;
@@ -2899,6 +2902,13 @@ export function createStudioStore(
     past: [],
     future: [],
 
+    applyMixerProjectChange: (expected, candidate, token) => {
+      const state = get();
+      return state.project === expected && state.localDataErase.phase === "idle"
+        && state.audioRecordingOperationId === null && !state.automationRecording.passActive
+        && openProjectTransaction?.token === token
+        && commitProject(candidate, undefined, undefined, undefined, undefined, false, token);
+    },
     applyProjectChange: (fn) => !get().midiRecordingActive && commitProject(fn(get().project)),
     splitClipAtBeat: (clipId, beat) => {
       const state = get();

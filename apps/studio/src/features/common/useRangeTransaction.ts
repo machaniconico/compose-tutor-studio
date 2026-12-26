@@ -47,7 +47,7 @@ export function useRangeTransaction(scope: string): Readonly<{
   props: RangeTransactionProps;
   /** Wrap an onChange: it is skipped while a refused, ended or foreign drag is in play. */
   guard: <T extends HTMLInputElement>(
-    apply: (event: ChangeEvent<T>) => void,
+    apply: (event: ChangeEvent<T>, token?: object) => void,
   ) => (event: ChangeEvent<T>) => void;
 }> {
   const gesture = useRef<Gesture | null>(null);
@@ -188,7 +188,7 @@ export function useRangeTransaction(scope: string): Readonly<{
       } else if (suppressedPointer.current !== null) {
         return;
       }
-      apply(event);
+      apply(event, current?.token);
     },
   };
 }

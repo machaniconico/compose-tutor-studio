@@ -75,6 +75,7 @@ vi.mock('../src/audio/graph', async (importOriginal) => {
       new Map(project.tracks.map((t) => [t.id, {
         input: {} as GainNode,
         scheduleAutomation: vi.fn(),
+        applyVcaGain: vi.fn(), applyAudibility: vi.fn(), applyRouteEdge: vi.fn(), setDucking: vi.fn(), duck: vi.fn(),
         schedulePunchAudibility: vi.fn(),
         dispose: vi.fn(),
       }])) as unknown as Map<string, TrackGraph>),
@@ -1007,3 +1008,27 @@ describe('live note identity (live-edit fix J)', () => {
   });
 });
 
+
+it('keeps the generation across VCA edits with automation, then stops on a trigger edit', async () => {
+  const {buildTrackGraphs} = await import('../src/audio/graph');
+  const {updateStudioVcaGroup} = await import('../src/state/routingActions');
+  setClips([melody([[60,0,1]])]);
+  const id = melodyId();
+  const target = store().project.tracks.find(t=>t.id!==id && t.type!=='master')!.id;
+  expect(store().applyProjectChange(p=>({...p,
+    vcaGroups:[{id:'g',name:'G',memberTrackIds:[id],gain:1,mute:false}],
+    sidechains:[{id:'r',targetTrackId:target,sourceTrackId:id,enabled:true,amount:.5,attackSeconds:.01,releaseSeconds:.2}],
+    automationLanes:[{id:'lane',bypassed:false,target:{type:'track-volume',trackId:id},
+      points:[{id:'p',beat:0,value:.8,interpolation:'hold'}]}],
+  }))).toBe(true);
+  const generation = await play();
+  const graph = vi.mocked(buildTrackGraphs).mock.results.at(-1)!.value.get(id);
+  expect(graph.scheduleAutomation).toHaveBeenCalled();
+  expect(updateStudioVcaGroup('g',{gain:1.5})).toMatchObject({ok:true,playbackStopped:false});
+  expect(graph.applyVcaGain).toHaveBeenCalledWith(1.5,rec.now,'smoothed');
+  store().undo();
+  expect(graph.applyVcaGain).toHaveBeenCalledWith(1,rec.now,'smoothed');
+  expect(store().transport.playbackRequestId).toBe(generation);
+  editNotes(()=>[]);
+  expect(store().transport.phase).toBe('stopped');
+});

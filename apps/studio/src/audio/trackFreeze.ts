@@ -1,3 +1,4 @@
+import { sha256Hex } from './audioAssetResolver';
 import { isPlaybackTarget } from '@cts/project-model';
 import type { Project } from '@cts/project-model';
 
@@ -25,11 +26,13 @@ export function computeTrackFreezeKey(project: Project, trackId: string): string
   return JSON.stringify({
     trackId: track.id,
     type: track.type,
+    sampler: track.sampler,
     instrument: track.instrument ?? null,
     effects: track.effects,
     clips: track.clips,
     automation: trackAutomation,
-    automationRead: project.automationReadState,
+    automationRead: project.automationReadState.globalEnabled &&
+      !project.automationReadState.disabledTrackIds.includes(trackId),
     bpm: project.bpm,
     role: track.role,
     chordTrack: track.role === 'learning.chords' ? project.chordTrack : null,
@@ -39,7 +42,12 @@ export function computeTrackFreezeKey(project: Project, trackId: string): string
     tempoMap: project.tempoMap,
     timeSignatureMap: project.timeSignatureMap,
     lengthBeats: project.lengthBeats,
-  });
+  }, (_, value) => value && typeof value === 'object' && !Array.isArray(value)
+    ? Object.fromEntries(Object.keys(value).sort().map(k => [k, value[k]])) : value);
+}
+
+export function hashTrackFreezeKey(key: string): Promise<string> {
+  return sha256Hex(new TextEncoder().encode(key));
 }
 
 /**

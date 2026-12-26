@@ -159,3 +159,22 @@ test('commits a native fader drag on window blur and accepts the next keyboard e
   await undo.click();
   await expect(mirroredFader).toHaveValue(initial);
 });
+
+test('keyboard VCA edits and Undo keep both mute badges in sync', async ({ page }) => {
+  await page.goto('/');
+  await page.getByRole('dialog',{name:'ようこそ'}).getByRole('button',{name:'あとで',exact:true}).click();
+  const mixer = page.getByRole('region',{name:'ミキサー',exact:true});
+  await mixer.getByRole('button',{name:'音量グループを追加'}).click();
+  await mixer.getByLabel('Bass 音量グループ',{exact:true}).selectOption({label:'音量グループ1'});
+  const gain = mixer.getByRole('slider',{name:'音量グループ1 音量'});
+  await gain.press('ArrowRight');
+  await expect(gain).toHaveValue('1.01');
+  const mute = mixer.getByRole('button',{name:'音量グループ1 ミュート'});
+  await mute.press('Space');
+  await expect(page.getByText('音量グループでミュート中',{exact:true})).toHaveCount(2);
+  const undo = page.getByRole('button',{name:'元に戻す',exact:true});
+  await undo.click();
+  await expect(mute).toHaveAttribute('aria-pressed','false');
+  await undo.click();
+  await expect(gain).toHaveValue('1');
+});

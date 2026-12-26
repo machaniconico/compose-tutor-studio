@@ -1,4 +1,4 @@
-import type { AudioRouting, Track } from '@cts/project-model';
+import type { AudioRouting, Track, VcaGroup } from '@cts/project-model';
 import { effectConfigSignature } from './effects';
 
 export const MIX_RAMP_SECONDS = 0.01;
@@ -15,11 +15,27 @@ export type ResolvedTrackMix = Readonly<{
   pan: number;
 }>;
 
+export function resolveVcaByTrack(groups: readonly VcaGroup[]): ReadonlyMap<string, VcaGroup> {
+  const map = new Map<string, VcaGroup>();
+  for (const group of groups) for (const id of group.memberTrackIds) map.set(id, group);
+  return map;
+}
+
 /** Whether an existing live graph needs a mixer/effect update. */
 export function hasLiveMixChanged(
   current: readonly Track[],
   next: readonly Track[],
+  currentGroups?: readonly VcaGroup[],
+  nextGroups?: readonly VcaGroup[],
 ): boolean {
+  if (currentGroups !== nextGroups) {
+    const before = resolveVcaByTrack(currentGroups ?? []);
+    const after = resolveVcaByTrack(nextGroups ?? []);
+    for (const { id } of next) {
+      const a = before.get(id), b = after.get(id);
+      if ((a?.gain ?? 1) !== (b?.gain ?? 1) || !!a?.mute !== !!b?.mute) return true;
+    }
+  }
   if (current === next) return false;
   if (current.length !== next.length) return true;
   return current.some((track, index) => {

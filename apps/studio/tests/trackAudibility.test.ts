@@ -72,3 +72,15 @@ describe('trackAudibility', () => {
     }
   });
 });
+
+it('prioritizes channel then group mute and respects routed solo feeds', () => {
+  const solo = makeTrack('solo','bus',{solo:true});
+  const feed = makeTrack('feed','instrument');
+  const tracks = [solo,feed];
+  const groups = new Map([['solo',{id:'g',name:'G',memberTrackIds:['solo'],mute:true,gain:1}]]);
+  expect(trackSilenceReason(tracks,{...solo,mute:true},groups)).toBe('muted');
+  expect(trackSilenceLabel(trackSilenceReason(tracks,solo,groups))).toBe('音量グループでミュート中');
+  expect(trackSilenceReason(tracks,feed,groups)).toBeNull();
+  expect(trackSilenceReason(tracks,feed,undefined,new Set(['feed','solo']))).toBeNull();
+  expect(computeAudibleTracks(tracks,groups)).toEqual(new Set(['feed']));
+});

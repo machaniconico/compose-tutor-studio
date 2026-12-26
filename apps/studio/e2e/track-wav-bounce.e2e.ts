@@ -351,3 +351,36 @@ test('downloads immutable routed PCM equal to a normalized solo reference', asyn
   const changedSend = await exportFromDialog(page, '選択トラックをWAV');
   expect(selected.bytes).not.toEqual(changedSend.bytes);
 });
+
+test('VCA scales quiet automated samples and mute silences an isolated stem', async ({ page }) => {
+  const project = bounceProject({ normalizedReference: true, sendGain: 0 });
+  project.tracks[0]!.clips[0]!.notes![0]!.velocity = 12;
+  project.tracks.find(t => t.type === 'master')!.volume = 0.2;
+  await importProject(page, project);
+  const original = pcmSamples((await exportFromDialog(page, 'WAVエクスポート')).bytes);
+  const group = { id: 'quiet', name: 'Quiet', gain: 0.5, mute: false, memberTrackIds: [SELECTED_ID] };
+  await importProject(page, { ...project, vcaGroups: [group] });
+  const half = pcmSamples((await exportFromDialog(page, 'WAVエクスポート')).bytes);
+  expect(half.length).toBe(original.length);
+  expect(original.some(v => Math.abs(v) > 10)).toBe(true);
+  expect(half.every((v,i) => Math.abs(v - original[i]! / 2) <= 1)).toBe(true);
+  await importProject(page, { ...project, vcaGroups: [{ ...group, mute: true }] });
+  const silent = pcmSamples((await exportFromDialog(page, '選択トラックをWAV')).bytes);
+  expect(silent.every(v => v === 0)).toBe(true);
+});
+
+test('exports identical wet WAV bytes before and after reopening frozen metadata', async ({page}) => {
+  const p = bounceProject({normalizedReference:true});
+  p.vcaGroups = [{id:'keys',name:'Keys',gain:.7,mute:false,memberTrackIds:[SELECTED_ID]}];
+  await importProject(page,p);
+  const freeze = page.getByRole('button',{name:SELECTED_NAME+' フリーズ',exact:true});
+  await freeze.click();
+  await expect(freeze).toHaveAttribute('aria-pressed','true');
+  const saved = JSON.parse((await exportFromDialog(page,'プロジェクト書き出し')).bytes.toString()) as Project;
+  expect(saved.trackFreezes).toHaveLength(1);
+  const warm = await exportFromDialog(page,'WAVエクスポート');
+  await importProject(page,saved);
+  await expect(page.getByRole('button',{name:SELECTED_NAME+' 再フリーズ',exact:true})).toHaveCount(1);
+  const cold = await exportFromDialog(page,'WAVエクスポート');
+  expect(cold.bytes.equals(warm.bytes)).toBe(true);
+});
