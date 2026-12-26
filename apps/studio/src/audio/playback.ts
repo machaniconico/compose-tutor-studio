@@ -7,7 +7,7 @@ import { hasInsertAutomation, masterControls } from './automation';
 // carries a monotonically increasing request id; late work is disposed instead
 // of being allowed to attach itself to a newer play request.
 
-import { reserveHeavyAudioResources } from './audioResourceReservation';
+import { reserveHeavyAudioResources, getReservedHeavyAudioResourceBytes, MAX_HEAVY_AUDIO_RESOURCE_BYTES } from './audioResourceReservation';
 import { activeSidechains } from './sidechain';
 import { getFrozenEntry, trackFreezeStore } from '../features/mixer/trackFreezeStore';
 import {
@@ -120,7 +120,8 @@ import {
   type LoopRegion,
   type ScheduledEvent,
 } from './scheduler';
-import { SynthVoiceManager, type SynthVoiceHandle } from './synth';
+import { instrumentVoiceManager, type ActiveSamplerVoice } from './sampler';
+import type { SynthVoiceHandle } from './synth';
 import {
   DEFAULT_AUDIO_TAIL_SAMPLE_RATE,
   FINAL_TAIL_FADE_SECONDS,
@@ -149,7 +150,7 @@ type RuntimeSession = PlaybackSession & {
   sidechains: ReturnType<typeof activeSidechains>;
   frozenSources: Map<string, AudioBufferSourceNode>;
   frozenDue: DueEvent[];
-  synths: Map<string, SynthVoiceManager>;
+  synths: Map<string, ReturnType<typeof instrumentVoiceManager>>;
   drums: Map<string, DrumVoiceManager>;
   audioVoices: Map<string, AudioClipVoiceManager>;
   audioBuffers: AudioClipPlaybackBufferLease;
@@ -222,7 +223,7 @@ type FiredVoice = {
   readonly endTime: number;
   readonly detune?: AudioParam;
   /** Synth voice for a note; null for a drum hit, which cannot be cancelled. */
-  readonly handle: SynthVoiceHandle | null;
+  readonly handle: SynthVoiceHandle | ActiveSamplerVoice | null;
 };
 
 type NaturalDrainControls = Readonly<{
@@ -1583,6 +1584,7 @@ async function acquireRuntimeProjectAudioBuffersForGeneration(
   try {
     const preparedAudio = await preflightProjectAudioAssets(project, {
       cache: audioAssetCache,
+      signal,
       targetSampleRate: context.sampleRate,
     });
     // Cache state can change while resolver I/O is pending. Recompute and
@@ -1604,6 +1606,7 @@ async function acquireRuntimeProjectAudioBuffersForGeneration(
     }
     const sourceBuffers = await acquireProjectAudioBuffers(preparedAudio, context, {
       cache: audioAssetCache,
+      signal,
     });
     if (!isCurrent()) {
       sourceBuffers.release();
@@ -1793,7 +1796,7 @@ async function createRuntimeSessionImpl(
     copies.get(id)?.release();
     copies.delete(id);
   }
-  const synths = new Map<string, SynthVoiceManager>();
+  const synths = new Map<string, ReturnType<typeof instrumentVoiceManager>>();
   const drums = new Map<string, DrumVoiceManager>();
   const audioVoices = new Map<string, AudioClipVoiceManager>();
   if (hasInsertAutomation(project, 'reverb')) {
@@ -1963,7 +1966,7 @@ async function createRuntimeSessionImpl(
       } else if (track.type === 'instrument') {
         synths.set(
           track.id,
-          new SynthVoiceManager(context, graph.input, track.instrument),
+          instrumentVoiceManager(context, graph.input, track, project, audioBuffers.source),
         );
       } else if (track.type === 'audio') {
         audioVoices.set(track.id, new AudioClipVoiceManager(context, graph.input));
@@ -2018,11 +2021,17 @@ async function createRuntimeSessionImpl(
     // continue through the natural drain after a finite recording.
     if (!synchronizedIntent) {
       for (const [id, graph] of graphs) {
+        if ((loop || startBeat !== 0 || suspendedGroups().includes('filter')) &&
+            project.tracks.find(t => t.id === id)?.sampler) continue;
         const entry = getFrozenEntry(startupStore.project, id);
         if (!entry || entry.frameCount < Math.ceil(tempo.beatToSeconds(lengthBeats) * entry.sampleRate)) continue;
         let claim;
         try {
-          claim = reserveHeavyAudioResources(entry.frameCount * entry.channelCount * 4);
+          const copyBytes = entry.frameCount * entry.channelCount * Float32Array.BYTES_PER_ELEMENT;
+          // Live PCM leases are accounted for by the cache after startup.
+          if (getReservedHeavyAudioResourceBytes() + getAudioAssetPlaybackCache().retainedDecodedBytes +
+              copyBytes > MAX_HEAVY_AUDIO_RESOURCE_BYTES) continue;
+          claim = reserveHeavyAudioResources(copyBytes);
           const buffer = context.createBuffer(entry.channelCount, entry.frameCount, entry.sampleRate);
           buffer.getChannelData(0).set(entry.pcmLeft);
           if (entry.channelCount === 2) buffer.getChannelData(1).set(entry.pcmRight);
@@ -2547,7 +2556,8 @@ function fireEvents(session: RuntimeSession, due: DueEvent[]): void {
         kind: 'note',
         trackId: payload.trackId,
         time: event.time,
-        endTime, detune: voiceDetune,
+        get endTime() { return handle && 'release' in handle ? handle.stopAt : endTime; },
+        detune: voiceDetune,
         handle: handle ?? null,
       });
     } else {
@@ -2827,7 +2837,11 @@ export function applyRuntimeScheduleContentEdit(
     if (!identities.has(voice.sourceKey)) cancelled.add(voice);
   }
   for (const voice of cancelled) {
-    if (voice.handle) session.synths.get(voice.trackId)?.releaseVoice(voice.handle, now);
+    if (voice.handle && 'release' in voice.handle) voice.handle.release(now);
+    else if (voice.handle) {
+      const synth = session.synths.get(voice.trackId);
+      if (synth && 'releaseVoice' in synth) synth.releaseVoice(voice.handle, now);
+    }
   }
   session.firedVoices = live.filter((voice) => !cancelled.has(voice));
   if (added.length > 0) fireEvents(session, added);

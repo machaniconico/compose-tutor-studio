@@ -14,7 +14,7 @@ import {
   audioWarpTimingSegmentIssues,
   iterateAudioWarpTimingSegments,
 } from './audio-warp';
-import type { Project } from './types';
+import type { AudioAsset, Project, TrackSampler } from './types';
 import { CURRENT_SCHEMA_VERSION } from './factories';
 import {
   MAX_PERSISTED_EFFECTIVE_SCHEDULE_EVENTS,
@@ -715,21 +715,7 @@ export function validateProject(project: Project): ValidationResult {
     const path = `tracks[${i}].sampler`;
     if (type !== 'instrument') push(path, 'Only instrument tracks can use a sampler.');
     const asset = audioAssetsById.get(sampler.audioAssetId);
-    if (asset?.availability !== 'ready') push(`${path}.audioAssetId`, 'Choose a ready audio asset.');
-    const { trimStartFrame, trimEndFrame, loop, envelope } = sampler;
-    const frame = (field: string, value: number, min: number, max: number) => {
-      if (!Number.isSafeInteger(value) || !inRange(value, min, max)) push(`${path}.${field}`, 'Frame outside the allowed range.');
-    };
-    frame('rootNote', sampler.rootNote, 0, 127);
-    frame('trimStartFrame', trimStartFrame, 0, trimEndFrame - 1);
-    frame('trimEndFrame', trimEndFrame, trimStartFrame + 1, asset?.availability === 'ready' ? asset.frameCount : Number.MAX_SAFE_INTEGER);
-    if (typeof loop.enabled !== 'boolean') push(`${path}.loop.enabled`, 'enabled must be a boolean');
-    frame('loop.startFrame', loop.startFrame, trimStartFrame, loop.endFrame);
-    frame('loop.endFrame', loop.endFrame, loop.startFrame + Number(loop.enabled), trimEndFrame);
-    checkRange(`${path}.gain`, sampler.gain, 0, 2);
-    for (const key of ['attack', 'decay', 'sustain', 'release'] as const) {
-      checkRange(`${path}.envelope.${key}`, envelope[key], 0, key === 'sustain' ? 1 : 10);
-    }
+    validateSamplerFields(sampler, asset, path, push);
   });
 
   if (project.automationLanes.length > MAX_AUTOMATION_LANES) {
@@ -1477,4 +1463,30 @@ export function assertValidProject(project: Project): Project {
     throw new Error(`Invalid project:\n${messages}`);
   }
   return project;
+}
+
+export function validateSamplerFields(
+  sampler: TrackSampler,
+  asset: AudioAsset | undefined,
+  path: string,
+  push: (path: string, message: string) => void,
+) {
+  const checkRange = (field: string, value: number, min: number, max: number) => {
+    if (!inRange(value, min, max)) push(field, `value must be between ${min} and ${max}`);
+  };
+  if (asset?.availability !== 'ready') push(`${path}.audioAssetId`, 'Choose a ready audio asset.');
+  const { trimStartFrame, trimEndFrame, loop, envelope } = sampler;
+  const frame = (field: string, value: number, min: number, max: number) => {
+    if (!Number.isSafeInteger(value) || !inRange(value, min, max)) push(`${path}.${field}`, 'Frame outside the allowed range.');
+  };
+  frame('rootNote', sampler.rootNote, 0, 127);
+  frame('trimStartFrame', trimStartFrame, 0, trimEndFrame - 1);
+  frame('trimEndFrame', trimEndFrame, trimStartFrame + 1, asset?.availability === 'ready' ? asset.frameCount : Number.MAX_SAFE_INTEGER);
+  if (typeof loop.enabled !== 'boolean') push(`${path}.loop.enabled`, 'enabled must be a boolean');
+  frame('loop.startFrame', loop.startFrame, trimStartFrame, loop.endFrame);
+  frame('loop.endFrame', loop.endFrame, loop.startFrame + Number(loop.enabled), trimEndFrame);
+  checkRange(`${path}.gain`, sampler.gain, 0, 2);
+  for (const key of ['attack', 'decay', 'sustain', 'release'] as const) {
+    checkRange(`${path}.envelope.${key}`, envelope[key], 0, key === 'sustain' ? 1 : 10);
+  }
 }

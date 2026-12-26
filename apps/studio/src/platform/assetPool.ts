@@ -13,9 +13,14 @@ export type ProjectAssetSummary = Readonly<{
 /** Inspect all AudioAssets in a project with reference counts and unused status. */
 export function summarizeProjectAssets(project: Project): ProjectAssetSummary[] {
   const clipCounts = new Map<string, number>();
+  const samplerCounts = new Map<string, number>();
   const takeCounts = new Map<string, number>();
 
   for (const track of project.tracks) {
+    if (track.sampler) {
+      const id = track.sampler.audioAssetId;
+      samplerCounts.set(id, (samplerCounts.get(id) ?? 0) + 1);
+    }
     for (const clip of track.clips) {
       if (clip.type === 'audio' && clip.audioAssetId) {
         clipCounts.set(clip.audioAssetId, (clipCounts.get(clip.audioAssetId) ?? 0) + 1);
@@ -31,7 +36,7 @@ export function summarizeProjectAssets(project: Project): ProjectAssetSummary[] 
   return project.audioAssets.map((asset) => {
     const clipRefCount = clipCounts.get(asset.id) ?? 0;
     const takeRefCount = takeCounts.get(asset.id) ?? 0;
-    const totalRefCount = clipRefCount + takeRefCount;
+    const totalRefCount = clipRefCount + takeRefCount + (samplerCounts.get(asset.id) ?? 0);
     const durationSeconds = asset.availability === 'ready' && asset.sampleRate > 0
       ? asset.frameCount / asset.sampleRate
       : 0;

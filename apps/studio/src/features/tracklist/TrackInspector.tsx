@@ -1,3 +1,4 @@
+import { TrackSamplerEditor } from './TrackSamplerEditor';
 import { useEffect, useId, useState, type FormEvent, type KeyboardEvent } from 'react';
 import type { AudioAsset, Track, TrackRole } from '@cts/project-model';
 import { readInstrumentMacro, type InstrumentMacroKey } from '../../audio/macros';
@@ -92,6 +93,7 @@ function TrackInspectorForm({
   audioAssets,
   audioAssetIssues,
 }: TrackInspectorFormProps) {
+  const activation = useStore(state => state.saveState.activationId);
   const armedAudioTrackId = useStore((state) => state.armedAudioTrackId);
   const setAudioTrackArmed = useStore((state) => state.setAudioTrackArmed);
   const recordingControlsBusy = useStore(
@@ -108,7 +110,7 @@ function TrackInspectorForm({
     !isMaster && index > 0 && tracks[index - 1]?.type !== 'master';
   const canMoveDown =
     !isMaster && index >= 0 && index < tracks.length - 1 && tracks[index + 1]?.type !== 'master';
-  const canEditSynth = track.type === 'instrument'
+  const canEditSynth = !track.sampler && track.type === 'instrument'
     && (!track.instrument || track.instrument.type === 'synth');
   const storedPreset = track.instrument?.preset ?? DEFAULT_PRESET;
   const synthPreset = typeof storedPreset === 'string' ? storedPreset : '';
@@ -339,6 +341,10 @@ function TrackInspectorForm({
         </details>
       ) : null}
 
+      {track.type === 'instrument' && (
+        <TrackSamplerEditor key={activation} track={track}
+          onApplied={(message, stopped) => showInfo(message + playbackStoppedNotice(stopped))} />
+      )}
       {track.type === 'audio' ? (
         <>
           <div className="track-inspector__record-arm">

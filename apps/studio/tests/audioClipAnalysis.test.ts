@@ -1,11 +1,15 @@
 import { describe, expect, it, vi } from 'vitest';
-import type { AudioClip, ReadyAudioAsset } from '@cts/project-model';
+import {
+  createEmptyProject, createTrack, createTrackSampler, type AudioClip, type ReadyAudioAsset,
+} from '@cts/project-model';
+import { setAudioAssetBytesResolver, sha256Hex } from '../src/audio/audioAssetResolver';
 import {
   analyzeAudioClipPitch,
   AudioClipAnalysisError,
   MAX_AUDIO_CLIP_PITCH_REGIONS,
 } from '../src/audio/audioClipAnalysis';
 import { getReservedHeavyAudioResourceBytes } from '../src/audio/audioResourceReservation';
+import { analyzeRhythmWindow } from '../src/audio/audioRhythmAnalysis';
 
 const sampleRate = 48_000;
 
@@ -70,6 +74,38 @@ function fixture(seconds = 1) {
   };
   return { asset, bytes, clip };
 }
+
+it('analyzes an audio clip window when a sampler uses a different asset', async () => {
+  const { asset, bytes, clip } = fixture();
+  asset.checksumSha256 = await sha256Hex(bytes);
+  const sample = fixture(0.5);
+  const samplerAsset = {
+    ...sample.asset, id: 'asset-sampler', checksumSha256: await sha256Hex(sample.bytes),
+  };
+  const samplerTrack = createTrack('Sampler', 'instrument');
+  samplerTrack.sampler = createTrackSampler(samplerAsset);
+  const audioTrack = createTrack('Audio', 'audio');
+  const target = { ...clip, trackId: audioTrack.id, sourceStartFrame: 1, sourceFrameCount: 2 };
+  audioTrack.clips.push(target);
+  const project = {
+    ...createEmptyProject(), tracks: [samplerTrack, audioTrack], audioAssets: [samplerAsset, asset],
+  };
+  const resolve = vi.fn(async () => bytes);
+  const restoreResolver = setAudioAssetBytesResolver({ resolve });
+  try {
+    const analyze = vi.fn((mono: Float32Array, rate: number) => ({ frames: mono.length, rate }));
+    await expect(analyzeRhythmWindow(project, target, asset, new AbortController().signal, analyze))
+      .resolves.toEqual({ frames: 2, rate: sampleRate });
+    expect(resolve.mock.calls).toEqual([[asset]]);
+    expect(analyze).toHaveBeenCalledWith(
+      Float32Array.from([1, 2], frame => new DataView(bytes.buffer).getInt16(44 + frame * 2, true) / 32768),
+      sampleRate,
+    );
+    expect(samplerTrack.sampler.audioAssetId).toBe(samplerAsset.id);
+  } finally {
+    restoreResolver();
+  }
+});
 
 describe('Audio Clip monophonic analysis', () => {
   it('returns bounded source-frame candidates without mutating verified bytes', async () => {

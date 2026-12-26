@@ -6,9 +6,12 @@
 // (the synth then guarantees its note-off), the number of concurrent voices is
 // capped, and a new chord preview cancels the previous one.
 
-import type { ChordEvent, DrumLane, InstrumentConfig, Project } from '@cts/project-model';
-import { findChordTrack, realizeChordPitches } from '@cts/project-model';
+import type { ChordEvent, DrumLane, InstrumentConfig, Project, Track, TrackSampler } from '@cts/project-model';
+import { equalTrackSamplers, findChordTrack, realizeChordPitches } from '@cts/project-model';
 import { useStore } from '../state/store';
+import { AudioAssetPlaybackError } from './audioAssetResolver';
+import { prepareSamplerPreview } from './samplerPreview';
+import { samplerPatch, type ActiveSamplerVoice } from './sampler';
 import { DrumVoiceManager } from './drums';
 import { getAudioEngine } from './engine';
 import { SynthVoiceManager, resolveSynthPatch, type SynthVoiceHandle } from './synth';
@@ -72,6 +75,74 @@ export class LivePreview {
   private epoch = 0;
   /** Held live notes by key id, and ids still waiting for audio init. */
   private readonly held = new Map<string, { voice: SynthVoiceHandle | null }>();
+
+  private readonly samples = new Map<AbortController, {
+    id?: string; count: number; release: () => void;
+  }>();
+
+  async sample(project: Project, sampler: TrackSampler, pitches: readonly number[],
+    seconds: number, id?: string, velocity = PREVIEW_VELOCITY) {
+    if (!this.isAllowed() || (id && [...this.samples.values()].some(v => v.id === id))) return;
+    const asset = project.audioAssets.find(a => a.id === sampler.audioAssetId);
+    if (!asset) throw new AudioAssetPlaybackError('asset-missing', sampler.audioAssetId);
+    if (asset.availability !== 'ready') throw new AudioAssetPlaybackError('asset-unavailable', asset.id);
+    const notes = [...new Set(pitches)].filter(p => Number.isInteger(p) && p >= 0 && p <= 127)
+      .slice(-MAX_PREVIEW_VOICES);
+    if (!notes.length || !Number.isFinite(seconds) || seconds <= 0) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    const voices: ActiveSamplerVoice[] = [];
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    signal.addEventListener('abort', () => {
+      clearTimeout(timer);
+      this.samples.delete(controller);
+    }, { once: true });
+    const scheduleCleanup = (now: number, graceMs: number) => {
+      clearTimeout(timer);
+      const end = Math.max(...voices.map(voice => voice.stopAt));
+      timer = setTimeout(() => controller.abort(), Math.max(0, end - now) * 1000 + graceMs);
+    };
+    this.samples.set(controller, {
+      id, count: notes.length,
+      release: () => {
+        if (!voices.length) return controller.abort();
+        const now = this.busContext!.currentTime;
+        for (const voice of voices) voice.release(now);
+        scheduleCleanup(now, 0);
+      },
+    });
+    let count = [...this.samples.values()].reduce((n, group) => n + group.count, 0);
+    for (const [old, group] of this.samples) {
+      if (count <= MAX_PREVIEW_VOICES) break;
+      count -= group.count;
+      old.abort();
+    }
+    try {
+      const { context, master } = await this.getTarget();
+      if (signal.aborted || !this.isAllowed()) return controller.abort();
+      const bus = this.ensureBus(context, master);
+      const manager = await prepareSamplerPreview(project, asset, context, bus,
+        samplerPatch(sampler, asset.sampleRate), signal);
+      if (signal.aborted || !this.isAllowed()) return controller.abort();
+      const max = id ? MAX_HELD_SECONDS : MAX_PREVIEW_SECONDS;
+      const env = sampler.envelope;
+      const release = Math.min(env.release, id ? MAX_HELD_RELEASE_SECONDS : max - 0.07);
+      const hold = Math.min(seconds, max - release - SYNTH_OSCILLATOR_STOP_PAD_SECONDS);
+      const attack = Math.min(env.attack, hold);
+      const envelope = { ...env, attack, decay: Math.min(env.decay, hold - attack), release };
+      const now = context.currentTime;
+      for (const pitch of notes) {
+        const voice = manager.noteOn(pitch, now, hold, velocity, { envelope });
+        if (voice) voices.push(voice);
+      }
+      if (!voices.length) throw new AudioAssetPlaybackError('decode-failed', asset.id);
+      scheduleCleanup(now, 50);
+    } catch (error) {
+      if (signal.aborted) return;
+      controller.abort();
+      throw error;
+    }
+  }
 
   constructor(
     private readonly getTarget: () => Promise<PreviewTarget>,
@@ -162,6 +233,12 @@ export class LivePreview {
 
   /** Key-up: release that one note (or drop a start still waiting for audio). */
   release(id: string): void {
+    for (const group of this.samples.values()) {
+      if (group.id !== id) continue;
+      group.id = undefined;
+      group.count = 0;
+      group.release();
+    }
     if (!this.held.has(id)) return;
     const voice = this.held.get(id)?.voice;
     this.held.delete(id);
@@ -170,6 +247,7 @@ export class LivePreview {
 
   /** Release only held notes whose id starts with `prefix` (e.g. the MIDI keyboard's). */
   releaseMatching(prefix: string): void {
+    for (const { id } of this.samples.values()) if (id?.startsWith(prefix)) this.release(id);
     for (const id of [...this.held.keys()]) {
       if (id.startsWith(prefix)) this.release(id);
     }
@@ -178,6 +256,7 @@ export class LivePreview {
   /** Release everything now and invalidate starts still waiting for audio. */
   cancel(): void {
     this.epoch += 1;
+    for (const controller of this.samples.keys()) controller.abort();
     this.held.clear();
     const ctx = this.busContext;
     if (this.synth && ctx) this.synth.releaseAll(ctx.currentTime);
@@ -280,7 +359,17 @@ export function previewDrum(lane: DrumLane): void {
   run(shared().playDrum(lane));
 }
 
-export function previewNote(instrument: InstrumentConfig | undefined, pitch: number): void {
+export function previewSampler(project: Project, sampler: TrackSampler, pitches: readonly number[],
+  seconds = NOTE_PREVIEW_SECONDS, replace = false) {
+  if (replace) stopPreview();
+  return shared().sample(project, sampler, pitches, seconds);
+}
+
+export function previewNote(instrument: InstrumentConfig | undefined, pitch: number, track?: Track): void {
+  if (track?.sampler) {
+    run(previewSampler(useStore.getState().project, track.sampler, [pitch]));
+    return;
+  }
   if (!canPreview()) return;
   run(shared().play(instrument, [pitch], NOTE_PREVIEW_SECONDS, false));
 }
@@ -290,7 +379,9 @@ export function previewChord(project: Project, chord: ChordEvent): boolean {
   if (!canPreview()) return false;
   const pitches = realizeChordPitches(chord);
   if (pitches.length === 0) return false;
-  run(shared().play(instrumentForChords(project), pitches, CHORD_PREVIEW_SECONDS, true));
+  const sampler = findChordTrack(project)?.sampler;
+  if (sampler) run(previewSampler(project, sampler, pitches, CHORD_PREVIEW_SECONDS, true));
+  else run(shared().play(instrumentForChords(project), pitches, CHORD_PREVIEW_SECONDS, true));
   return true;
 }
 
@@ -300,10 +391,12 @@ export function holdNote(
   instrument: InstrumentConfig | undefined,
   pitch: number,
   velocity: number = PREVIEW_VELOCITY,
+  track?: Track,
 ): void {
   if (!canPreview()) return;
   const v = Number.isFinite(velocity) ? Math.min(127, Math.max(1, Math.round(velocity))) : PREVIEW_VELOCITY;
-  run(shared().hold(id, instrument, pitch, v));
+  if (track?.sampler) run(shared().sample(useStore.getState().project, track.sampler, [pitch], MAX_HELD_SECONDS, id, v));
+  else run(shared().hold(id, instrument, pitch, v));
 }
 
 export function releaseHeldNote(id: string): void {
@@ -327,7 +420,12 @@ export function installPreviewLifecycle(): () => void {
   let phase = initial.transport.phase;
   let activation = initial.saveState.activationId;
   let recording = false;
-  const unsubscribe = useStore.subscribe((state) => {
+  const unsubscribe = useStore.subscribe((state, previous) => {
+    if (state.editor.selectedTrackId !== previous.editor.selectedTrackId ||
+        state.project.id !== previous.project.id ||
+        (state.midiRecordingActive && !previous.midiRecordingActive) ||
+        (state.project.tracks !== previous.project.tracks && previous.project.tracks.some(t =>
+          !equalTrackSamplers(t.sampler, state.project.tracks.find(next => next.id === t.id)?.sampler)))) stopPreview();
     const nextRecording =
       state.audioRecordingOperationId !== null || state.automationRecording.ownership !== null;
     if (nextRecording && !recording) stopPreview();

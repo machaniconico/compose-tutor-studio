@@ -5,6 +5,7 @@ import {
   moveTrack,
   removeTrack,
   renameTrack,
+  setTrackSampler, type TrackSampler,
   setTrackSynthPreset,
   type AddTrackKind,
   type Project,
@@ -69,7 +70,7 @@ function selectTrackForEditing(track: Track): void {
 
 function commitMutation(
   snapshot: Project,
-  result: Extract<TrackMutationResult, { ok: true }>,
+  result: { changed: boolean; project: Project },
 ): boolean {
   if (!result.changed) return true;
   const state = useStore.getState();
@@ -362,4 +363,15 @@ export function trackCommandErrorMessage(code: TrackCommandErrorCode): string {
     case 'unexpected':
       return 'トラックを変更できませんでした。現在の内容は保持されています。';
   }
+}
+
+export function setStudioTrackSampler(id: string, sampler: TrackSampler | null): TrackCommandResult {
+  const state = useStore.getState();
+  const track = projectTrack(state.project, id);
+  if (!track) return failed('track-not-found');
+  const result = setTrackSampler(state.project, id, sampler);
+  if (!result.ok || state.isProjectTransactionOpen() || state.audioRecordingOperationId !== null ||
+      state.midiRecordingActive || state.automationRecording.passActive ||
+      !commitMutation(state.project, result)) return failed('commit-rejected');
+  return successResult(id, track.name, result.changed, result.changed && state.transport.phase !== 'stopped');
 }

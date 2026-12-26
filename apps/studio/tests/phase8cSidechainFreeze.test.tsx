@@ -38,7 +38,7 @@ class Context {
   constructor(readonly channels = 2, readonly length = 1, readonly sampleRate = 48000) {}
   createGain = vi.fn(node);
   createOscillator = vi.fn(node);
-  createBufferSource = vi.fn(() => ({ ...node(), buffer: null as AudioBuffer | null }));
+  createBufferSource = vi.fn(() => ({ ...node(), playbackRate: param(), buffer: null as AudioBuffer | null }));
   createDynamicsCompressor = node;
   createStereoPanner = node;
   createBiquadFilter = node;
@@ -46,6 +46,7 @@ class Context {
     const channels = Array.from({ length: numberOfChannels }, () => new Float32Array(length));
     return { numberOfChannels, sampleRate, length, getChannelData: (i: number) => channels[i]! };
   }
+  async decodeAudioData() { return { ...this.createBuffer(2, this.sampleRate, this.sampleRate), duration: 1 }; }
   async startRendering() {
     const buffer = this.createBuffer(this.channels, this.length, this.sampleRate);
     buffer.getChannelData(0)[0] = 0.25;
@@ -558,4 +559,57 @@ it('keeps VCA gain changes live but stops before changing an owned send base', a
     useStore.getState().applyProjectChange(q => ({ ...q, audioRouting: { ...q.audioRouting, sends: q.audioRouting.sends.map(s => ({ ...s, gain: 1 })) } }));
     expect(useStore.getState().transport.phase).toBe('stopped');
   } finally { dispose(); }
+});
+
+it('6E-5 invalidates stereo sampler PCM by checksum and verifies the file even when frozen', async () => {
+  const { createTrackSampler } = await import('@cts/project-model');
+  const { setAudioAssetBytesResolver } = await import('../src/audio/audioAssetResolver');
+  const { samplerFixture } = await import('../e2e/samplerFixture');
+  const bytes = Uint8Array.from(samplerFixture());
+  const asset = { id: 'sample', originalName: 'sample.wav', availability: 'ready' as const,
+    mediaType: 'audio/wav' as const, sampleRate: 48000, frameCount: 48000, channelCount: 2,
+    byteLength: bytes.length, checksumSha256: createHash('sha256').update(bytes).digest('hex') };
+  const sampled = structuredClone(project);
+  sampled.audioAssets = [asset];
+  sampled.tracks[1]!.sampler = createTrackSampler(asset);
+  useStore.setState({ project: sampled });
+  const resolve = vi.fn(async () => bytes);
+  const restore = setAudioAssetBytesResolver({ resolve });
+  const dispose = initAudioBridge();
+  try {
+    expect(await freezeTrack(snapshot(), source)).toBe(true);
+    const frozen = getFrozenEntry(snapshot(), source)!;
+    expect(frozen.channelCount).toBe(2);
+    expect(frozen.pcmLeft[0]).not.toBe(frozen.pcmRight[0]);
+    resolve.mockRejectedValueOnce(new Error('missing'));
+    useStore.getState().play();
+    await vi.waitFor(() => expect(useStore.getState().transport.phase).toBe('stopped'));
+    expect(resolve).toHaveBeenCalledTimes(2);
+    expect(live.createBufferSource).not.toHaveBeenCalled();
+    useStore.setState({ project: { ...snapshot(), audioAssets: [{ ...asset, checksumSha256: 'a'.repeat(64) }] } });
+    expect(getFrozenEntry(snapshot(), source)).toBeNull();
+  } finally { useStore.getState().stop(); dispose(); restore(); }
+});
+
+it.each(['edit', 'clear', 'switch'])('6E-5 discards a pending sampler render on %s', async change => {
+  const { createTrackSampler } = await import('@cts/project-model');
+  const { setStudioTrackSampler } = await import('../src/state/trackActions');
+  const asset = { id: 'sample', originalName: 'sample.wav', availability: 'ready' as const,
+    mediaType: 'audio/wav' as const, sampleRate: 48000, frameCount: 48000, channelCount: 2,
+    byteLength: 192044, checksumSha256: 'b'.repeat(64) };
+  const sampled = structuredClone(project);
+  sampled.audioAssets = [asset];
+  const patch = createTrackSampler(asset);
+  sampled.tracks[1]!.sampler = patch;
+  useStore.setState({ project: sampled });
+  const held = holdRender();
+  const pending = freezeTrack(snapshot(), source);
+  await vi.waitFor(() => expect(held.render).toHaveBeenCalledOnce());
+  if (change === 'switch') useStore.setState({ project: { ...sampled, id: 'replacement' } });
+  else expect(setStudioTrackSampler(source, change === 'clear' ? null : { ...patch, gain: 0 }).ok).toBe(true);
+  held.finish();
+  expect(await pending).toBe(false);
+  expect(held.release).toHaveBeenCalledOnce();
+  expect(getFrozenEntry(snapshot(), source)).toBeNull();
+  expect(snapshot().trackFreezes).toEqual([]);
 });

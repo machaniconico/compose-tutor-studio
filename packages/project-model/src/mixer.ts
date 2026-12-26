@@ -71,3 +71,13 @@ export function hasSidechainCycle(
   }
   return false;
 }
+
+export function equalTrackSamplers(a?: TrackSampler, b?: TrackSampler): boolean {
+  return a === b || (!!a && !!b && a.audioAssetId === b.audioAssetId &&
+    a.rootNote === b.rootNote && a.gain === b.gain &&
+    a.trimStartFrame === b.trimStartFrame && a.trimEndFrame === b.trimEndFrame &&
+    a.loop.enabled === b.loop.enabled && a.loop.startFrame === b.loop.startFrame &&
+    a.loop.endFrame === b.loop.endFrame && a.envelope.attack === b.envelope.attack &&
+    a.envelope.decay === b.envelope.decay && a.envelope.sustain === b.envelope.sustain &&
+    a.envelope.release === b.envelope.release);
+}

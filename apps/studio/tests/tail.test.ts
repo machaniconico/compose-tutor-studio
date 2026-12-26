@@ -649,3 +649,23 @@ it('includes automated Master RT60 and independent delay maxima before limiting'
   expect(result.uncappedTailSeconds).toBeCloseTo(6 + Math.round(48000 * 0.0437) / 48000 +
     estimateDelayTailSeconds(effect('delay', { mix: 1, delayTime: 1, feedback: 1 })) + MASTER_LIMITER_LOOKAHEAD_SECONDS, 8);
 });
+
+it.each([false, true])('6E-3 sampler stop and WAV tail agree for loop=%s', async loop => {
+  const { createTrackSampler } = await import('@cts/project-model');
+  const track = instrumentTrack();
+  const p = project(track);
+  const asset = { id: 'a', availability: 'ready' as const, originalName: 'a.wav', mediaType: 'audio/wav' as const,
+    sampleRate: 48000, frameCount: 4800, channelCount: 1, byteLength: 9644, checksumSha256: 'a'.repeat(64) };
+  p.audioAssets = [asset];
+  track.sampler = createTrackSampler(asset);
+  track.sampler.loop.enabled = loop;
+  track.clips = [{ id: 'clip', type: 'midi', trackId: track.id, startBeat: 0, lengthBeats: 4, loop: false,
+    notes: [{ id: 'n', pitch: 60, velocity: 100, startBeat: 3.9, durationBeats: 0.1 }] }];
+  const seconds = 1.95 + (loop ? 0.13 + 0.16 : 0.1) + 0.02 + MASTER_LIMITER_LOOKAHEAD_SECONDS;
+  expect(planAudioTail(p, [note(3.9, 0.1)], 0, 4).totalSeconds).toBeCloseTo(seconds, 10);
+  const { planRuntimeAudioTail } = await import('../src/audio/playback');
+  const live = planRuntimeAudioTail(p, p.tracks, buildScheduleEvents(p), 0, 4, new Set([track.id]));
+  expect(live.totalSeconds).toBeCloseTo(seconds, 10);
+  const plan = planWavRender(p);
+  expect(Math.abs(plan.frames - seconds * plan.sampleRate)).toBeLessThanOrEqual(1);
+});

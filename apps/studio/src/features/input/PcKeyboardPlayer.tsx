@@ -84,7 +84,8 @@ function useKeyboardPlaying(active: boolean, noteInput: MidiRecordingNoteInput):
         scale: project.scale,
       }).find((candidate) => candidate.code === event.code);
       if (assignment?.pitch == null) return;
-      holdNote(event.code, track.instrument, assignment.pitch);
+      if (track.sampler) holdNote(event.code, track.instrument, assignment.pitch, undefined, track);
+      else holdNote(event.code, track.instrument, assignment.pitch);
       const currentState = useStore.getState();
       if (currentState.midiRecordingActive) {
         // One rule when both are on: the take wins and step input is refused (it never inserts during a take).

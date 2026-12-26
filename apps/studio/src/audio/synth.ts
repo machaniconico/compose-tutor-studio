@@ -470,7 +470,7 @@ function normalizeFilter(filter: Partial<FilterSettings> = {}): FilterSettings {
   };
 }
 
-function scheduleAdsr(param: AudioParam, curve: AdsrCurve): void {
+export function scheduleAdsr(param: AudioParam, curve: AdsrCurve): void {
   param.setValueAtTime(curve[0].value, curve[0].time);
   scheduleRamp(param, curve[0], curve[1]);
   scheduleRamp(param, curve[1], curve[2]);
@@ -486,7 +486,7 @@ function scheduleRamp(param: AudioParam, from: AdsrPoint, to: AdsrPoint): void {
   }
 }
 
-function holdAudioParamAtCurveValue(
+export function holdAudioParamAtCurveValue(
   param: AudioParam,
   curve: AdsrCurve,
   when: number,

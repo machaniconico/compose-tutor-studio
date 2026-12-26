@@ -174,3 +174,166 @@ describe('8 s hard maximum of a held note covers the release tail', () => {
     }
   });
 });
+
+it.each([44100, 48000])('6E-3 schedules source frames, pitch and polyphony at %i Hz', async sampleRate => {
+  const { SamplerVoiceManager, samplerPatch, samplerLifetime } = await import('../src/audio/sampler');
+  const { ctx } = makeContext();
+  const context = {
+    ...ctx, currentTime: 0, sampleRate,
+    createBufferSource: () => ({ ...node(), start: vi.fn(), stop: vi.fn(), playbackRate: param(), detune: param() }),
+    createBiquadFilter: () => ({ ...node(), frequency: param(), detune: param() }),
+  } as unknown as AudioContext;
+  const buffer = { duration: 1, sampleRate } as AudioBuffer;
+  const patch = samplerPatch({
+    audioAssetId: 'a', rootNote: 60, gain: 1, trimStartFrame: 12000, trimEndFrame: 48000,
+    loop: { enabled: true, startFrame: 24000, endFrame: 36000 },
+    envelope: { attack: 0, decay: 0, sustain: 1, release: 0.1 },
+  }, 48000);
+  const slowest = 2 ** ((-1200 - 35) / 1200);
+  expect(samplerLifetime({ ...patch, loop: false }, 60, 5, 0.75, {
+    pitchBendCurve: [{ cents: -1200 }], modulation: 1,
+  })).toBeCloseTo(0.75 / slowest + 0.02);
+  const manager = new SamplerVoiceManager(context, context.destination, buffer, patch);
+  const edited = new SamplerVoiceManager(context, context.destination, buffer, patch);
+  const later = Array.from({ length: 16 }, () => edited.noteOn(60, 2, 0.5, 100)!);
+  const early = edited.noteOn(60, 1, 0.5, 100)!;
+  for (const voice of later) expect(voice.source.stop).toHaveBeenCalledOnce();
+  const overlappingEarly = edited.noteOn(60, 1, 2, 100)!;
+  expect(overlappingEarly.source.start).toHaveBeenCalledWith(1, 0.25);
+  expect(overlappingEarly.stopAt).toBe(2);
+  expect(overlappingEarly.source.stop).toHaveBeenLastCalledWith(2);
+  for (const voice of later) expect(voice.source.stop).toHaveBeenCalledOnce();
+  edited.noteOn(60, 4, 0.5, 100);
+  edited.noteOn(60, 2, 0.5, 100);
+  expect(later[0]!.source.stop).toHaveBeenLastCalledWith(2);
+  expect(early.source.stop).toHaveBeenCalledOnce();
+  edited.dispose();
+  const spaced = Array.from({ length: 20 }, (_, i) => manager.noteOn(60, i, 0.5, 120)!);
+  for (const [i, voice] of spaced.entries()) {
+    expect(voice.source.start).toHaveBeenCalledWith(i, 0.25);
+    expect(voice.source).toMatchObject({ loopStart: 0.5, loopEnd: 0.75 });
+    expect(voice.source.stop).toHaveBeenCalledOnce();
+    expect(voice.source.disconnect).not.toHaveBeenCalled();
+  }
+  const chord = Array.from({ length: 17 }, () => manager.noteOn(60, 21, 0.5, 100)!);
+  expect(chord[0]!.source.stop).toHaveBeenLastCalledWith(21);
+  for (const voice of chord.slice(1)) expect(voice.source.stop).toHaveBeenCalledOnce();
+  const cut = vi.fn();
+  const expressed = manager.noteOn(100, 25, 0.5, 120, { midiExpression: {
+    expression: 0, pitchBendCents: 100, pitchBendCurve: [{ offsetSeconds: 0.1, cents: -100 }], modulation: 1,
+  } }, cut)!;
+  expect(expressed.source.playbackRate.setValueAtTime).toHaveBeenCalledWith(4, 25);
+  expect(expressed.source.detune.setValueAtTime).toHaveBeenCalledWith(100, 25);
+  expect(expressed.source.detune.linearRampToValueAtTime).toHaveBeenCalledWith(-100, 25.1);
+  expect(expressed.gain.gain.setValueAtTime).toHaveBeenCalledWith(0, 25.5);
+  expect(cut).toHaveBeenCalledWith(expressed.filter!.detune, expressed.stopAt);
+  expressed.release(25.1);
+  expect(expressed.gain.gain.linearRampToValueAtTime).toHaveBeenCalledWith(0, expressed.stopAt);
+  expect(expressed.stopAt).toBeCloseTo(25.13);
+  expect(expressed.lfo!.frequency.setValueAtTime).toHaveBeenCalledWith(5.5, 25);
+  expect(expressed.depth!.gain.setValueAtTime).toHaveBeenCalledWith(35, 25);
+  expect(expressed.filter!.detune).not.toBe(expressed.source.detune);
+  const future = manager.noteOn(60, 26, 1, 100)!;
+  future.release(25.2);
+  expect(future.source.disconnect).toHaveBeenCalledOnce();
+  const one = new SamplerVoiceManager(context, context.destination, buffer,
+    { ...patch, loop: false, trimEndSeconds: 0.25 + 1 / 48000 });
+  expect(one.noteOn(60, 0, 1, 100)?.stopAt).toBeCloseTo(0.02 + 1 / 48000, 9);
+  const last = new SamplerVoiceManager(context, context.destination,
+    { duration: 1 - 1 / sampleRate, sampleRate } as AudioBuffer,
+    { ...patch, trimStartSeconds: 47999 / 48000, loopStartSeconds: 47999 / 48000, loopEndSeconds: 1 });
+  const finalFrame = last.noteOn(60, 0, 1, 100)!;
+  expect(finalFrame.source.loopStart).toBeLessThan(finalFrame.source.loopEnd);
+  expect(finalFrame.source.loopEnd).toBeCloseTo(1 - 1 / sampleRate, 9);
+  last.dispose();
+  manager.dispose();
+  one.dispose();
+});
+
+it.each(['keyup', 'cancel'])('6E-6 drops a pending sampler on %s', async cause => {
+  const { createEmptyProject, createTrackSampler } = await import('@cts/project-model');
+  const { setAudioAssetBytesResolver, sha256Hex } = await import('../src/audio/audioAssetResolver');
+  const { getReservedHeavyAudioResourceBytes } = await import('../src/audio/audioResourceReservation');
+  const before = getReservedHeavyAudioResourceBytes();
+  const project = createEmptyProject();
+  const bytes = Uint8Array.of(1);
+  const asset = { id: 'a', availability: 'ready' as const, originalName: 'a.wav', mediaType: 'audio/wav' as const,
+    sampleRate: 48000, frameCount: 1, channelCount: 1, byteLength: 1, checksumSha256: await sha256Hex(bytes) };
+  project.audioAssets = [asset];
+  const { preview, ctx } = setup();
+  const createBufferSource = vi.fn();
+  Object.assign(ctx, { sampleRate: 48000, createBufferSource });
+  let finish!: (data: Uint8Array) => void;
+  const resolve = vi.fn(() => new Promise<Uint8Array>(done => { finish = done; }));
+  const restore = setAudioAssetBytesResolver({ resolve });
+  try {
+    const pending = preview.sample(project, createTrackSampler(asset), [60], 8, 'key');
+    await vi.waitFor(() => expect(resolve).toHaveBeenCalledOnce());
+    if (cause === 'keyup') preview.release('key');
+    else preview.cancel();
+    await pending;
+    expect(getReservedHeavyAudioResourceBytes()).toBe(before);
+    finish(bytes);
+    expect(createBufferSource).not.toHaveBeenCalled();
+  } finally { restore(); preview.dispose(); }
+});
+
+it('shares a large pending sample across keys and releases the last lease after the fade', async () => {
+  const { createEmptyProject, createTrackSampler } = await import('@cts/project-model');
+  const { getAudioAssetPlaybackCache } = await import('../src/audio/audioAssetResolver');
+  const { getReservedHeavyAudioResourceBytes } = await import('../src/audio/audioResourceReservation');
+  const before = getReservedHeavyAudioResourceBytes();
+  const project = createEmptyProject();
+  const asset = { id: 'large', availability: 'ready' as const, originalName: 'large.wav', mediaType: 'audio/wav' as const,
+    sampleRate: 48000, frameCount: 180 * 48000, channelCount: 2, byteLength: 180 * 48000 * 4 + 44,
+    checksumSha256: 'a'.repeat(64) };
+  project.audioAssets = [asset];
+  const patch = createTrackSampler(asset);
+  patch.loop.enabled = true;
+  const { preview, ctx } = setup();
+  const source = vi.fn(() => ({ ...node(), start: vi.fn(), stop: vi.fn(), playbackRate: param() }));
+  Object.assign(ctx, { sampleRate: 48000, createBufferSource: source });
+  const cache = getAudioAssetPlaybackCache();
+  const preflight = vi.spyOn(cache, 'preflight').mockResolvedValue({
+    assets: [{ asset, bytes: new Uint8Array() }], estimatedDecodedBytes: 0,
+  });
+  const lease = { buffersByAssetId: new Map([[asset.id, { duration: 180 } as AudioBuffer]]), release: vi.fn() };
+  let finish!: () => void;
+  const decode = vi.spyOn(cache, 'acquireDecoded').mockReturnValue(new Promise(done => { finish = () => done(lease); }));
+  vi.useFakeTimers();
+  try {
+    const hold = (key: string, pitch = 60) => preview.sample(project, patch, [pitch], 8, key);
+    const pending = Promise.all([hold('a'), hold('b', 62), hold('c', 64), hold('cancel')]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(preflight).toHaveBeenCalledOnce();
+    expect(decode).toHaveBeenCalledOnce();
+    expect(getReservedHeavyAudioResourceBytes()).toBeGreaterThan(before);
+    preview.release('cancel');
+    finish();
+    await pending;
+    expect(source).toHaveBeenCalledTimes(3);
+    expect(getReservedHeavyAudioResourceBytes()).toBe(before);
+    preview.release('b');
+    preview.release('c');
+    for (let i = 0; i < 16; i++) {
+      await hold('tap');
+      preview.release('tap');
+    }
+    const held = source.mock.results[0]!.value;
+    await vi.advanceTimersByTimeAsync(50);
+    expect(held.disconnect).not.toHaveBeenCalled();
+    for (const tap of source.mock.results.slice(1)) expect(tap.value.disconnect).toHaveBeenCalledOnce();
+    preview.release('a');
+    await vi.advanceTimersByTimeAsync(20);
+    expect(lease.release).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(30);
+    expect(lease.release).toHaveBeenCalledOnce();
+    expect(held.disconnect).toHaveBeenCalledOnce();
+  } finally {
+    finish();
+    preview.dispose();
+    vi.useRealTimers();
+    preflight.mockRestore();
+    decode.mockRestore();
+  }
+});

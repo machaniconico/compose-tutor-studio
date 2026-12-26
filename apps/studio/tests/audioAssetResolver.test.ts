@@ -831,3 +831,57 @@ describe('decoded audio asset leases', () => {
     secondLeaseForFirstAsset.release();
   });
 });
+
+it('6E-4 verifies sampler-only metadata before I/O and shares clip, take and sampler decoding', async () => {
+  const { createTrackSampler } = await import('@cts/project-model');
+  const { asset, bytes } = await fixture();
+  const project = projectWithTakeFolder(asset);
+  project.tracks.push({ ...project.tracks[0]!, id: 'sampler', type: 'instrument', clips: [],
+    sampler: createTrackSampler(asset) });
+  const cache = new AudioAssetPlaybackCache();
+  const resolve = vi.fn(async () => bytes);
+  const options = { resolver: { resolve }, cache, targetSampleRate: 44100 };
+  for (const [audioAssets, code] of [
+    [[], 'asset-missing'],
+    [[{ id: asset.id, availability: 'unresolved', reason: 'missing-reference' }], 'asset-unavailable'],
+    [[{ ...asset, byteLength: 256 * 1024 * 1024 + 1 }], 'resource-limit'],
+  ] as const) {
+    await expect(preflightProjectAudioAssets({ ...project, audioAssets: [...audioAssets] }, options))
+      .rejects.toMatchObject({ code });
+  }
+  expect(resolve).not.toHaveBeenCalled();
+  project.tracks[0]!.clips = projectWithAsset(asset).tracks[0]!.clips;
+  const prepared = await preflightProjectAudioAssets(project, options);
+  const decodeAudioData = vi.fn(async () => decodedBuffer());
+  const context = { sampleRate: 44100, decodeAudioData } as unknown as AudioContext;
+  const lease = await cache.acquireDecoded(prepared, context);
+  expect(resolve).toHaveBeenCalledOnce();
+  expect(decodeAudioData).toHaveBeenCalledOnce();
+  lease.release();
+  cache.clearUnused();
+  expect(cache.retainedDecodedBytes).toBe(0);
+  decodeAudioData.mockRejectedValueOnce(new Error('invalid'));
+  await expect(cache.acquireDecoded(prepared, context)).rejects.toMatchObject({ code: 'decode-failed' });
+  expect(cache.retainedDecodedBytes).toBe(0);
+});
+
+it('6E-4 admits exactly the shared sampler peak, rejects one extra byte and releases the claim', async () => {
+  const { createTrackSampler } = await import('@cts/project-model');
+  const { reserveProjectAudioAssetResourceBudget } = await import('../src/audio/audioAssetResolver');
+  const { getReservedHeavyAudioResourceBytes } = await import('../src/audio/audioResourceReservation');
+  const { project, asset } = await fixture();
+  project.tracks = [{ ...project.tracks[0]!, type: 'instrument', clips: [], sampler: createTrackSampler(asset) }];
+  const before = getReservedHeavyAudioResourceBytes();
+  const peak = assertProjectAudioAssetCombinedResourceBudget(project, 48000).estimatedPeakBytes;
+  const available = MAX_AUDIO_ASSET_COMBINED_ESTIMATED_BYTES - before - peak;
+  const other = reserveProjectAudioAssetResourceBudget(project, available);
+  try {
+    const claim = reserveProjectAudioAssetResourceBudget(project, peak);
+    try {
+      expect(getReservedHeavyAudioResourceBytes()).toBe(MAX_AUDIO_ASSET_COMBINED_ESTIMATED_BYTES);
+      expect(() => reserveProjectAudioAssetResourceBudget(project, 1)).toThrow(AudioAssetPlaybackError);
+    } finally { claim.release(); }
+    expect(() => reserveProjectAudioAssetResourceBudget(project, peak + 1)).toThrow(AudioAssetPlaybackError);
+  } finally { other.release(); }
+  expect(getReservedHeavyAudioResourceBytes()).toBe(before);
+});

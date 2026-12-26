@@ -1,3 +1,4 @@
+import { collectReferencedAudioAssetIds } from '@cts/project-model';
 import type { Project, ReadyAudioAsset } from '@cts/project-model';
 import {
   AudioResourceReservationError,
@@ -566,21 +567,15 @@ export function firstReferencedReadyAudioAssetId(project: Project): string | nul
 
 function referencedReadyAudioAssets(project: Project): ReadyAudioAsset[] {
   const byId = new Map(project.audioAssets.map((asset) => [asset.id, asset]));
-  const referenced = new Map<string, ReadyAudioAsset>();
-  for (const track of project.tracks) {
-    for (const clip of track.clips) {
-      if (clip.type !== 'audio' || !clip.audioAssetId) continue;
-      const asset = byId.get(clip.audioAssetId);
-      if (asset?.availability === 'ready') referenced.set(asset.id, asset);
-    }
+  for (const { sampler } of project.tracks) {
+    if (!sampler) continue;
+    const id = sampler.audioAssetId;
+    const asset = byId.get(id);
+    if (!asset) throw new AudioAssetPlaybackError('asset-missing', id);
+    if (asset.availability !== 'ready') throw new AudioAssetPlaybackError('asset-unavailable', id);
   }
-  for (const folder of project.audioTakeFolders) {
-    for (const take of folder.takes) {
-      const asset = byId.get(take.audioAssetId);
-      if (asset?.availability === 'ready') referenced.set(asset.id, asset);
-    }
-  }
-  return [...referenced.values()];
+  return Array.from(collectReferencedAudioAssetIds(project), id => byId.get(id))
+    .filter((asset): asset is ReadyAudioAsset => asset?.availability === 'ready');
 }
 
 function preflightResourceBudget(

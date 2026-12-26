@@ -159,3 +159,101 @@ it('explains when Web Audio is unavailable', () => {
   expect(panel.getByRole('status').textContent).toContain('対応していません');
   expect(key('C4').matches(':disabled')).toBe(true);
 });
+
+it.each(['reselect', 'project', 'recording', 'hide', 'escape'] as const)('6E-6 Inspector cancels loading on %s', async cause => {
+  const { TrackInspector } = await import('../src/features/tracklist/TrackInspector');
+  const { installPreviewLifecycle } = await import('../src/audio/livePreview');
+  const { view, props, lease, decode, createBufferSource } = setup();
+  view.unmount();
+  const project = useStore.getState().project;
+  const selectedTrackId = project.tracks.find(t => t.type === 'instrument')!.id;
+  const editor = { ...initial.editor, selectedTrackId };
+  const second = { ...props.asset, id: 'other', originalName: 'other.wav', frameCount: 1000 };
+  useStore.setState({ editor, project: { ...project, audioAssets: [] } });
+  const dispose = installPreviewLifecycle();
+  try {
+    render(<TrackInspector />);
+    expect(screen.getByText(/素材がありません/)).toBeTruthy();
+    act(() => useStore.setState({ project: { ...project, audioAssets: [props.asset, second] } }));
+    const select = screen.getByLabelText('音声素材');
+    const user = userEvent.setup();
+    await user.selectOptions(select, props.asset.id);
+    const count = useStore.getState().past.length;
+    let finish!: (value: AudioAssetBufferLease) => void;
+    decode.mockReturnValueOnce(new Promise(done => { finish = done; }));
+    await user.click(screen.getByRole('button', { name: '試聴' }));
+    expect(screen.getByText(/音を読み込んでいます/)).toBeTruthy();
+    expect(decode).toHaveBeenCalledOnce();
+    if (cause === 'escape') {
+      const button = screen.getByRole('button', { name: '試聴' });
+      expect(document.activeElement).toBe(button);
+      expect(button.matches(':disabled')).toBe(false);
+      expect(button.getAttribute('aria-disabled')).toBe('true');
+      await user.keyboard('{Enter}');
+      await user.click(button);
+      expect(decode).toHaveBeenCalledOnce();
+      await user.keyboard('{Escape}');
+      expect(document.activeElement).toBe(select);
+      expect(screen.queryByText(/音を読み込んでいます/)).toBeNull();
+    } else if (cause === 'reselect') {
+      await user.selectOptions(select, 'other');
+      await user.click(screen.getByText('詳細設定'));
+      expect((screen.getByLabelText('終了フレーム') as HTMLInputElement).value).toBe('1000');
+    } else if (cause === 'project') act(() => useStore.setState({ project: createDefaultProject() }));
+    else if (cause === 'recording') act(() => useStore.setState({ audioRecordingOperationId: 1 }));
+    else fireEvent(document, new Event('visibilitychange'));
+    await act(async () => finish(lease));
+    expect(lease.release).toHaveBeenCalledOnce();
+    expect(createBufferSource).not.toHaveBeenCalled();
+    expect(useStore.getState().past.length).toBe(count);
+  } finally { dispose(); }
+});
+
+it('6E-6 associates failures, supports retry and restores the draft with Escape', async () => {
+  const { TrackInspector } = await import('../src/features/tracklist/TrackInspector');
+  const { view, props, decode } = setup();
+  view.unmount();
+  const project = useStore.getState().project;
+  const selectedTrackId = project.tracks.find(t => t.type === 'instrument')!.id;
+  useStore.setState({ editor: { ...initial.editor, selectedTrackId }, audioAssetIssues: { sample: 'missing' } });
+  render(<TrackInspector />);
+  const select = screen.getByLabelText('音声素材');
+  const user = userEvent.setup();
+  await user.selectOptions(select, props.asset.id);
+  expect(select.getAttribute('aria-describedby')).toBe(screen.getByRole('alert').id);
+  const preview = screen.getByRole('button', { name: '試聴' });
+  expect(preview.matches(':disabled')).toBe(true);
+  act(() => useStore.setState({ audioAssetIssues: {} }));
+  decode.mockRejectedValueOnce(new Error('decode'));
+  await user.click(preview);
+  expect(screen.getByRole('alert').textContent).toContain('音を読み込めません');
+  await user.selectOptions(select, '');
+  await user.selectOptions(select, props.asset.id);
+  expect(screen.queryByRole('alert')).toBeNull();
+  await user.keyboard('{Escape}');
+  expect(document.activeElement).toBe(select);
+  expect((select as HTMLSelectElement).value).toBe('');
+});
+
+it('6E keeps the final trim range when typing digits and enabling repeat after apply', async () => {
+  const { TrackInspector } = await import('../src/features/tracklist/TrackInspector');
+  const { view, props } = setup();
+  view.unmount();
+  const project = { ...createDefaultProject(), id: initial.project.id };
+  const selectedTrackId = project.tracks.find(t => t.type === 'instrument')!.id;
+  project.audioAssets = [{ ...props.asset, frameCount: 48000, byteLength: 96044 }];
+  useStore.setState({ project, editor: { ...initial.editor, selectedTrackId } });
+  render(<TrackInspector />);
+  const user = userEvent.setup();
+  await user.selectOptions(screen.getByLabelText('音声素材'), props.asset.id);
+  await user.click(screen.getByText('詳細設定'));
+  expect(screen.getByText(/余韻を長くすると、ノートが終わったあとも音が残ります/)).toBeTruthy();
+  const end = screen.getByLabelText('終了フレーム');
+  await user.clear(end);
+  await user.type(end, '24000');
+  await user.click(screen.getByRole('button', { name: '適用' }));
+  expect(useStore.getState().project.tracks.find(t => t.id === selectedTrackId)?.sampler)
+    .toMatchObject({ trimEndFrame: 24000, loop: { enabled: false, endFrame: 24000 } });
+  await user.click(screen.getByLabelText('鍵盤を押す間くり返す'));
+  expect((screen.getByLabelText('くり返しの終了') as HTMLInputElement).value).toBe('24000');
+});

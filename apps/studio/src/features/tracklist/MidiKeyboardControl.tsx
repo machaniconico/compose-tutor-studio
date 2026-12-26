@@ -149,7 +149,8 @@ export function MidiKeyboardControl() {
               (t) => t.id === state.editor.selectedTrackId,
             );
             if (!track || track.type !== "instrument") return;
-            holdNote(id, track.instrument, note.pitch, note.velocity);
+            if (track.sampler) holdNote(id, track.instrument, note.pitch, note.velocity, track);
+            else holdNote(id, track.instrument, note.pitch, note.velocity);
             if (
               state.audioRecordingOperationId === null &&
               !state.midiRecordingActive &&

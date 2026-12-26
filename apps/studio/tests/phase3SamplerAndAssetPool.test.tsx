@@ -118,3 +118,14 @@ describe('Phase 3: Built-in Sampler, Asset Pool Browser & Web Orphan GC', () => 
     expect(onRemoveUnused).toHaveBeenCalledTimes(1);
   });
 });
+
+it('6E-4 counts a sampler-only material as used', async () => {
+  const { createTrackSampler } = await import('@cts/project-model');
+  const project = assetProject();
+  const asset = project.audioAssets[1]!;
+  if (asset.availability !== 'ready') throw new Error('missing fixture');
+  project.tracks.find(t => t.type === 'instrument')!.sampler = createTrackSampler(asset);
+  expect(summarizeProjectAssets(project)[1]).toMatchObject({
+    clipRefCount: 0, takeRefCount: 0, totalRefCount: 1, unused: false,
+  });
+});

@@ -1,9 +1,9 @@
-import type { Project, VcaGroup, SidechainRoute } from './types';
+import type { Project, TrackSampler, VcaGroup, SidechainRoute } from './types';
 import { collectProjectEntityIds } from './ids';
 import { MAX_PROJECT_STRING_LENGTH } from './limits';
-import { SHA256_PATTERN } from './validation';
+import { validateSamplerFields, SHA256_PATTERN } from './validation';
 import {
-  MAX_VCA_GROUPS, MAX_SIDECHAIN_ROUTES, MAX_TRACK_FREEZES, canFreeze,
+  equalTrackSamplers, MAX_VCA_GROUPS, MAX_SIDECHAIN_ROUTES, MAX_TRACK_FREEZES, canFreeze,
   canTriggerSidechain, hasSidechainCycle, reconcileMixerReferences,
 } from './mixer';
 
@@ -114,4 +114,21 @@ export function setTrackFreezeRecord(p: Project, trackId: string, contentKeySha2
   if (contentKeySha256 !== null && !SHA256_PATTERN.test(contentKeySha256)) return fail('invalid-value');
   if (!old && p.trackFreezes.length >= MAX_TRACK_FREEZES) return fail('limit');
   return result(p, { trackFreezes: upsert(p.trackFreezes, old, contentKeySha256 ? { trackId, contentKeySha256 } : null) });
+}
+
+export function setTrackSampler(p: Project, id: string, sampler: TrackSampler | null): MixerMutationResult {
+  const track = findTrack(p, id);
+  if (!track) return fail('track-not-found');
+  if (track.type !== 'instrument') return fail('ineligible-track');
+  if (sampler !== null) {
+    if (!sampler?.loop || !sampler.envelope) return fail('invalid-value');
+    const asset = p.audioAssets.find(a => a.id === sampler.audioAssetId);
+    let invalid = false;
+    validateSamplerFields(sampler, asset, 'sampler', () => { invalid = true; });
+    if (invalid) return fail('invalid-value');
+  }
+  if (equalTrackSamplers(track.sampler, sampler ?? undefined)) return result(p);
+  const { sampler: previous, ...rest } = track;
+  const next = sampler ? { ...rest, sampler: structuredClone(sampler) } : rest;
+  return result(p, { tracks: p.tracks.map(t => t === track ? next : t) });
 }

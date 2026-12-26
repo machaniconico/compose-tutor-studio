@@ -56,6 +56,7 @@ export function startDemoPreview(
     const beatMs = 60_000 / bpm;
     const timers: ReturnType<typeof setTimeout>[] = [];
     let endMs = 0;
+    const pending: Promise<void>[] = [];
     if (demo.kind === 'drumPattern') {
       for (const step of demo.steps) {
         const delayMs = step.stepIndex * (beatMs / 4);
@@ -65,26 +66,38 @@ export function startDemoPreview(
         endMs = Math.max(endMs, delayMs + DRUM_SOURCE_STOP_SECONDS[step.lane] * 1000);
       }
     } else {
-      const instrument = demoTrack(project, demo.trackRole)?.instrument;
+      const track = demoTrack(project, demo.trackRole);
+      const instrument = track?.instrument;
       for (const note of demo.notes) {
         const delayMs = note.startBeat * beatMs;
         const play = () => {
-          if (active) livePreview.previewNote(instrument, note.pitch);
+          if (!active) return;
+          if (track?.sampler) pending.push(livePreview.previewSampler(project, track.sampler, [note.pitch])
+            .then(() => new Promise<void>(resolve => {
+              if (active) timers.push(setTimeout(resolve, livePreview.NOTE_PREVIEW_SECONDS * 1000));
+              else resolve();
+            })).catch(finish));
+          else livePreview.previewNote(instrument, note.pitch);
         };
         if (delayMs === 0) play();
         else timers.push(setTimeout(play, delayMs));
         endMs = Math.max(endMs, delayMs + livePreview.NOTE_PREVIEW_SECONDS * 1000);
       }
     }
-    timers.push(setTimeout(finish, endMs));
+    timers.push(setTimeout(() => {
+      if (pending.length) void Promise.all(pending).then(finish);
+      else finish();
+    }, endMs));
     cancelPlayback = () => {
       timers.forEach(clearTimeout);
       livePreview.stopPreview();
     };
   }
 
-  const unsubscribeStore = useStore.subscribe(() => {
-    if (!canAuditionDemo()) finish();
+  const unsubscribeStore = useStore.subscribe((next, previous) => {
+    if (!canAuditionDemo() || next.project.id !== previous.project.id ||
+        next.saveState.activationId !== previous.saveState.activationId ||
+        next.editor.selectedTrackId !== previous.editor.selectedTrackId) finish();
   });
   window.addEventListener('blur', finish);
   document.addEventListener('visibilitychange', onVisibilityChange);

@@ -16,7 +16,8 @@ export async function analyzeRhythmWindow<T>(
   );
   try {
     const prepared = await preflightProjectAudioAssets(
-      { ...project, audioAssets: [asset] }, { signal },
+      { ...project, tracks: project.tracks.filter(track => !track.sampler), audioAssets: [asset] },
+      { signal },
     );
     const source = prepared.assets[0];
     if (signal.aborted || !source || source.asset.id !== clip.audioAssetId) {

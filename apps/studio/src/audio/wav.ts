@@ -83,7 +83,7 @@ import {
   type ScheduledEvent,
 } from './scheduler';
 import { createNoiseBuffer, DrumVoiceManager } from './drums';
-import { SynthVoiceManager } from './synth';
+import { instrumentVoiceManager } from './sampler';
 import { planAudioTail, type AudioTailRoutingState } from './tail';
 
 /** Default render sample rate (Hz). Export options may select 48 kHz instead. */
@@ -672,8 +672,9 @@ function retainWavSources(project: Project, trackIds: ReadonlySet<string>): Proj
     ...project,
     tracks: project.tracks.map((track) => {
       if (trackIds.has(track.id)) return track;
+      const { sampler, ...silent } = track;
       return {
-        ...track,
+        ...silent,
         clips: [],
         ...(track.role === 'learning.chords' ? { role: 'general' as const } : {}),
       };
@@ -929,14 +930,14 @@ function prepareWavRender(
 
 type DryLease = {
   sampleRate: number;
-  channelCount: 1;
+  channelCount: 1 | 2;
   pcmLeft: Float32Array;
   pcmRight: Float32Array;
   release: () => void;
 };
 
 // Capture dry voices before the track inserts, sends and master limiter.
-// Playback feeds these mono voices into the normal live channel input.
+// Playback feeds these dry voices into the normal live channel input.
 export async function renderFrozenTrackPcm(project: Project, trackId: string) {
   const dry = { ...project, automationLanes: project.automationLanes.filter(l => isPlaybackTarget(l.target)), vcaGroups: [], sidechains: [] };
   return renderWavWithRouting(...selectedTrackInputs(dry, trackId), {}, trackId);
@@ -1024,7 +1025,10 @@ async function renderWavWithRouting(
       preparedPeakBytes - warpResources.retainedDerivedBytes,
     );
 
-    const ctx = new OfflineAudioContext(dryTrackId ? 1 : RENDER_CHANNELS, plan.frames, plan.sampleRate);
+    const samplerId = sourceProject.tracks.find(t => t.id === dryTrackId)?.sampler?.audioAssetId;
+    const dryAsset = sourceProject.audioAssets.find(asset => asset.id === samplerId);
+    const dryChannels = dryAsset?.availability === 'ready' && dryAsset.channelCount > 1 ? 2 : 1;
+    const ctx = new OfflineAudioContext(dryTrackId ? dryChannels : RENDER_CHANNELS, plan.frames, plan.sampleRate);
 
     // Master bus topology and gain policy are shared with live playback.
     if (hasInsertAutomation(project, 'reverb', routingMix.audibleChannelIds)) {
@@ -1036,7 +1040,7 @@ async function renderWavWithRouting(
     const { master, limiter, panner } = buildMasterBus(ctx, ctx.destination, masterControls(project).pan);
     const masterAutomation = new MasterAutomationGraph(ctx, master, panner?.pan);
     let graphs = new Map<string, TrackGraph>();
-    const synths = new Map<string, SynthVoiceManager>();
+    const synths = new Map<string, ReturnType<typeof instrumentVoiceManager>>();
     const drums = new Map<string, DrumVoiceManager>();
     const audioVoices = new Map<string, AudioClipVoiceManager>();
     let audioBuffers: AudioClipPlaybackBufferLease | null = null;
@@ -1104,7 +1108,7 @@ async function renderWavWithRouting(
         tempoChangeBeats, sourceTempo: tempo, transportTempo: tempo, anchorBeat: 0, anchorTime: 0,
       }, undefined, true);
       let sharedDrumNoise: AudioBuffer | undefined;
-      for (const track of project.tracks) {
+      for (const track of sourceProject.tracks) {
         const graph = graphs.get(track.id);
         if (!graph) continue;
         const input = track.id === dryTrackId ? ctx.destination : graph.input;
@@ -1115,7 +1119,7 @@ async function renderWavWithRouting(
             new DrumVoiceManager(ctx, input, sharedDrumNoise),
           );
         } else if (track.type === 'instrument') {
-          synths.set(track.id, new SynthVoiceManager(ctx, input, track.instrument));
+          synths.set(track.id, instrumentVoiceManager(ctx, input, track, sourceProject, audioBuffers.source));
         } else if (track.type === 'audio') {
           audioVoices.set(track.id, new AudioClipVoiceManager(ctx, graph.input));
         }
@@ -1202,11 +1206,11 @@ async function renderWavWithRouting(
       const rendered = await ctx.startRendering();
       if (failed) throw new Error('リバーブの処理に失敗しました。');
       if (dryTrackId) {
-        const mono = rendered.getChannelData(0);
-        const claim = resourceReservation.claim(mono.byteLength);
+        const left = rendered.getChannelData(0);
+        const claim = resourceReservation.claim(left.byteLength * dryChannels);
         return {
-          sampleRate: rendered.sampleRate, channelCount: 1,
-          pcmLeft: mono, pcmRight: mono, release: claim.release,
+          sampleRate: rendered.sampleRate, channelCount: dryChannels,
+          pcmLeft: left, pcmRight: dryChannels === 2 ? rendered.getChannelData(1) : left, release: claim.release,
         };
       }
       // Range exports trim first, so measurement and gain see only the exported range.

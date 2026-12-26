@@ -1,3 +1,4 @@
+import { samplerLifetime, samplerPatch, type SamplerPatch } from './sampler';
 import { INSERT_AUTOMATION_PARAMS } from '@cts/project-model';
 import { insertLanes, masterControls } from './automation';
 import type { InsertLanes } from './effects';
@@ -283,6 +284,10 @@ export function planAudioTail(
         // Keep the final output fade after the adjusted envelope reaches zero.
         stopPadding: timingAdjusted ? FINAL_TAIL_FADE_SECONDS : SYNTH_OSCILLATOR_STOP_PAD_SECONDS,
       };
+      if (track.sampler) {
+        const asset = project.audioAssets.find(a => a.id === track.sampler?.audioAssetId);
+        if (asset?.availability === 'ready') synthTail.patch = samplerPatch(track.sampler, asset.sampleRate);
+      }
       synthTails.set(track.id, synthTail);
     }
     const sourceEnd = sourceEndSeconds(
@@ -426,7 +431,7 @@ function schedulePayload(payload: unknown): SchedulePayload | null {
   return candidate as SchedulePayload;
 }
 
-type SynthTail = { envelope: Envelope; stopPadding: number };
+type SynthTail = { patch?: SamplerPatch; envelope: Envelope; stopPadding: number };
 
 function sourceEndSeconds(
   event: ScheduledEvent,
@@ -457,6 +462,9 @@ function sourceEndSeconds(
     0,
     secondsBetweenBeats(musicalTime, event.beat, event.beat + durationBeats),
   );
+  const patch = synthTail.patch;
+  if (patch) return onsetSeconds + samplerLifetime(patch, payload.pitch, durationSeconds,
+    patch.trimEndSeconds! - patch.trimStartSeconds!, payload.midiExpression);
   return (
     onsetSeconds +
     Math.max(durationSeconds, envelope.attack + envelope.decay) +

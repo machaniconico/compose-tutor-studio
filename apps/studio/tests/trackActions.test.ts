@@ -432,3 +432,48 @@ describe('studio track commands', () => {
     expect(useStore.getState().saveState.revision).toBe(revisionBefore);
   });
 });
+
+it('6E-1 commits once per sampler change and refuses busy edits without a revision', async () => {
+  const { createTrackSampler } = await import('@cts/project-model');
+  const { project } = useStore.getState();
+  const track = project.tracks.find(t => t.type === 'instrument')!;
+  const assets = ['a', 'b'].map((id, i) => ({
+    id, originalName: id, availability: 'ready' as const, mediaType: 'audio/wav' as const,
+    checksumSha256: id.repeat(64), frameCount: 48000 + i, byteLength: 96044 + i * 2,
+    sampleRate: 48000, channelCount: 1,
+  }));
+  useStore.setState({ project: { ...project, audioAssets: assets } });
+  const edit = trackActions.setStudioTrackSampler;
+  const [first, second] = assets.map(createTrackSampler);
+  const state = useStore.getState;
+  const baseline = state();
+  const token = {};
+  expect(state().beginProjectTransaction(token)).toBe(true);
+  expect(edit(track.id, first!).ok).toBe(false);
+  state().cancelProjectTransaction(token);
+  for (const blocked of [{ projectOperationBusy: true }, { midiRecordingActive: true }]) {
+    useStore.setState(blocked);
+    expect(edit(track.id, first!).ok).toBe(false);
+    useStore.setState({ projectOperationBusy: false, midiRecordingActive: false });
+  }
+  expect(edit(track.id, { ...first!, gain: Infinity }).ok).toBe(false);
+  expect(state().saveState.revision).toBe(baseline.saveState.revision);
+  const current = () => state().project.tracks.find(t => t.id === track.id)!;
+  for (const [i, value] of [first!, second!, null].entries()) {
+    expect(edit(track.id, value)).toMatchObject({ ok: true, changed: true });
+    state().play();
+    state().confirmPlaybackStarted(state().transport.playbackRequestId);
+    expect(edit(track.id, structuredClone(value))).toMatchObject({ ok: true, changed: false, playbackStopped: false });
+    expect(state().transport.phase).toBe('playing');
+    expect(state().past.length).toBe(baseline.past.length + i + 1);
+    expect(state().saveState.revision).toBe(baseline.saveState.revision + i + 1);
+    expect(current().instrument).toEqual(track.instrument);
+    expect(state().project.audioAssets).toEqual(assets);
+  }
+  state().undo();
+  expect(current().sampler).toEqual(second);
+  state().undo();
+  expect(current().sampler).toEqual(first);
+  state().redo();
+  expect(current().sampler).toEqual(second);
+});

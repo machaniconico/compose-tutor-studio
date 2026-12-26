@@ -511,4 +511,15 @@
 .midi-learn > div > div {
   width: 100%;
 }
+
+.track-inspector__macros .track-inspector__repeat {
+  flex-direction: row;
+  align-items: center;
+  gap: var(--sp-2);
+  min-height: 44px;
+}
+
+.track-inspector__repeat input[type="checkbox"] {
+  width: auto;
+}
 }

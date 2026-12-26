@@ -1,4 +1,4 @@
-import type { ChordEvent, Project } from '@cts/project-model';
+import { findChordTrack, realizeChordPitches, type ChordEvent, type Project } from '@cts/project-model';
 import { parseChord } from '@cts/theory-engine';
 import * as livePreview from './livePreview';
 
@@ -48,14 +48,20 @@ export function buildPreviewChords(
 }
 
 export type ProgressionPreviewDeps = {
-  playChord: (project: Project, chord: ChordEvent) => boolean;
+  playChord: (project: Project, chord: ChordEvent) => boolean | Promise<void>;
   stopAudio: () => void;
   setTimer: (fn: () => void, ms: number) => ReturnType<typeof setTimeout>;
   clearTimer: (handle: ReturnType<typeof setTimeout>) => void;
 };
 
 const defaultDeps: ProgressionPreviewDeps = {
-  playChord: (project, chord) => livePreview.previewChord(project, chord),
+  playChord: (project, chord) => {
+    const sampler = findChordTrack(project)?.sampler;
+    if (!sampler) return livePreview.previewChord(project, chord);
+    if (!livePreview.canPreview()) return false;
+    const pitches = realizeChordPitches(chord);
+    return pitches.length > 0 && livePreview.previewSampler(project, sampler, pitches, livePreview.CHORD_PREVIEW_SECONDS, true);
+  },
   stopAudio: () => {
     if (typeof livePreview.stopPreview === 'function') {
       livePreview.stopPreview();
@@ -68,6 +74,7 @@ const defaultDeps: ProgressionPreviewDeps = {
 export type ProgressionPreviewListener = (activeId: string | null) => void;
 
 export class ProgressionPreviewController {
+  private generation = 0;
   private activeId: string | null = null;
   private timer: ReturnType<typeof setTimeout> | null = null;
   /** 発音を要求したあと、まだ stopAudio() を呼んでいない(初期化待ちの発音が残りうる)。 */
@@ -116,13 +123,21 @@ export class ProgressionPreviewController {
     const first = chords[0];
     if (!first) return false;
 
-    const played = this.deps.playChord(project, first);
+    const play = (chord: ChordEvent) => this.deps.playChord(project, chord);
+    const played = play(first);
     if (!played) return false;
 
     this.audioPending = true;
     this.activeId = id;
     this.emit();
 
+    const generation = ++this.generation;
+    const afterStart = (result: boolean | Promise<void>, index: number) => {
+      if (typeof result === 'boolean') scheduleNext(index);
+      else void result.then(() => {
+        if (this.activeId === id && generation === this.generation) scheduleNext(index);
+      }, () => { if (generation === this.generation) this.stop(); });
+    };
     const stepMs = progressionStepMs(project.bpm);
     const scheduleNext = (nextIndex: number) => {
       const chord = chords[nextIndex];
@@ -140,17 +155,17 @@ export class ProgressionPreviewController {
           this.emit();
           return;
         }
-        const ok = this.deps.playChord(project, chord);
+        const ok = play(chord);
         if (!ok) {
           // 直前のコードがまだ鳴っているので、音も止める。
           this.stop();
           return;
         }
-        scheduleNext(nextIndex + 1);
+        afterStart(ok, nextIndex + 1);
       }, delayMs);
     };
 
-    scheduleNext(1);
+    afterStart(played, 1);
     return true;
   }
 

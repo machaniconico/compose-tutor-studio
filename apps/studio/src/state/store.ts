@@ -18,7 +18,7 @@ import {
   type RetryPolicy,
 } from '@cts/project-persistence';
 import {
-  audioWarpsEqual,
+  audioWarpsEqual, equalTrackSamplers,
   clipContentOwnerId,
   adoptRecordedAudioPunch,
   automationTargetTypesForTrack,
@@ -947,6 +947,7 @@ export function hasPlaybackTopologyChanged(current: Project, next: Project): boo
       (track.effects !== nextTrack.effects &&
         effectConfigSignature(track.effects) !== effectConfigSignature(nextTrack.effects) &&
         (insertLanes(current, track).size || insertLanes(next, nextTrack).size)) ||
+      !equalTrackSamplers(track.sampler, nextTrack.sampler) ||
       !instrumentTopologyEqual(track, nextTrack) ||
       track.clips.length !== nextTrack.clips.length
     ) {

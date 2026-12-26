@@ -17,7 +17,7 @@ import {
   collectReferencedAudioAssetIds,
   createDefaultProject,
   createEmptyProject,
-  createTrackSampler,
+  setTrackSampler, createTrackSampler,
   createVcaGroup,
   decodeProject,
   decodeProjectJson,
@@ -835,4 +835,29 @@ describe('R3-2 automation targets', () => {
     expect(laneIds(once)).not.toContain('l-send');
     expect(reconcileMixerReferences(once)).toBe(once);
   });
+});
+
+it('6E-1 validates sampler mutations and preserves v14 round trips', () => {
+  const p = accept(base());
+  const id = 'track-inst-a';
+  for (const n of [0, 1]) {
+    const value = { ...sampler('asset-1'), rootNote: n * 127, gain: n * 2,
+      trimStartFrame: 1, trimEndFrame: 2, loop: { enabled: false, startFrame: 1, endFrame: 1 },
+      envelope: { attack: n * 10, decay: n * 10, sustain: n, release: n * 10 } };
+    const change = setTrackSampler(p, id, value);
+    if (!change.ok) throw new Error(change.code);
+    expect(accept(JSON.parse(encoded(change.project))).tracks[0]?.sampler).toEqual(value);
+    expect(setTrackSampler(change.project, id, value)).toMatchObject({ changed: false, project: change.project });
+    const clear = setTrackSampler(change.project, id, null);
+    if (!clear.ok) throw new Error(clear.code);
+    expect(clear.project.tracks[0]).not.toHaveProperty('sampler');
+    for (const patch of [{ gain: NaN }, { rootNote: Infinity }, { trimStartFrame: 0.5 },
+      { audioAssetId: 'missing' }, { trimEndFrame: 48001 }, { loop: { ...value.loop, enabled: true } }]) {
+      expect(setTrackSampler(p, id, { ...value, ...patch }).ok).toBe(false);
+    }
+    expect(setTrackSampler(p, 'track-drum', value).ok).toBe(false);
+    expect(setTrackSampler({ ...p, audioAssets: [
+      { id: 'asset-1', availability: 'unresolved', reason: 'missing-reference' },
+    ] }, id, value).ok).toBe(false);
+  }
 });

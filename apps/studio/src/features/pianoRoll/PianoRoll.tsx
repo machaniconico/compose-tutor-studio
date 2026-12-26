@@ -9,7 +9,7 @@ import {
 } from 'react';
 import '../common/emptyState.css';
 import { useStore } from '../../state/store';
-import { instrumentForClip, previewNote } from '../../audio/livePreview';
+import { previewNote } from '../../audio/livePreview';
 import {
   MIN_EVENT_DURATION_BEATS,
   PPQ,
@@ -808,7 +808,7 @@ export function PianoRoll() {
       const committedClip = findClip(useStore.getState().project, clip.id);
       const created = committedClip?.notes?.find((note) => !beforeIds.has(note.id));
       if (created) {
-        previewNote(instrumentForClip(useStore.getState().project, clip.id), created.pitch);
+        previewClipPitch(clip.id, created.pitch);
         selectNotes([created.id]);
         setKeyboardNoteId(created.id);
         setPendingKeyboardFocus({ kind: 'note', noteId: created.id });
@@ -906,7 +906,7 @@ export function PianoRoll() {
         const startBeat = Math.min(maximumStart, Math.max(0, snapBeat(xToBeat(x, ppb), gridSnap)));
         let pitch = clampPitch(yToPitch(y, rowHeight));
         if (editor.scaleSnap) pitch = clampPitch(snapPitchToPitchClasses(pitch, scaleInfo.scalePcs));
-        previewNote(instrumentForClip(useStore.getState().project, clip.id), pitch);
+        previewClipPitch(clip.id, pitch);
         if (!capturePointer(e.currentTarget as HTMLElement, e.pointerId)) {
           insertNoteAtGridCoords(x, y);
           return;
@@ -1559,7 +1559,7 @@ export function PianoRoll() {
           setKeyboardAnnouncement('ノートを追加できませんでした。');
           return;
         }
-        previewNote(instrumentForClip(useStore.getState().project, clip.id), created.pitch);
+        previewClipPitch(clip.id, created.pitch);
         selectNotes([created.id]);
         setKeyboardNoteId(created.id);
         setPendingKeyboardFocus({ kind: 'note', noteId: created.id });
@@ -2018,7 +2018,7 @@ export function PianoRoll() {
                 data-midi={midi}
                 onPointerDown={(e) => {
                   if (e.button !== 0) return;
-                  previewNote(instrumentForClip(useStore.getState().project, clip?.id ?? null), midi);
+                  previewClipPitch(clip?.id ?? null, midi);
                   if (stepActive) {
                     const result = stepInputPlay(midi);
                     setEditMessage(result.message);
@@ -2558,4 +2558,10 @@ function VelocityLane(props: {
       })}
     </div>
   );
+}
+
+function previewClipPitch(clipId: string | null, pitch: number) {
+  const track = useStore.getState().project.tracks.find(t => t.clips.some(c => c.id === clipId));
+  if (track?.sampler) previewNote(track.instrument, pitch, track);
+  else previewNote(track?.instrument, pitch);
 }

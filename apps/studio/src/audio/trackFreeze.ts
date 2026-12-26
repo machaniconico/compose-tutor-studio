@@ -20,6 +20,7 @@ export type FrozenTrackCacheEntry = Readonly<{
 export function computeTrackFreezeKey(project: Project, trackId: string): string | null {
   const track = project.tracks.find((t) => t.id === trackId);
   if (!track || (track.type !== 'instrument' && track.type !== 'drum')) return null;
+  const asset = track.sampler && project.audioAssets.find(a => a.id === track.sampler?.audioAssetId);
   const trackAutomation = project.automationLanes.filter(
     (lane) => isPlaybackTarget(lane.target) && lane.target.trackId === trackId,
   );
@@ -27,6 +28,10 @@ export function computeTrackFreezeKey(project: Project, trackId: string): string
     trackId: track.id,
     type: track.type,
     sampler: track.sampler,
+    samplerSource: asset?.availability === 'ready' ? {
+      version: 1, checksum: asset.checksumSha256, bytes: asset.byteLength,
+      rate: asset.sampleRate, channels: asset.channelCount, frames: asset.frameCount,
+    } : undefined,
     instrument: track.instrument ?? null,
     effects: track.effects,
     clips: track.clips,

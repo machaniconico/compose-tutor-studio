@@ -309,3 +309,24 @@ describe('ProgressionPreviewController', () => {
     expect(refused.start('t2', project, [])).toBe(false);
   });
 });
+
+it('refuses sampler progression preview while recording', async () => {
+  const { useStore } = await import('../src/state/store');
+  const { createDefaultProject } = await import('../src/state/defaultProject');
+  const { createTrackSampler, findChordTrack } = await import('@cts/project-model');
+  const project = createDefaultProject();
+  const asset = { id: 'a', availability: 'ready' as const, originalName: 'a.wav', mediaType: 'audio/wav' as const,
+    sampleRate: 48000, frameCount: 48000, channelCount: 1, byteLength: 96044, checksumSha256: 'a'.repeat(64) };
+  project.audioAssets = [asset];
+  findChordTrack(project)!.sampler = createTrackSampler(asset);
+  const controller = new ProgressionPreviewController();
+  const { audioRecordingOperationId } = useStore.getState();
+  try {
+    useStore.setState({ audioRecordingOperationId: 1 });
+    expect(controller.start('test', project, ['C', 'G'])).toBe(false);
+    expect(controller.getActiveId()).toBeNull();
+  } finally {
+    controller.stop();
+    useStore.setState({ audioRecordingOperationId });
+  }
+});
