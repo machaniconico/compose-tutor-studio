@@ -235,6 +235,11 @@ flowchart LR
 - **Phase 6A 完了** — ステム ZIP の全曲 / ループ範囲指定、linear テンポランプ編集 UI、Asset Pool の閲覧を追加した。
 - **Phase 6B 完了** — Automation のカーブ（`curve: -1..1`）と相対 Trim を画面から編集できる。
 - **R3-1 完了（`5e8317f`）** — Web IndexedDB 世代対応孤立アセット GC を素材プール画面へ運用接続した（全保存世代・復旧ジャーナル・Undo/Redo 到達集合、fail-closed、Web Locks 排他・他タブ検出・確認ダイアログ付き、Native 非発火）。
+- **R3-2 完了（`9bb4378`）** — 永続フォーマットを schema v14 へアップグレードし、TS / Rust 両境界で `vcaGroups`・`sidechains`・`trackFreezes`・`track.sampler`・Send / Insert / Master Pan / Tempo オートメーションを検証・保存できるようにした。
+- **Phase 6C 完了（`bf1659c`）** — v14 の VCA フェーダー、永続サイドチェイン、Track Freeze の保存・書き出し接続を実装した。
+- **Phase 6D-1 完了（`c2551e6`）** — v14 の Send / Insert（全パラメータ）/ Master Pan / Tempo オートメーションをライブ・WAV・UI へ接続した。
+- **Phase 6D-2 完了（`4ce5abd`）** — Cross-Over / Fill / Parameter Group Suspend / 複数ループパスのオートメーション記録を接続した。
+- **Phase 6E 完了（`65f73e1`）** — v14 の `track.sampler`（Chromatic Sampler）を楽器トラックのライブ再生・WAV（全体 / 選択 / Bus）・Track Freeze（ステレオ保持）・リアルタイム試聴・TrackInspector 日本語 UI・1 Undo mutation・SHA-256 素材検証とメモリ予算管理へ接続した。
 - **対象機能** — MP3 / M4A 圧縮書き出し、VCA フェーダー、Send / Insert（全パラメータ）/ Master Pan / Tempo オートメーション、MIDI CC / LFO モジュレーション、Cross-Over / Fill / Parameter Group Suspend、複数ループパスのオートメーション記録。追加 Master 対象と region automation、サイドチェイン設定の永続化、Track Folder / Group Stack の制作導線・Track Freeze の保存と書き出しと Track Version も扱う。Web IndexedDB 世代対応孤立アセット GC の運用接続（データ削除を伴うため R3）を追加する。
 - **依存関係** — Stage 2 の WAV 範囲指定と全曲ステム ZIP、Phase 1 の Tempo Map、Phase 2 の routing / automation / Track 管理基盤。Tempo Automation は共通の beat ↔ time 変換を使う。
 - **技術・スキーマ境界 / リスク等級** — 書き出し UI と範囲指定は R2。ローカルエンコーダの配布・ライセンス、エンコーダ遅延と padding、VCA / sidechain の循環検証、新しい永続 target / Track Version と複数パス記録は R3。Web IndexedDB の孤立アセット GC はデータ削除を伴うため R3。記録パスと一時的な操作状態は runtime に置き、確定した lane のみ保存する。
