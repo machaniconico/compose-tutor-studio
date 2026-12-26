@@ -1,5 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createDrumClip, createMidiClip, type Clip, type DrumEvent, type Project } from '@cts/project-model';
+import {
+  createDrumClip, createEmptyProject, createMidiClip, MAX_PROJECT_LENGTH_BARS,
+  type Clip, type DrumEvent, type Project,
+} from '@cts/project-model';
 import type { TrackGraph } from '../src/audio/graph';
 import {
   addStudioTrack, createStudioTrackFolder, moveStudioTrackToFolder, toggleStudioTrackFolderMix,
@@ -145,14 +148,17 @@ vi.mock('../src/audio/events', async (importOriginal) => {
 });
 
 import { buildScheduleEvents } from '../src/audio/events';
+import { acquireProjectAudioBuffers } from '../src/audio/audioAssetResolver';
 import {
   applyRuntimeScheduleContentEdit,
   buildLiveSchedule,
   initAudioBridge,
   noteIdentity,
+  stopRuntimeAudition,
 } from '../src/audio/playback';
 import type { NoteScheduleEvent, SchedulePayload } from '../src/audio/events';
 import { useStore } from '../src/state/store';
+import { auditionSectionChain } from '../src/state/sectionActions';
 
 const store = () => useStore.getState();
 let teardown = (): void => undefined;
@@ -253,6 +259,219 @@ function moveClips(startBeat: number): void {
 
 /** Pitches triggered so far, in trigger order. */
 const heard = (): number[] => rec.notes.map((n) => n.pitch);
+
+describe('Section Chain audition', () => {
+  const chain = [
+    { id: 'first', sectionId: 'b', repeats: 2 },
+    { id: 'second', sectionId: 'a', repeats: 1 },
+  ];
+
+  beforeEach(() => {
+    const project = createEmptyProject({ bpm: 120, lengthBars: 2, timeSignature: [4, 4] });
+    project.id = initialProject.id;
+    const track = project.tracks.find(t => t.name === 'Melody')!;
+    track.clips = [melody([[60, 0, 1]], 0, 4), melody([[67, 0, 1]], 4, 4)]
+      .map((clip, i) => ({
+        ...clip, id: `clip-${i}`, trackId: track.id,
+        notes: clip.notes?.map(note => ({ ...note, id: `clip-${i}-${note.id}` })),
+      }));
+    project.sections = [
+      { id: 'a', name: 'Aメロ', type: 'verse', startBar: 0, lengthBars: 1 },
+      { id: 'b', name: 'サビ', type: 'chorus', startBar: 1, lengthBars: 1 },
+    ];
+    useStore.setState({ project });
+  });
+
+  it('plays the reordered notes and repeats once through with no writes to project or history', async () => {
+    store().setLoopRange(0, 2);
+    store().setPosition(1);
+    const before = store();
+    const onSlice = vi.fn();
+    const onStop = vi.fn();
+    const release = vi.fn();
+    vi.mocked(acquireProjectAudioBuffers).mockResolvedValueOnce({ buffersByAssetId: new Map(), release });
+    const stop = auditionSectionChain(chain, onSlice, onStop);
+    expect(stop).not.toBeNull();
+    await runFor(0.1);
+    expect(onSlice).toHaveBeenLastCalledWith(expect.objectContaining({ stepId: 'first', repeatIndex: 0 }));
+    await runFor(2);
+    expect(onSlice).toHaveBeenLastCalledWith(expect.objectContaining({ stepId: 'first', repeatIndex: 1 }));
+    await runFor(2);
+    expect(onSlice).toHaveBeenLastCalledWith(expect.objectContaining({ stepId: 'second', repeatIndex: 0 }));
+    expect(heard()).toEqual([67, 67, 60]);
+    expect(store().project).toBe(before.project);
+    expect(store().past).toBe(before.past);
+    expect(store().future).toBe(before.future);
+    expect(store().saveState.revision).toBe(before.saveState.revision);
+    expect(store().transport).toBe(before.transport);
+    stop!();
+    stop!();
+    expect(onStop).toHaveBeenCalledTimes(1);
+    expect(release).toHaveBeenCalledTimes(1);
+  });
+
+  it('stops and releases the lease at the end of the one-shot audition', async () => {
+    const onSlice = vi.fn();
+    const onStop = vi.fn();
+    const release = vi.fn();
+    vi.mocked(acquireProjectAudioBuffers).mockResolvedValueOnce({ buffersByAssetId: new Map(), release });
+    expect(auditionSectionChain(chain, onSlice, onStop)).not.toBeNull();
+    await runFor(7);
+    expect(onSlice).toHaveBeenLastCalledWith(null);
+    expect(onStop).toHaveBeenCalledTimes(1);
+    expect(release).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects auditions from onStop during bridge teardown and after teardown', async () => {
+    const acquire = vi.mocked(acquireProjectAudioBuffers);
+    const previousRequests = acquire.mock.calls.length;
+    const release = vi.fn();
+    acquire.mockResolvedValueOnce({ buffersByAssetId: new Map(), release });
+    const retry = () => auditionSectionChain(chain, vi.fn(), vi.fn());
+    const onStop = vi.fn(retry);
+    expect(auditionSectionChain(chain, vi.fn(), onStop)).not.toBeNull();
+    await runFor(0.1);
+    expect(heard()).toEqual([67]);
+
+    teardown();
+    await runFor(0.1);
+    expect(onStop).toHaveBeenCalledTimes(1);
+    expect(onStop).toHaveReturnedWith(null);
+    expect(retry()).toBeNull();
+    await runFor(0.1);
+    expect(heard()).toEqual([67]);
+    expect(acquire).toHaveBeenCalledTimes(previousRequests + 1);
+    expect(release).toHaveBeenCalledTimes(1);
+  });
+
+  it('plays only the reentrant audition when a replaced audition starts another in onStop', async () => {
+    const acquire = vi.mocked(acquireProjectAudioBuffers);
+    const firstAcquisition = acquire.mock.calls.length;
+    const firstChain = [{ id: 'verse', sectionId: 'a', repeats: 1 }];
+    const nextChain = [{ id: 'chorus', sectionId: 'b', repeats: 1 }];
+    const onReentrantStop = vi.fn();
+    const startReentrant = vi.fn(() => auditionSectionChain(nextChain, vi.fn(), onReentrantStop));
+    expect(auditionSectionChain(firstChain, vi.fn(), startReentrant)).not.toBeNull();
+    await runFor(0.1);
+
+    const replacement = auditionSectionChain(nextChain, vi.fn(), vi.fn());
+    await runFor(0.1);
+    const leases: Awaited<ReturnType<typeof acquireProjectAudioBuffers>>[] = await Promise.all(
+      acquire.mock.results.slice(firstAcquisition).map(result => result.value),
+    );
+    stopRuntimeAudition();
+    await runFor(0.1);
+
+    expect(heard()).toEqual([60, 67]);
+    expect(startReentrant).toHaveBeenCalledTimes(1);
+    expect(startReentrant.mock.results[0]?.value).not.toBeNull();
+    expect(replacement).toBeNull();
+    expect(onReentrantStop).toHaveBeenCalledTimes(1);
+    expect(leases).toHaveLength(2);
+    for (const lease of leases) expect(lease.release).toHaveBeenCalledTimes(1);
+  });
+
+  it('hands off audio ownership in both directions between audition and the normal transport', async () => {
+    const normalRelease = vi.fn();
+    vi.mocked(acquireProjectAudioBuffers).mockResolvedValueOnce({ buffersByAssetId: new Map(), release: normalRelease });
+    await play();
+    expect(store().transport.phase).toBe('playing');
+    const auditionRelease = vi.fn();
+    const onStop = vi.fn();
+    vi.mocked(acquireProjectAudioBuffers).mockResolvedValueOnce({ buffersByAssetId: new Map(), release: auditionRelease });
+    expect(auditionSectionChain(chain, vi.fn(), onStop)).not.toBeNull();
+    expect(store().transport.phase).toBe('stopped');
+    expect(normalRelease).toHaveBeenCalledTimes(1);
+    await runFor(0.1);
+    store().play();
+    expect(onStop).toHaveBeenCalledTimes(1);
+    expect(auditionRelease).toHaveBeenCalledTimes(1);
+    await runFor(0.1);
+    expect(store().transport.phase).toBe('playing');
+  });
+
+  it.each([
+    ['project edit', () => expect(store().applyProjectChange(p => ({ ...p, title: '編集後' }))).toBe(true)],
+    ['project activation', () => useStore.setState(s => ({
+      saveState: { ...s.saveState, activationId: 'reopened' },
+    }))],
+    ['project operation', () => useStore.setState({ projectOperationBusy: true })],
+    ['audio recording', () => expect(store().tryBeginAudioRecordingOperation()).not.toBeNull()],
+    ['MIDI recording', () => {
+      const clipId = store().project.tracks.find(t => t.name === 'Melody')!.clips[0]!.id;
+      expect(store().startMidiRecording({
+        clipId, mode: 'overdub', startBeat: 0, loop: null, countInBars: 0, autoQuantize: null,
+      }).ok).toBe(true);
+    }],
+  ] as const)('stops audition for a %s', async (_label, interrupt) => {
+    const onStop = vi.fn();
+    const release = vi.fn();
+    vi.mocked(acquireProjectAudioBuffers).mockResolvedValueOnce({ buffersByAssetId: new Map(), release });
+    expect(auditionSectionChain(chain, vi.fn(), onStop)).not.toBeNull();
+    await runFor(0.1);
+    try {
+      const activationId = store().saveState.activationId;
+      interrupt();
+      expect(onStop).toHaveBeenCalledTimes(1);
+      expect(release).toHaveBeenCalledTimes(1);
+      if (store().saveState.activationId !== activationId) {
+        useStore.setState(s => ({ saveState: { ...s.saveState, activationId } }));
+      }
+    } finally {
+      store().discardMidiRecording();
+      const audioOperation = store().audioRecordingOperationId;
+      if (audioOperation !== null) store().finishAudioRecordingOperation(audioOperation);
+    }
+  });
+
+  it('blocks empty and oversized chains, busy operations, and all three kinds of recording', () => {
+    const start = (steps = chain) => auditionSectionChain(steps, vi.fn(), vi.fn());
+    const before = store();
+    const assetRequests = vi.mocked(acquireProjectAudioBuffers).mock.calls.length;
+    expect(start([])).toBeNull();
+    expect(start(Array.from({ length: MAX_PROJECT_LENGTH_BARS + 1 }, (_, i) => ({
+      id: String(i), sectionId: 'a', repeats: 1,
+    })))).toBeNull();
+    for (const recordingOrBusy of [
+      { projectOperationBusy: true },
+      { audioRecordingOperationId: 1 },
+      { midiRecordingActive: true },
+      { automationRecording: {
+        ...before.automationRecording,
+        ownership: {
+          projectId: before.project.id,
+          activationId: before.saveState.activationId,
+          playbackRequestId: before.transport.playbackRequestId,
+        },
+      } },
+    ]) {
+      useStore.setState(recordingOrBusy);
+      expect(start()).toBeNull();
+      useStore.setState(before);
+    }
+    expect(vi.mocked(acquireProjectAudioBuffers).mock.calls).toHaveLength(assetRequests);
+  });
+
+  it('releases a lease arriving after a pending audition was superseded by Play', async () => {
+    const release = vi.fn();
+    const lease = { buffersByAssetId: new Map(), release };
+    let complete!: (value: typeof lease) => void;
+    const pending = new Promise<typeof lease>(resolve => { complete = resolve; });
+    vi.mocked(acquireProjectAudioBuffers).mockReturnValueOnce(pending);
+    const onSlice = vi.fn();
+    const onStop = vi.fn();
+    expect(auditionSectionChain(chain, onSlice, onStop)).not.toBeNull();
+    await runFor(0.1);
+    expect(vi.mocked(acquireProjectAudioBuffers).mock.results.at(-1)?.value).toBe(pending);
+    await play();
+    complete(lease);
+    await runFor(0.1);
+    expect(onStop).toHaveBeenCalledTimes(1);
+    expect(onSlice).not.toHaveBeenCalled();
+    expect(release).toHaveBeenCalledTimes(1);
+    expect(store().transport.phase).toBe('playing');
+  });
+});
 const count = (pitch: number): number => heard().filter((p) => p === pitch).length;
 
 const newNote = (pitch: number, startBeat: number) =>

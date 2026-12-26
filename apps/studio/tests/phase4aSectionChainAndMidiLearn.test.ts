@@ -4,6 +4,7 @@ import {
   createMidiClip,
   expandSectionChain,
   flattenSectionChainToProject,
+  resolveActiveChainSlice,
   validateProject,
 } from '@cts/project-model';
 import { MidiLearnRegistry } from '../src/features/input/midiLearn';
@@ -37,6 +38,15 @@ describe('Phase 4A: Section Chain non-linear arrangement & MIDI Learn', () => {
     expect(slices[0]!.targetStartBeat).toBe(0);
     expect(slices[1]!.targetStartBeat).toBe(8);
     expect(slices[2]!.targetStartBeat).toBe(16);
+    expect(resolveActiveChainSlice(slices, -1)).toBeNull();
+    expect(resolveActiveChainSlice([], 0)).toBeNull();
+    expect(resolveActiveChainSlice(slices, 0)).toBe(slices[0]);
+    expect(resolveActiveChainSlice(slices, 7.99)).toBe(slices[0]);
+    expect(resolveActiveChainSlice(slices, 8)).toMatchObject({ stepId: 'st-2', repeatIndex: 0 });
+    expect(resolveActiveChainSlice(slices, 16)).toMatchObject({ stepId: 'st-2', repeatIndex: 1 });
+    expect(resolveActiveChainSlice(slices, 23.99)).toBe(slices[2]);
+    expect(resolveActiveChainSlice(slices, 24)).toBeNull();
+    expect(resolveActiveChainSlice(slices, 25)).toBeNull();
 
     const flattened = flattenSectionChainToProject(project, chain);
     expect(flattened).not.toBeNull();

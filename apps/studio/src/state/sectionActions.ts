@@ -1,6 +1,10 @@
 import {
+  expandSectionChain,
   flattenSectionChainToProject,
+  MAX_PROJECT_LENGTH_BARS,
+  resolveActiveChainSlice,
   validateProject,
+  type ExpandedSectionSlice,
   type SectionChainStep,
   deleteSection,
   duplicateSection,
@@ -9,6 +13,7 @@ import {
   type Project,
   type SectionEditResult,
 } from '@cts/project-model';
+import { runtimeAuditionBlockReason, startRuntimeAudition, stopRuntimeAudition } from '../audio/playback';
 import { useStore } from './store';
 import { pushToast } from './tutorialBridgeStore';
 
@@ -142,7 +147,45 @@ export function loopSection(sectionId: string): boolean {
   return store.setLoopRange(range.startBeat, range.endBeat);
 }
 
+export function chainLengthAuditionBlockReason(bars: number): string | null {
+  if (!bars) return '試聴するセクションを再生順に追加してください。';
+  if (bars > MAX_PROJECT_LENGTH_BARS) {
+    return `再生順を ${MAX_PROJECT_LENGTH_BARS} 小節までに減らしてください。`;
+  }
+  return null;
+}
+
+export function auditionSectionChain(
+  chain: readonly SectionChainStep[],
+  onSlice: (slice: ExpandedSectionSlice | null) => void,
+  onStop: () => void,
+): (() => void) | null {
+  const state = useStore.getState();
+  const blocked = runtimeAuditionBlockReason(state);
+  if (blocked) {
+    pushToast(blocked, 'error');
+    return null;
+  }
+  const slices = expandSectionChain(state.project, chain);
+  const bars = slices.reduce((sum, slice) => sum + slice.lengthBars, 0);
+  const lengthBlocked = chainLengthAuditionBlockReason(bars);
+  if (lengthBlocked) {
+    pushToast(lengthBlocked, 'error');
+    return null;
+  }
+  const project = flattenSectionChainToProject(state.project, chain);
+  if (!project) {
+    pushToast('試聴できません。曲の長さや、区切りをまたぐ音やクリップを確認してください。', 'error');
+    return null;
+  }
+  return startRuntimeAudition(project, beat => onSlice(resolveActiveChainSlice(slices, beat)), issue => {
+    onStop();
+    if (issue) pushToast(issue, 'error');
+  });
+}
+
 export function flattenSectionChainInSong(chain: readonly SectionChainStep[]): boolean {
+  stopRuntimeAudition();
   const applied = applySectionEdit((project) => {
     const candidate = flattenSectionChainToProject(project, chain);
     if (!candidate || !validateProject(candidate).valid) {

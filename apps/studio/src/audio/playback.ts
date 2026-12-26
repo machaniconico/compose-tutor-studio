@@ -29,6 +29,7 @@ import {
   hasPlaybackTopologyChanged, safeLoopBounds,
   useStore,
   type AudioIssue,
+  type StoreState,
 } from '../state/store';
 import {
   activeFilterCutoffLanes,
@@ -168,6 +169,7 @@ type RuntimeSession = PlaybackSession & {
   readonly loop: LoopRegion | null;
   readonly lengthBeats: number;
   readonly projectSnapshot: Project;
+  readonly isAudition?: boolean;
   readonly contextGeneration: number;
   readonly routingPlan: CompiledAudioRoutingPlan;
   /** Current schedule; replaced in place by a live note-content edit. */
@@ -249,6 +251,108 @@ const bridge: BridgeState = {
   unsub: [],
   installed: false,
 };
+
+let stopActiveAudition: (() => void) | null = null;
+let auditionGeneration = 0;
+
+export function runtimeAuditionBlockReason(
+  state: Pick<StoreState, 'audioRecordingOperationId' | 'midiRecordingActive' | 'automationRecording' | 'projectOperationBusy'>,
+): string | null {
+  if (state.audioRecordingOperationId !== null || state.midiRecordingActive || state.automationRecording.ownership !== null) {
+    return '録音を止めてから試聴してください。';
+  }
+  if (state.projectOperationBusy) return 'ほかの操作が終わってから試聴してください。';
+  return null;
+}
+
+export function stopRuntimeAudition(): void {
+  stopActiveAudition?.();
+}
+
+type RuntimeAudition = {
+  project: Project;
+  signal: AbortSignal;
+  onPosition: (beat: number) => void;
+};
+
+/** Play a temporary timeline without publishing it to the transport or project store. */
+export function startRuntimeAudition(
+  project: Project,
+  onPosition: (beat: number) => void,
+  onStop: (issue?: string) => void,
+): (() => void) | null {
+  const controller = bridge.controller;
+  if (!bridge.installed || !controller) return null;
+  const before = useStore.getState();
+  if (runtimeAuditionBlockReason(before)) return null;
+  if (before.transport.phase !== 'stopped') before.stop();
+  const initial = useStore.getState();
+  if (
+    bridge.controller !== controller
+    || initial.transport.phase !== 'stopped'
+    || initial.project !== before.project
+    || initial.saveState.activationId !== before.saveState.activationId
+    || runtimeAuditionBlockReason(initial)
+  ) return null;
+  const requestId = initial.transport.playbackRequestId;
+  const matchesStore = (state: StoreState): boolean =>
+    state.project === initial.project
+    && state.saveState.activationId === initial.saveState.activationId
+    && state.transport.phase === 'stopped'
+    && state.transport.playbackRequestId === requestId
+    && runtimeAuditionBlockReason(state) === null;
+
+  // The previous audition's onStop can synchronously start a newer audition.
+  const generation = ++auditionGeneration;
+  controller.stop();
+  stopRuntimeAudition();
+  if (bridge.controller !== controller || generation !== auditionGeneration || !matchesStore(useStore.getState())) return null;
+
+  const abort = new AbortController();
+  let session: RuntimeSession | null = null;
+  const isCurrent = () => generation === auditionGeneration && !abort.signal.aborted && matchesStore(useStore.getState());
+  const stop = (issue?: string): void => {
+    if (abort.signal.aborted) return;
+    if (stopActiveAudition === stop) stopActiveAudition = null;
+    unsubscribe();
+    abort.abort();
+    session?.dispose();
+    onStop(issue);
+  };
+  const unsubscribe = useStore.subscribe(() => {
+    if (!isCurrent()) stop();
+  });
+  stopActiveAudition = stop;
+
+  const onInterrupted = () => {
+    if (isCurrent()) stop('音声の再生が中断されました。もう一度試してください。');
+  };
+  const onEnd = () => {
+    if (!session || !isCurrent()) return;
+    onPosition(project.lengthBeats);
+    try {
+      if (session.beginNaturalDrain) session.beginNaturalDrain(stop);
+      else stop();
+    } catch {
+      stop();
+    }
+  };
+  void createRuntimeSessionImpl(
+    requestId, { onEnd, onInterrupted }, isCurrent, null,
+    { project, signal: abort.signal, onPosition },
+  ).then(candidate => {
+    if (!isCurrent()) {
+      candidate.dispose();
+      return;
+    }
+    session = candidate;
+    if (session.isReady?.() === false) onInterrupted();
+    else onPosition(session.scheduler.currentBeat());
+  }).catch(() => {
+    if (isCurrent()) stop('試聴を始められませんでした。音声ファイルや出力先を確認してください。');
+  });
+  return stop;
+}
 
 class CancelledPlaybackRequest extends Error {
   constructor() {
@@ -1116,6 +1220,7 @@ export function initAudioBridge(): () => void {
     ) {
       return;
     }
+    if (current.phase === 'starting') stopRuntimeAudition();
     controller.reconcile({
       phase: current.phase,
       requestId: current.playbackRequestId,
@@ -1341,13 +1446,16 @@ export function initAudioBridge(): () => void {
   controller.reconcile();
 
   return () => {
+    if (bridge.controller !== controller) return;
+    // onStop may synchronously request another audition during teardown.
+    bridge.installed = false;
+    bridge.controller = null;
     if (scheduleEditTimer !== null) clearTimeout(scheduleEditTimer);
     scheduleEditTimer = null;
     for (const unsubscribe of bridge.unsub) unsubscribe();
     bridge.unsub = [];
-    bridge.installed = false;
+    stopRuntimeAudition();
     controller.dispose();
-    if (bridge.controller === controller) bridge.controller = null;
   };
 }
 
@@ -1356,6 +1464,7 @@ export function initAudioBridge(): () => void {
  * non-transport operation reuses the shared Master graph.
  */
 export function stopRuntimePlaybackAudio(): void {
+  stopRuntimeAudition();
   bridge.controller?.stop();
 }
 
@@ -1690,15 +1799,16 @@ async function createRuntimeSessionImpl(
   handlers: PlaybackSessionHandlers,
   isCurrent: () => boolean,
   synchronizedIntent: SynchronizedStartIntent | null,
+  audition?: RuntimeAudition,
 ): Promise<RuntimeSession> {
   const initialStore = useStore.getState();
   const persistedProject = initialStore.project;
-  const project = synchronizedIntent
+  const project = audition?.project ?? (synchronizedIntent
     ? persistedProject
     : projectForAudioWarpAudition(
         persistedProject,
         initialStore.audioWarpAuditionClipId,
-      );
+      ));
   const transport = initialStore.transport;
   if (synchronizedIntent) {
     if (synchronizedIntent.signal.aborted) throw synchronizedError('cancelled');
@@ -1759,7 +1869,7 @@ async function createRuntimeSessionImpl(
   const { index: musicalTime, tempo } = createProjectMusicalTime(project);
   const lengthBeats = project.lengthBeats;
   const loop = normalizeTransportLoop(
-    transport.loopEnabled,
+    !audition && transport.loopEnabled,
     transport.loopStartBeat,
     transport.loopEndBeat,
     lengthBeats,
@@ -1823,12 +1933,11 @@ async function createRuntimeSessionImpl(
     await prepareAutomatedReverb(context);
     if (!isCurrent()) throw new CancelledPlaybackRequest();
   }
-  const audioBuffers = await acquireRuntimeProjectAudioBuffers(
-    project,
-    context,
-    isCurrent,
-    synchronizedIntent?.signal,
-  );
+  const audioBuffers = audition
+    ? await acquireRuntimeProjectAudioBuffersForGeneration(
+      project, context, isCurrent, requestId, audition.signal,
+    )
+    : await acquireRuntimeProjectAudioBuffers(project, context, isCurrent, synchronizedIntent?.signal);
   // Byte I/O and decode may have taken long enough for non-topological state
   // to change without superseding this request. Adopt the latest mix, seek
   // position, and metronome value only after the final await. Loop/topology
@@ -1858,9 +1967,11 @@ async function createRuntimeSessionImpl(
       throw error;
     }
   }
-  const startupTracks = startupStore.project.tracks;
+  const startupProject = audition?.project ?? startupStore.project;
+  const startupTracks = startupProject.tracks;
   const startupTransport = startupStore.transport;
   const startBeat = (
+    !audition &&
     Number.isFinite(startupTransport.positionBeat) &&
     startupTransport.positionBeat >= 0 &&
     startupTransport.positionBeat < lengthBeats
@@ -1869,7 +1980,7 @@ async function createRuntimeSessionImpl(
     audioBuffers.release();
     throw synchronizedError('stale-request');
   }
-  const metronomeOn = startupTransport.metronome;
+  const metronomeOn = !audition && startupTransport.metronome;
   const now = engine.now();
   let session: RuntimeSession | null = null;
   let unsubscribeContext = () => {};
@@ -1962,14 +2073,16 @@ async function createRuntimeSessionImpl(
     const runtimeMasterFader = sessionMasterGraph.master;
     const runtimeMasterAutomation = sessionMasterGraph.automation;
     const failProcessor = () => {
-      if (!disposed) useStore.getState().interruptPlayback(requestId, 'audio-resource-limit');
+      if (disposed) return;
+      if (audition) handlers.onInterrupted();
+      else useStore.getState().interruptPlayback(requestId, 'audio-resource-limit');
     };
-    const input = runtimeMasterAutomation.input(startupStore.project, runtimeOutput, failProcessor);
+    const input = runtimeMasterAutomation.input(startupProject, runtimeOutput, failProcessor);
     graphs = buildTrackGraphs(context, input, {
       ...project,
       tracks: startupTracks,
-      vcaGroups: startupStore.project.vcaGroups,
-      audioRouting: startupStore.project.audioRouting,
+      vcaGroups: startupProject.vcaGroups,
+      audioRouting: startupProject.audioRouting,
     }, now, 'live', routingPlan, undefined, sessionMasterGraph.meterSource, failProcessor);
     const sidechains = activeSidechains(project);
     if (sidechains.size) configureSidechains(graphs, sidechains);
@@ -2039,7 +2152,7 @@ async function createRuntimeSessionImpl(
 
     // Synchronized capture uses scheduled voices so no frozen loop can
     // continue through the natural drain after a finite recording.
-    if (!synchronizedIntent) {
+    if (!synchronizedIntent && !audition) {
       for (const [id, graph] of graphs) {
         if ((loop || startBeat !== 0 || suspendedGroups().includes('filter')) &&
             project.tracks.find(t => t.id === id)?.sampler) continue;
@@ -2160,7 +2273,7 @@ async function createRuntimeSessionImpl(
           : {}),
       });
     }
-    const startupRoutingMix = resolveAudioRoutingMix(startupStore.project, routingPlan);
+    const startupRoutingMix = resolveAudioRoutingMix(startupProject, routingPlan);
     if (synchronizedIntent?.punch && synchronizedClock) {
       const targetGraph = graphs.get(synchronizedIntent.punch.targetTrackId);
       if (!targetGraph) throw synchronizedError('stale-request');
@@ -2187,7 +2300,7 @@ async function createRuntimeSessionImpl(
     let naturalDrainStarted = false;
 
     const planTail = (events: readonly ScheduledEvent[]): PlannedTail => {
-      const latestProject = useStore.getState().project;
+      const latestProject = audition?.project ?? useStore.getState().project;
       const latestTracks = latestProject.id === project.id
         ? latestProject.tracks
         : project.tracks;
@@ -2262,14 +2375,15 @@ async function createRuntimeSessionImpl(
       loop,
       lengthBeats,
       projectSnapshot: project,
+      isAudition: !!audition,
       contextGeneration,
       routingPlan,
       scheduleEvents,
       // Live edits compare against the store Project this session follows,
       // not the audition projection it plays (an A/B "before correction"
       // audition bypasses one clip's pitch correction in projectSnapshot).
-      scheduleProject: persistedProject,
-      topologyBaseline: persistedProject,
+      scheduleProject: audition?.project ?? persistedProject,
+      topologyBaseline: audition?.project ?? persistedProject,
       noteSources: scheduleNoteSources,
       planTail: loop ? null : planTail,
       plannedTail: { tailSeconds: 0, postLimiterTailSeconds: 0 },
@@ -2342,8 +2456,8 @@ async function createRuntimeSessionImpl(
         if (pending.length) fireEvents(runtimeSession, pending);
       }
     }
-    const unsubscribe = trackFreezeStore.subscribe(handoffFrozen);
-    const unsubscribeAutomation = useStore.subscribe((next, previous) => {
+    const unsubscribe = audition ? () => {} : trackFreezeStore.subscribe(handoffFrozen);
+    const unsubscribeAutomation = audition ? () => {} : useStore.subscribe((next, previous) => {
       if (next.transport.playbackRequestId !== requestId || !scheduler.isRunning) return;
       const before = previous.automationRecording;
       const after = next.automationRecording;
@@ -2374,6 +2488,12 @@ async function createRuntimeSessionImpl(
     }
     if (!scheduler.isRunning || String(context.state) !== 'running' || !isCurrent()) {
       throw new CancelledPlaybackRequest();
+    }
+    if (audition) {
+      runtimeSession.positionTimer = setInterval(() => {
+        if (isCurrent() && scheduler.isRunning) audition.onPosition(scheduler.currentBeat());
+      }, POSITION_TICK_MS);
+      return runtimeSession;
     }
     const override = (method: 'beginAutomationOverride' | 'updateAutomationOverride') =>
       (target: AutomationTarget, value: number) => {
@@ -2564,7 +2684,7 @@ function fireEvents(session: RuntimeSession, due: DueEvent[]): void {
         cutoff ? (detune, stopTime) => {
           voiceDetune = detune;
           endTime = stopTime;
-          if (!suspendedGroups().includes('filter')) scheduleFilterCutoff(
+          if (session.isAudition || !suspendedGroups().includes('filter')) scheduleFilterCutoff(
             detune, cutoff, startBeat, event.time, stopTime, transportTempo,
             session.projectSnapshot.lengthBeats, loop, tempoChangeBeats,
           );
@@ -2878,7 +2998,7 @@ function scheduleAutomationForWindow(session: RuntimeSession, startBeat: number,
     resolveAudioRoutingMix(project, session.routingPlan).audibleChannelIds, {
       startBeat, endBeat, loop, tempoChangeBeats, sourceTempo: session.tempo, transportTempo, anchorBeat, anchorTime,
       includeEnd: !only && !loop && endBeat >= project.lengthBeats,
-    }, only, false, suspendedGroups());
+    }, only, false, session.isAudition ? [] : suspendedGroups());
 }
 
 function scheduleMetronomeForWindow(

@@ -63,6 +63,16 @@ export function expandSectionChain(
   return slices;
 }
 
+/** Find the slice at a beat in the expanded timeline. The end beat is exclusive. */
+export function resolveActiveChainSlice(
+  slices: readonly ExpandedSectionSlice[],
+  beat: number,
+): ExpandedSectionSlice | null {
+  return slices.find(slice =>
+    beat >= slice.targetStartBeat && beat < slice.targetStartBeat + slice.lengthBeats,
+  ) ?? null;
+}
+
 /**
  * Flatten a Section Chain into a linear Project timeline in one atomic immutable step.
  * Copies clips (including MIDI controlPoints) and chords cleanly with fresh unique IDs.
