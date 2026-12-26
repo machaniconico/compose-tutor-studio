@@ -56,7 +56,13 @@
   text-transform: uppercase;
 }
 
+.automation-lane__target select {
+  max-width: 100%;
+  min-height: 44px;
+}
+
 .automation-lane__target {
+  max-width: 100%;
   display: flex;
   flex-wrap: wrap;
   gap: var(--sp-1);

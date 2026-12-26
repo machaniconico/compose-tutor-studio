@@ -56,6 +56,7 @@ describe('Mixer mute/solo accessibility', () => {
     expect(masterDescriptionId).toBeDefined();
     expect(html).toContain(`id="${masterDescriptionId}"`);
     expect(html).toContain('Master出力音量。');
+    expect(html).toContain('aria-label="マスター出力の左右バランス レーンを開く"');
     expect(html).toContain(
       'Touch、Latch、Writeの記録中はキーボードで調整できます。ドラッグするには再生を止めてください。',
     );
@@ -225,6 +226,7 @@ describe('Mixer mute/solo accessibility', () => {
     expect(html).toContain(`aria-label="${source.name} Vocal Busへのセンドを有効にする"`);
     expect(html).toContain(`aria-label="${source.name} Vocal Busへのセンドの位置"`);
     expect(html).toContain(`aria-label="${source.name} Vocal Busへのセンドの送り量"`);
+    expect(html).toContain(`aria-label="${source.name} Vocal Busへのセンドの送り量 レーンを開く"`);
     expect(html).toContain(`aria-label="${source.name} Vocal Busへのセンドを削除"`);
     expect(html).toContain('フェーダー前は音量・効果の前');
     expect(html).toContain('フェーダー後は音量・効果・パンの後');

@@ -1,9 +1,10 @@
+import { EFFECT_INFO, PARAM_CONTROLS, MASTER_PAN } from '../mixer/effectLabels';
 import {
   MAX_FILTER_CUTOFF_OCTAVES,
   evaluateAutomationCurve,
   type AutomationInterpolation,
   type AutomationPoint,
-  type TrackAutomationTarget,
+  type AutomationTarget, type Project,
 } from '@cts/project-model';
 import { automationCurveSteps } from '../../audio/automation';
 
@@ -11,7 +12,7 @@ export const AUTOMATION_LANE_HEIGHT = 240;
 export const AUTOMATION_LANE_MIN_WIDTH = 720;
 export const AUTOMATION_POINT_SIZE = 44;
 
-export type AutomationTargetType = TrackAutomationTarget['type'];
+export type AutomationTargetType = Exclude<AutomationTarget['type'], 'tempo'>;
 
 export type AutomationTargetPresentation = Readonly<{
   label: string;
@@ -25,31 +26,20 @@ export type AutomationTargetPresentation = Readonly<{
   displayStep: number | 'any';
 }>;
 
-export const AUTOMATION_TARGETS: Readonly<
-  Record<AutomationTargetType, AutomationTargetPresentation>
-> = {
-  'track-volume': {
-    label: 'トラック音量',
-    shortLabel: '音量',
-    min: 0,
-    max: 2,
-    step: 0.01,
-    displayLabel: '音量（%）',
-    displayMin: 0,
-    displayMax: 200,
-    displayStep: 1,
-  },
-  'track-pan': {
-    label: 'パン',
-    shortLabel: 'パン',
-    min: -1,
-    max: 1,
-    step: 0.01,
-    displayLabel: 'パン（-100〜100）',
-    displayMin: -100,
-    displayMax: 100,
-    displayStep: 1,
-  },
+function percent(shortLabel: string, max: number, label = shortLabel): AutomationTargetPresentation {
+  return {
+    label, shortLabel, min: 0, max, step: 0.01,
+    displayLabel: shortLabel + '（%）', displayMin: 0, displayMax: max * 100, displayStep: 1,
+  };
+}
+
+const pan = {
+  ...percent('パン', 1), min: -1, displayMin: -100, displayLabel: 'パン（-100〜100）',
+};
+
+export const AUTOMATION_TARGETS: Readonly<Record<AutomationTargetType, AutomationTargetPresentation>> = {
+  'track-volume': percent('音量', 2, 'トラック音量'),
+  'track-pan': pan,
   'track-filter-cutoff': {
     label: '明るさ(フィルター)',
     shortLabel: '明るさ(フィルター)',
@@ -61,14 +51,28 @@ export const AUTOMATION_TARGETS: Readonly<
     displayMax: MAX_FILTER_CUTOFF_OCTAVES,
     displayStep: 'any',
   },
+  'track-send-level': percent('センド量', 2),
+  'track-insert-param': percent('エフェクト', 1),
+  'master-pan': { ...pan, label: MASTER_PAN, shortLabel: MASTER_PAN },
 };
 
-const MASTER_VOLUME_AUTOMATION_TARGET: AutomationTargetPresentation = {
-  ...AUTOMATION_TARGETS['track-volume'],
-  label: 'Master出力音量',
-  shortLabel: 'Master出力音量',
-  displayLabel: 'Master出力音量（%）',
-};
+export function automationTargetLabel(project: Project, target: AutomationTarget): string {
+  const track = project.tracks.find(t => t.id === target.trackId);
+  if (target.type === 'tempo') return 'テンポ（曲の速さ）';
+  if (target.type === 'track-send-level') {
+    const send = project.audioRouting.sends.find(s => s.id === target.sendId);
+    const bus = project.tracks.find(t => t.id === send?.targetBusId);
+    return 'センド量 → ' + bus?.name + '（フェーダー' + (send?.position === 'pre-fader' ? '前' : '後') + '）';
+  }
+  if (target.type === 'track-insert-param' && track) {
+    const index = track.effects.findIndex(e => e.id === target.effectId);
+    const fx = track.effects[index];
+    if (fx) return EFFECT_INFO[fx.type].label + ' ' + (index + 1) + ' / ' + PARAM_CONTROLS[fx.type].find(c => c.key === target.param)?.label;
+  }
+  return automationTargetPresentation(target.type, track?.type === 'master').shortLabel;
+}
+
+const MASTER_VOLUME_AUTOMATION_TARGET = percent('Master出力音量', 2);
 
 export function automationTargetPresentation(
   targetType: AutomationTargetType,
@@ -530,7 +534,7 @@ export function formatAutomationValue(
   value: number,
   targetType: AutomationTargetType,
 ): string {
-  if (targetType === 'track-volume') {
+  if (AUTOMATION_TARGETS[targetType].min === 0) {
     return `${Math.round(value * 100)}%`;
   }
   if (targetType === 'track-filter-cutoff') {

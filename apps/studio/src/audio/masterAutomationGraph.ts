@@ -1,3 +1,8 @@
+import type { Project } from '@cts/project-model';
+import { masterControls } from './automation';
+import { buildEffectChain, type BuiltEffectChain } from './effects';
+import type { V14ReadTarget, AutomationParamWriter } from './automation';
+import { rampFromCurrent, scheduleAudioParam } from './mixState';
 import {
   applyAudioParam,
   clampVolume,
@@ -24,7 +29,25 @@ export class MasterAutomationGraph {
   constructor(
     private readonly ctx: BaseAudioContext,
     private readonly fader: GainNode,
+    private readonly pan?: AudioParam,
   ) {}
+
+  private chain?: BuiltEffectChain;
+  input(project: Project, sink: AudioNode, onError: () => void) {
+    const { effects, lanes } = masterControls(project);
+    this.chain = buildEffectChain(this.ctx, effects, project.bpm, lanes, onError);
+    this.chain.output?.connect(sink);
+    return this.chain.input ?? sink;
+  }
+
+  schedulePan(value: number, when: number, interpolation: 'hold' | 'linear') {
+    if (this.pan) scheduleAudioParam(this.pan, value, when, interpolation);
+  }
+
+  automationWriter(target: V14ReadTarget): AutomationParamWriter | null {
+    if (target.type === 'track-insert-param') return this.chain?.automationWriter(target.effectId, target.param) ?? null;
+    return target.type === 'master-pan' && this.pan ? this.schedulePan.bind(this) : null;
+  }
 
   /** Apply the persisted Master scalar unless a manual gesture owns it. */
   applyScalar(
@@ -51,20 +74,8 @@ export class MasterAutomationGraph {
     }
 
     const safeValue = clampVolume(value);
-    const candidate = this.fader.gain as AudioParam & {
-      linearRampToValueAtTime?: (value: number, endTime: number) => AudioParam;
-      setValueAtTime?: (value: number, startTime: number) => AudioParam;
-    };
-    if (
-      interpolation === 'linear'
-      && typeof candidate.linearRampToValueAtTime === 'function'
-    ) {
-      candidate.linearRampToValueAtTime(safeValue, when);
-    } else if (typeof candidate.setValueAtTime === 'function') {
-      candidate.setValueAtTime(safeValue, when);
-    } else {
-      this.fader.gain.value = safeValue;
-    }
+    scheduleAudioParam(this.fader.gain, safeValue, when, interpolation);
+
   }
 
   /** Cancel lookahead commands and give a manual gesture ownership. */
@@ -108,27 +119,13 @@ export class MasterAutomationGraph {
     const duration = Number.isFinite(returnSeconds)
       ? Math.max(0, returnSeconds)
       : 0;
-    const endTime = Math.max(when, when + duration);
+    const endTime = when + duration;
     this.automationOverride = {
       generation: active.generation,
       until: endTime,
     };
     const safeValue = clampVolume(frozenValue);
-    this.cancelAndHold(when);
-    const candidate = this.fader.gain as AudioParam & {
-      linearRampToValueAtTime?: (value: number, endTime: number) => AudioParam;
-      setValueAtTime?: (value: number, startTime: number) => AudioParam;
-    };
-    if (
-      duration > 0
-      && typeof candidate.linearRampToValueAtTime === 'function'
-    ) {
-      candidate.linearRampToValueAtTime(safeValue, endTime);
-    } else if (typeof candidate.setValueAtTime === 'function') {
-      candidate.setValueAtTime(safeValue, endTime);
-    } else {
-      this.fader.gain.value = safeValue;
-    }
+    rampFromCurrent(this.fader.gain, safeValue, when, duration);
     return true;
   }
 
@@ -140,39 +137,13 @@ export class MasterAutomationGraph {
 
   /** Release session-owned gesture state during teardown. */
   dispose(): void {
+    this.chain?.dispose();
     this.automationOverride = null;
-  }
-
-  private cancelAndHold(when: number): void {
-    const param = this.fader.gain;
-    const candidate = param as AudioParam & {
-      cancelAndHoldAtTime?: (cancelTime: number) => AudioParam;
-      cancelScheduledValues?: (cancelTime: number) => AudioParam;
-      setValueAtTime?: (value: number, startTime: number) => AudioParam;
-    };
-    if (typeof candidate.cancelAndHoldAtTime === 'function') {
-      candidate.cancelAndHoldAtTime(when);
-      return;
-    }
-    candidate.cancelScheduledValues?.(when);
-    candidate.setValueAtTime?.(param.value, when);
   }
 
   private smoothAutomationOverride(value: number, when: number): void {
     const safeValue = clampVolume(value);
-    this.cancelAndHold(when);
-    const candidate = this.fader.gain as AudioParam & {
-      linearRampToValueAtTime?: (value: number, endTime: number) => AudioParam;
-      setValueAtTime?: (value: number, startTime: number) => AudioParam;
-    };
-    const endTime = when + AUTOMATION_MANUAL_SMOOTHING_SECONDS;
-    if (typeof candidate.linearRampToValueAtTime === 'function') {
-      candidate.linearRampToValueAtTime(safeValue, endTime);
-    } else if (typeof candidate.setValueAtTime === 'function') {
-      candidate.setValueAtTime(safeValue, endTime);
-    } else {
-      this.fader.gain.value = safeValue;
-    }
+    rampFromCurrent(this.fader.gain, safeValue, when, AUTOMATION_MANUAL_SMOOTHING_SECONDS);
   }
 
   private nextAutomationOverrideGeneration(): number {
@@ -194,6 +165,7 @@ export class MasterAutomationGraph {
 export type SessionMasterGraph = Readonly<{
   /** Natural-drain/final-tail stage. */
   output: GainNode;
+  meterSource: AudioNode;
   /** Persisted Project Master fader. */
   master: GainNode;
   /** Application-wide output/calibration stage. */
@@ -211,50 +183,56 @@ export function buildSessionMasterGraph(
   engineMaster: GainNode,
   projectMasterGain: number,
   when: number,
+  pan = false,
 ): SessionMasterGraph {
   let output: GainNode | null = null;
   let master: GainNode | null = null;
   let automation: MasterAutomationGraph | null = null;
-  let outputConnected = false;
-  let masterConnected = false;
+  let panner: StereoPannerNode | null = null;
+  function disconnect() {
+    try { output?.disconnect(master!); } catch { /* partial connection */ }
+    try { master?.disconnect(panner ?? engineMaster); } catch { /* partial connection */ }
+    try { panner?.disconnect(engineMaster); } catch { /* partial connection */ }
+  }
+
   try {
     output = ctx.createGain();
     master = ctx.createGain();
     output.gain.value = 1;
     master.gain.value = 1;
     output.connect(master);
-    outputConnected = true;
-    master.connect(engineMaster);
-    masterConnected = true;
-    automation = new MasterAutomationGraph(ctx, master);
+    panner = connectMasterPan(ctx, master, engineMaster, pan);
+    automation = new MasterAutomationGraph(ctx, master, panner?.pan);
     applyAudioParam(engineMaster.gain, 1, when, 'immediate');
     automation.applyScalar(projectMasterGain, when, 'immediate');
   } catch (error) {
     automation?.dispose();
-    if (outputConnected && output && master) {
-      try { output.disconnect(master); } catch { /* construction rollback */ }
-    }
-    if (masterConnected && master) {
-      try { master.disconnect(engineMaster); } catch { /* construction rollback */ }
-    }
+    disconnect();
     throw error;
   }
 
-  const ownedOutput = output;
-  const ownedMaster = master;
-  const ownedAutomation = automation;
   let disposed = false;
   return {
-    output: ownedOutput,
-    master: ownedMaster,
+    output, master, meterSource: panner ?? master,
     engineMaster,
-    automation: ownedAutomation,
+    automation,
     dispose: () => {
       if (disposed) return;
       disposed = true;
-      ownedAutomation.dispose();
-      try { ownedOutput.disconnect(ownedMaster); } catch { /* already disconnected */ }
-      try { ownedMaster.disconnect(engineMaster); } catch { /* already disconnected */ }
+      automation?.dispose();
+      disconnect();
     },
   };
+}
+
+export function connectMasterPan(ctx: BaseAudioContext, fader: GainNode, sink: AudioNode, enabled: boolean) {
+  const pan = enabled ? ctx.createStereoPanner() : null;
+  try {
+    pan?.connect(sink);
+    fader.connect(pan ?? sink);
+    return pan;
+  } catch (error) {
+    try { pan?.disconnect(); } catch { /* partial connection */ }
+    throw error;
+  }
 }

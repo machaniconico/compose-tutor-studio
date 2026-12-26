@@ -634,3 +634,18 @@ it('plans the same slow synchronized repeats as the WAV graph', () => {
   const plan = planAudioTail(slow, [], 0, 4, 48000, [{ trackId: 'instrument', endSeconds: 4 }]);
   expect(plan.tailSeconds).toBeCloseTo(expected + MASTER_LIMITER_LOOKAHEAD_SECONDS);
 });
+
+it('includes automated Master RT60 and independent delay maxima before limiting', () => {
+  const p = project(instrumentTrack([effect('delay', { mix: 0, delayTime: 1, feedback: 0 })]));
+  p.tracks.push({ ...busTrack('m', [effect('reverb', { wet: 0, decay: 0 })]), type: 'master' });
+  for (const param of ['wet', 'decay', 'mix', 'feedback'] as const) {
+    const t = p.tracks[param === 'wet' || param === 'decay' ? 1 : 0]!;
+    p.automationLanes.push({
+      id: param, target: { type: 'track-insert-param', trackId: t.id, effectId: t.effects[0]!.id, param },
+      bypassed: false, points: [{ id: param, beat: 2, value: 1, interpolation: 'hold' }]
+    });
+  }
+  const result = planAudioTail(p, [], 0, 4, 48000, [{ trackId: 'instrument', endSeconds: 2 }]);
+  expect(result.uncappedTailSeconds).toBeCloseTo(6 + Math.round(48000 * 0.0437) / 48000 +
+    estimateDelayTailSeconds(effect('delay', { mix: 1, delayTime: 1, feedback: 1 })) + MASTER_LIMITER_LOOKAHEAD_SECONDS, 8);
+});

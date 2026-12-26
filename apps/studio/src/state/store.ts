@@ -22,7 +22,7 @@ import {
   clipContentOwnerId,
   adoptRecordedAudioPunch,
   automationTargetTypesForTrack,
-  automationTargetKey,
+  automationTargetKey, automationTargetsForTrack,
   isSupportedAutomationTarget,
   createEmptyProject,
   decodeProject,
@@ -73,6 +73,8 @@ import {
   type NativeCloseAuthorization,
 } from '../platform/nativeAppLifecycle';
 import { hasActiveSidechainChanged, triggerContentChanged } from '../audio/sidechain';
+import { insertLanes } from '../audio/automation';
+import { effectConfigSignature } from '../audio/effects';
 import { hasLiveMixChanged } from '../audio/mixState';
 import { checkSplitParity } from '../audio/clipSplitParity';
 import { areRendererStorageWritesFenced, fenceRendererStorageWrites } from '../platform/rendererStorageFence';
@@ -207,6 +209,7 @@ export type AudioRecordingPunchPlayback = Readonly<{
 
 export type EditorState = {
   activeView: EditorView;
+  automationKey?: string;
   selectedTrackId: string | null;
   selectedClipId: string | null;
   selectedTakeFolderId: string | null;
@@ -459,6 +462,7 @@ export type StoreState = {
   cancelAutomationRecording: () => boolean;
 
   // selection (UI-only, no history)
+  openAutomationTarget: (target: AutomationTarget) => void;
   selectTrack: (trackId: string | null) => void;
   selectClip: (clipId: string | null) => void;
   selectTakeFolder: (folderId: string | null) => void;
@@ -820,7 +824,7 @@ function automationTopologyEqual(left: Project, right: Project): boolean {
             nextPoint?.id === point.id &&
             nextPoint.beat === point.beat &&
             nextPoint.value === point.value &&
-            nextPoint.interpolation === point.interpolation
+            nextPoint.curve === point.curve && nextPoint.interpolation === point.interpolation
           );
         })
       );
@@ -906,7 +910,7 @@ function audioTakeFolderTopologyEqual(left: Project, right: Project): boolean {
  * current playback session. Live mixer fields are applied by the audio bridge;
  * names/colors and note contents are deliberately outside this structural
  * policy. Automation is a session snapshot; editing its lanes, or mixer state
- * while a lane exists, stops playback before any future AudioParam commands
+ * while a lane owns a parameter, stops playback before any future AudioParam commands
  * can be cancelled. Semantic roles are topology because the Chords role
  * routes realized harmony. Track and clip ordering is significant because
  * tied events are scheduled in project order.
@@ -921,7 +925,7 @@ export function hasPlaybackTopologyChanged(current: Project, next: Project): boo
   if (!automationTopologyEqual(current, next)) return true;
   if (!audioRoutingTopologyEqual(current, next)) return true;
   if (
-    (current.automationLanes.length > 0 || next.automationLanes.length > 0) &&
+    current.automationLanes.some(lane => lane.target.type !== 'track-insert-param') &&
     hasLiveMixChanged(current.tracks, next.tracks)
   ) {
     return true;
@@ -935,6 +939,11 @@ export function hasPlaybackTopologyChanged(current: Project, next: Project): boo
       track.id !== nextTrack.id ||
       track.type !== nextTrack.type ||
       track.role !== nextTrack.role ||
+      // Rebuilding a chain loses scheduled writes. Check both sides because
+      // enabling an effect or turning off sync can create its first writer.
+      (track.effects !== nextTrack.effects &&
+        effectConfigSignature(track.effects) !== effectConfigSignature(nextTrack.effects) &&
+        (insertLanes(current, track).size || insertLanes(next, nextTrack).size)) ||
       !instrumentTopologyEqual(track, nextTrack) ||
       track.clips.length !== nextTrack.clips.length
     ) {
@@ -1058,6 +1067,8 @@ function reconcileEditorSelection(
   return {
     ...editor,
     selectedTrackId,
+    automationKey: editor.automationKey && selectedTrackId && automationTargetsForTrack(project, selectedTrackId)
+      .some(t => automationTargetKey(t) === editor.automationKey) ? editor.automationKey : undefined,
     selectedClipId: selectedClip?.id ?? null,
     selectedTakeFolderId: selectedTakeFolder?.id ?? null,
     selectedChordId,
@@ -3462,7 +3473,16 @@ export function createStudioStore(
     },
 
     // --- selection (UI only) ---
-    selectTrack: (trackId) => set((s) => ({ editor: { ...s.editor, selectedTrackId: trackId } })),
+    openAutomationTarget: target => set(s => isSupportedAutomationTarget(s.project, target)
+      ? { editor: { ...s.editor, selectedTrackId: target.trackId, activeView: 'automation', automationKey: automationTargetKey(target) } }
+      : s),
+    selectTrack: (trackId) => set((s) => ({
+      editor: {
+        ...s.editor,
+        selectedTrackId: trackId,
+        automationKey: trackId === s.editor.selectedTrackId ? s.editor.automationKey : undefined,
+      },
+    })),
     selectClip: (clipId) => set((state) => ({
       editor: {
         ...state.editor,
@@ -3479,7 +3499,7 @@ export function createStudioStore(
           ...state.editor,
           selectedTakeFolderId: folder?.id ?? null,
           ...(folder !== undefined
-            ? { selectedTrackId: folder.trackId, selectedClipId: null }
+            ? { selectedTrackId: folder.trackId, selectedClipId: null, automationKey: undefined }
             : {}),
         },
       };

@@ -1,4 +1,7 @@
+import type { EditorView } from '../../state/store';
 import type { KeyboardEvent as ReactKeyboardEvent } from 'react';
+
+export const editorTabId = (view: EditorView): string => `editor-tab-${view}`;
 
 type TabKeyEvent = ReactKeyboardEvent<HTMLButtonElement>;
 

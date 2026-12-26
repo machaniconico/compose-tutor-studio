@@ -1,20 +1,25 @@
-import type { EffectConfig, EffectType } from '@cts/project-model';
+import { scheduleAudioParam } from './mixState';
+import type { AutomationParamWriter } from './automation';
+import { INSERT_AUTOMATION_PARAMS, type AutomationLane, type InsertAutomationParam, type EffectConfig, type EffectType } from '@cts/project-model';
 import { REVERB_IMPULSE_PEAK_AMPLITUDE } from './voiceTiming';
 
 export type InsertEffectType = Extract<EffectType, 'filter' | 'delay' | 'reverb' | 'eq' | 'compressor'>;
-type FilterEffectConfig = EffectConfig & { type: 'filter' };
-type DelayEffectConfig = EffectConfig & { type: 'delay' };
-type ReverbEffectConfig = EffectConfig & { type: 'reverb' };
-type EqEffectConfig = EffectConfig & { type: 'eq' };
-type CompressorEffectConfig = EffectConfig & { type: 'compressor' };
-type InsertEffectConfig =
-  | FilterEffectConfig
-  | DelayEffectConfig
-  | ReverbEffectConfig
-  | EqEffectConfig
-  | CompressorEffectConfig;
+export type InsertLanes = Map<string, Map<InsertAutomationParam, AutomationLane>>;
+const modules = new WeakMap<BaseAudioContext, Promise<void>>();
+export function prepareAutomatedReverb(ctx: BaseAudioContext): Promise<void> {
+  let ready = modules.get(ctx);
+  if (!ready) {
+    ready = import('./reverbDecay.worklet.ts?worker&url').then(m => ctx.audioWorklet.addModule(m.default)).catch(error => {
+      modules.delete(ctx);
+      throw error;
+    });
+    modules.set(ctx, ready);
+  }
+  return ready;
+}
 
 export type BuiltEffectChain = {
+  automationWriter(id: string, param: InsertAutomationParam): AutomationParamWriter | null;
   input: AudioNode | null;
   output: AudioNode | null;
   nodes: AudioNode[];
@@ -29,19 +34,7 @@ export type BiquadStageSettings = Readonly<{
   gainDb: number | null;
 }>;
 
-type EffectStage = {
-  input: AudioNode;
-  output: AudioNode;
-  nodes: AudioNode[];
-};
-
-export const INSERT_EFFECT_TYPES: readonly InsertEffectType[] = [
-  'filter',
-  'delay',
-  'reverb',
-  'eq',
-  'compressor',
-];
+export const INSERT_EFFECT_TYPES = Object.keys(INSERT_AUTOMATION_PARAMS) as InsertEffectType[];
 
 export const DEFAULT_EFFECT_PARAMS = {
   filter: { cutoff: 0.7, resonance: 0.15 },
@@ -76,13 +69,7 @@ const COMPRESSOR_MIN_RELEASE_SECONDS = 0.05;
 const COMPRESSOR_MAX_RELEASE_SECONDS = 0.8;
 
 export function isInsertEffectType(type: string): type is InsertEffectType {
-  return (
-    type === 'filter' ||
-    type === 'delay' ||
-    type === 'reverb' ||
-    type === 'eq' ||
-    type === 'compressor'
-  );
+  return Object.hasOwn(INSERT_AUTOMATION_PARAMS, type);
 }
 
 /** Clamp normalized effect controls into 0..1. Non-finite values use fallback. */
@@ -236,50 +223,22 @@ export function resolveFilterBiquadSettings(
   config: EffectConfig,
   sampleRate: number,
 ): BiquadStageSettings {
-  const normalized = normalizeEffectConfig(config);
+  const { params } = normalizeEffectConfig(config);
   return {
     type: 'lowpass',
-    frequencyHz: cutoffToFrequency(
-      normalized.params.cutoff ?? DEFAULT_EFFECT_PARAMS.filter.cutoff,
-      sampleRate,
-    ),
-    q: resonanceToQ(
-      normalized.params.resonance ?? DEFAULT_EFFECT_PARAMS.filter.resonance,
-    ),
+    frequencyHz: cutoffToFrequency(params.cutoff!, sampleRate),
+    q: resonanceToQ(params.resonance!),
     gainDb: null,
   };
 }
 
 /** Resolve the three serial EQ stages assigned by the runtime graph. */
-export function resolveEqBiquadSettings(
-  config: EffectConfig,
-): readonly BiquadStageSettings[] {
-  const normalized = normalizeEffectConfig(config);
+export function resolveEqBiquadSettings(config: EffectConfig): readonly BiquadStageSettings[] {
+  const { params } = normalizeEffectConfig(config);
   return [
-    {
-      type: 'lowshelf',
-      frequencyHz: EQ_LOW_HZ,
-      q: null,
-      gainDb: eqGainToDb(
-        normalized.params.lowGain ?? DEFAULT_EFFECT_PARAMS.eq.lowGain,
-      ),
-    },
-    {
-      type: 'peaking',
-      frequencyHz: EQ_MID_HZ,
-      q: EQ_MID_Q,
-      gainDb: eqGainToDb(
-        normalized.params.midGain ?? DEFAULT_EFFECT_PARAMS.eq.midGain,
-      ),
-    },
-    {
-      type: 'highshelf',
-      frequencyHz: EQ_HIGH_HZ,
-      q: null,
-      gainDb: eqGainToDb(
-        normalized.params.highGain ?? DEFAULT_EFFECT_PARAMS.eq.highGain,
-      ),
-    },
+    { type: 'lowshelf', frequencyHz: EQ_LOW_HZ, q: null, gainDb: eqGainToDb(params.lowGain!) },
+    { type: 'peaking', frequencyHz: EQ_MID_HZ, q: EQ_MID_Q, gainDb: eqGainToDb(params.midGain!) },
+    { type: 'highshelf', frequencyHz: EQ_HIGH_HZ, q: null, gainDb: eqGainToDb(params.highGain!) },
   ];
 }
 
@@ -372,235 +331,117 @@ function applyBiquadStageSettings(
   node.type = settings.type;
   node.frequency.value = settings.frequencyHz;
   if (settings.q !== null) node.Q.value = settings.q;
-  if (settings.gainDb !== null) node.gain.value = settings.gainDb;
 }
 
 export function buildEffectChain(
   ctx: BaseAudioContext,
   configs: readonly EffectConfig[],
   bpm: number = 120,
+  active?: InsertLanes,
+  onError?: () => void,
 ): BuiltEffectChain {
-  const enabledConfigs = normalizeEffectConfigs(configs).filter(
-    (config): config is InsertEffectConfig => config.enabled && isInsertEffectType(config.type),
-  );
-  const stages: EffectStage[] = [];
+  const nodes: AudioNode[] = [];
+  const writers = new Map<string, Map<InsertAutomationParam, AutomationParamWriter>>();
+  function own<T extends AudioNode>(node: T) {
+    nodes.push(node);
+    return node;
+  }
+  function dispose() {
+    for (const node of nodes) {
+      try { node.disconnect(); } catch { /* partial stage */ }
+      if ('port' in node) (node as AudioWorkletNode).port.postMessage(null);
+    }
+  }
+  let input: AudioNode | null = null;
+  let output: AudioNode | null = null;
+  function append(first: AudioNode, last = first) {
+    input ??= first;
+    output?.connect(first);
+    output = last;
+  }
 
   try {
-    for (const config of enabledConfigs) stages.push(createStage(ctx, config, bpm));
-
-    for (let index = 1; index < stages.length; index += 1) {
-      stages[index - 1]?.output.connect(stages[index]?.input as AudioNode);
+    for (const { id, type, enabled, params } of normalizeEffectConfigs(configs)) {
+      if (!enabled || !isInsertEffectType(type)) continue;
+      const lanes = active?.get(id);
+      const bindings = new Map<InsertAutomationParam, AutomationParamWriter>();
+      writers.set(id, bindings);
+      function bind(key: InsertAutomationParam, param: AudioParam, map: (v: number) => number, dry?: AudioParam) {
+        const base = params[key]!;
+        param.value = map(base);
+        if (dry) dry.value = 1 - base;
+        if (lanes?.has(key)) bindings.set(key, (v, t, i) => {
+          scheduleAudioParam(param, map(v), t, i);
+          if (dry) scheduleAudioParam(dry, 1 - v, t, i);
+        });
+      }
+      const config = { id, type, enabled, params };
+      if (type === 'filter') {
+        const filter = own(ctx.createBiquadFilter());
+        applyBiquadStageSettings(filter, resolveFilterBiquadSettings(config, ctx.sampleRate));
+        if (lanes?.has('cutoff')) {
+          const min = cutoffToFrequency(0, ctx.sampleRate);
+          filter.frequency.value = min;
+          const cents = 1200 * Math.log2(cutoffToFrequency(1, ctx.sampleRate) / min);
+          bind('cutoff', filter.detune, v => cents * v);
+        }
+        if (lanes?.has('resonance')) bind('resonance', filter.Q, resonanceToQ);
+        append(filter);
+      } else if (type === 'eq') {
+        resolveEqBiquadSettings(config).forEach((settings, i) => {
+          const eq = own(ctx.createBiquadFilter());
+          applyBiquadStageSettings(eq, settings);
+          bind(INSERT_AUTOMATION_PARAMS.eq[i]!, eq.gain, eqGainToDb);
+          append(eq);
+        });
+      } else if (type === 'compressor') {
+        const compressor = own(ctx.createDynamicsCompressor());
+        compressor.knee.value = 24;
+        bind('threshold', compressor.threshold, compressorThresholdToDb);
+        bind('ratio', compressor.ratio, compressorRatioToValue);
+        bind('attack', compressor.attack, compressorAttackToSeconds);
+        bind('release', compressor.release, compressorReleaseToSeconds);
+        append(compressor);
+      } else {
+        const start = own(ctx.createGain()), end = own(ctx.createGain());
+        const dry = own(ctx.createGain()), wet = own(ctx.createGain());
+        bind(type === 'delay' ? 'mix' : 'wet', wet.gain, clamp01, dry.gain);
+        let processor: AudioNode;
+        if (type === 'delay') {
+          const delay = own(ctx.createDelay(params.tempoSync ? 2 : 1));
+          const feedback = own(ctx.createGain());
+          if (params.tempoSync) delay.delayTime.value = resolveDelaySeconds(params, bpm);
+          else bind('delayTime', delay.delayTime, delayTimeToSeconds);
+          bind('feedback', feedback.gain, feedbackToGain);
+          delay.connect(feedback);
+          feedback.connect(delay);
+          processor = delay;
+        } else if (lanes?.has('decay')) {
+          const node = own(new AudioWorkletNode(ctx, 'cts-decay', { outputChannelCount: [2] }));
+          node.onprocessorerror = onError ?? null;
+          bind('decay', node.parameters.get('decaySeconds')!, decayToSeconds);
+          processor = node;
+        } else {
+          const convolver = own(ctx.createConvolver());
+          convolver.buffer = createSyntheticImpulse(ctx, decayToSeconds(params.decay!));
+          processor = convolver;
+        }
+        start.connect(dry);
+        dry.connect(end);
+        start.connect(processor);
+        processor.connect(wet);
+        wet.connect(end);
+        append(start, end);
+      }
     }
   } catch (error) {
-    disconnectNodes(stages.flatMap((stage) => stage.nodes));
+    dispose();
     throw error;
   }
-
-  if (stages.length === 0) {
-    return {
-      input: null,
-      output: null,
-      nodes: [],
-      isBypassed: true,
-      dispose: () => {
-        /* no nodes */
-      },
-    };
-  }
-
-  const nodes = stages.flatMap((stage) => stage.nodes);
   return {
-    input: stages[0]?.input ?? null,
-    output: stages[stages.length - 1]?.output ?? null,
-    nodes,
-    isBypassed: false,
-    dispose: () => disconnectNodes(nodes),
+    input, output, nodes, isBypassed: !nodes.length, dispose,
+    automationWriter: (id, param) => writers.get(id)?.get(param) ?? null,
   };
-}
-
-function disconnectNodes(nodes: readonly AudioNode[]): void {
-  for (const node of nodes) {
-    try {
-      node.disconnect();
-    } catch {
-      // A partially-created stage may never have connected this node.
-    }
-  }
-}
-
-function createStage(
-  ctx: BaseAudioContext,
-  config: InsertEffectConfig,
-  bpm: number,
-): EffectStage {
-  if (config.type === 'filter') return createFilterStage(ctx, config);
-  if (config.type === 'delay') return createDelayStage(ctx, config, bpm);
-  if (config.type === 'reverb') return createReverbStage(ctx, config);
-  if (config.type === 'eq') return createEqStage(ctx, config);
-  return createCompressorStage(ctx, config);
-}
-
-function createFilterStage(
-  ctx: BaseAudioContext,
-  config: FilterEffectConfig,
-): EffectStage {
-  const filter = ctx.createBiquadFilter();
-  try {
-    applyBiquadStageSettings(
-      filter,
-      resolveFilterBiquadSettings(config, ctx.sampleRate),
-    );
-    return { input: filter, output: filter, nodes: [filter] };
-  } catch (error) {
-    disconnectNodes([filter]);
-    throw error;
-  }
-}
-
-function createDelayStage(
-  ctx: BaseAudioContext,
-  config: DelayEffectConfig,
-  bpm: number,
-): EffectStage {
-  const nodes: AudioNode[] = [];
-  try {
-    const input = ctx.createGain();
-    nodes.push(input);
-    const output = ctx.createGain();
-    nodes.push(output);
-    const dry = ctx.createGain();
-    nodes.push(dry);
-    const wet = ctx.createGain();
-    nodes.push(wet);
-    const isSynced = Math.round(config.params.tempoSync ?? 0) > 0;
-    const delay = ctx.createDelay(isSynced ? 2 : 1);
-    nodes.push(delay);
-    const feedback = ctx.createGain();
-    nodes.push(feedback);
-    const mix = clamp01(
-      config.params.mix ?? DEFAULT_EFFECT_PARAMS.delay.mix,
-      DEFAULT_EFFECT_PARAMS.delay.mix,
-    );
-
-    dry.gain.value = 1 - mix;
-    wet.gain.value = mix;
-    delay.delayTime.value = resolveDelaySeconds(config.params, bpm);
-    feedback.gain.value = feedbackToGain(
-      config.params.feedback ?? DEFAULT_EFFECT_PARAMS.delay.feedback,
-    );
-
-    input.connect(dry);
-    dry.connect(output);
-    input.connect(delay);
-    delay.connect(wet);
-    wet.connect(output);
-    delay.connect(feedback);
-    feedback.connect(delay);
-
-    return { input, output, nodes };
-  } catch (error) {
-    disconnectNodes(nodes);
-    throw error;
-  }
-}
-
-function createReverbStage(
-  ctx: BaseAudioContext,
-  config: ReverbEffectConfig,
-): EffectStage {
-  const nodes: AudioNode[] = [];
-  try {
-    const input = ctx.createGain();
-    nodes.push(input);
-    const output = ctx.createGain();
-    nodes.push(output);
-    const dry = ctx.createGain();
-    nodes.push(dry);
-    const wet = ctx.createGain();
-    nodes.push(wet);
-    const convolver = ctx.createConvolver();
-    nodes.push(convolver);
-    const wetAmount = clamp01(
-      config.params.wet ?? DEFAULT_EFFECT_PARAMS.reverb.wet,
-      DEFAULT_EFFECT_PARAMS.reverb.wet,
-    );
-
-    convolver.buffer = createSyntheticImpulse(
-      ctx,
-      decayToSeconds(config.params.decay ?? DEFAULT_EFFECT_PARAMS.reverb.decay),
-    );
-    dry.gain.value = 1 - wetAmount;
-    wet.gain.value = wetAmount;
-
-    input.connect(dry);
-    dry.connect(output);
-    input.connect(convolver);
-    convolver.connect(wet);
-    wet.connect(output);
-
-    return { input, output, nodes };
-  } catch (error) {
-    disconnectNodes(nodes);
-    throw error;
-  }
-}
-
-function createEqStage(
-  ctx: BaseAudioContext,
-  config: EqEffectConfig,
-): EffectStage {
-  const nodes: AudioNode[] = [];
-  try {
-    const [lowSettings, midSettings, highSettings] = resolveEqBiquadSettings(config);
-    if (!lowSettings || !midSettings || !highSettings) {
-      throw new Error('EQ stage settings are incomplete.');
-    }
-    const low = ctx.createBiquadFilter();
-    nodes.push(low);
-    const mid = ctx.createBiquadFilter();
-    nodes.push(mid);
-    const high = ctx.createBiquadFilter();
-    nodes.push(high);
-
-    applyBiquadStageSettings(low, lowSettings);
-    applyBiquadStageSettings(mid, midSettings);
-    applyBiquadStageSettings(high, highSettings);
-
-    low.connect(mid);
-    mid.connect(high);
-
-    return { input: low, output: high, nodes };
-  } catch (error) {
-    disconnectNodes(nodes);
-    throw error;
-  }
-}
-
-function createCompressorStage(
-  ctx: BaseAudioContext,
-  config: CompressorEffectConfig,
-): EffectStage {
-  const compressor = ctx.createDynamicsCompressor();
-  try {
-    compressor.threshold.value = compressorThresholdToDb(
-      config.params.threshold ?? DEFAULT_EFFECT_PARAMS.compressor.threshold,
-    );
-    compressor.knee.value = 24;
-    compressor.ratio.value = compressorRatioToValue(
-      config.params.ratio ?? DEFAULT_EFFECT_PARAMS.compressor.ratio,
-    );
-    compressor.attack.value = compressorAttackToSeconds(
-      config.params.attack ?? DEFAULT_EFFECT_PARAMS.compressor.attack,
-    );
-    compressor.release.value = compressorReleaseToSeconds(
-      config.params.release ?? DEFAULT_EFFECT_PARAMS.compressor.release,
-    );
-
-    return { input: compressor, output: compressor, nodes: [compressor] };
-  } catch (error) {
-    disconnectNodes([compressor]);
-    throw error;
-  }
 }
 
 function createSyntheticImpulse(ctx: BaseAudioContext, seconds: number): AudioBuffer {

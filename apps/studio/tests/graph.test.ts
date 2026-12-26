@@ -471,6 +471,44 @@ describe('compiled bus routing mix', () => {
     );
   }
 
+  it.each(['pre-fader', 'post-fader'] as const)('opens automated zero %s sends without a dry leak or extra nodes', position => {
+    const p = busSoloProject({}, { gain: 0, position });
+    const plan = compileRouting(p);
+    const count = estimateRoutingGraphNodeCount(p, plan, 'disabled');
+    const target = { type: 'track-send-level', trackId: 'source', sendId: 'source-wet' } as const;
+    p.automationLanes.push({ id: 's', target, bypassed: false, points: [{ id: 'p', beat: 1, value: 1, interpolation: 'hold' }] });
+    const mix = resolveAudioRoutingMix(p, plan);
+    expect(mix.activeEdgeIds).toEqual(new Set(['send:source-wet', 'output:bus']));
+    expect(mix.edgeGains.get('send:source-wet')).toBe(0);
+    expect(estimateRoutingGraphNodeCount(p, plan, 'disabled')).toBe(count);
+    const { context, gains } = routingContext();
+    const graphs = buildTrackGraphs(context, new RoutingTestNode() as unknown as AudioNode, p, 0, 'disabled');
+    graphs.get('source')!.automationWriter(target)!(3, 1, 'linear');
+    const edge = gains.find(g => g.gain.linearRampToValueAtTime.mock.calls.length)!;
+    expect(edge.gain.linearRampToValueAtTime).toHaveBeenCalledWith(2, 1);
+    applyRoutingMixState(graphs, p, 1, plan, mix);
+    expect(edge.gain.setTargetAtTime).not.toHaveBeenCalled();
+    p.vcaGroups = [{ id: 'v', name: 'v', memberTrackIds: ['bus'], mute: true, gain: 1 }];
+    expect(resolveAudioRoutingMix(p, plan).activeEdgeIds.has('send:source-wet')).toBe(false);
+    p.vcaGroups = [];
+    p.automationLanes[0]!.bypassed = true;
+    expect(resolveAudioRoutingMix(p, plan).activeEdgeIds.size).toBe(1);
+  });
+
+  it('counts only realized Master stages', () => {
+    const p = busSoloProject(), plan = compileRouting(p);
+    const count = () => estimateRoutingGraphNodeCount(p, plan, 'live');
+    const before = count();
+    p.tracks[2]!.effects = [{ id: 'd', type: 'delay', enabled: true, params: { tempoSync: 1 } }];
+    const points = [{ id: 'p', beat: 0, value: 1, interpolation: 'hold' as const }];
+    p.automationLanes.push({ id: 'd', bypassed: false, target: { type: 'track-insert-param', trackId: 'master', effectId: 'd', param: 'delayTime' }, points });
+    expect(count()).toBe(before);
+    p.automationLanes.push({ id: 'pan', bypassed: false, target: { type: 'master-pan', trackId: 'master' }, points });
+    expect(count()).toBe(before + 1);
+    p.tracks[2]!.effects[0]!.params.tempoSync = 0;
+    expect(count()).toBe(before + 7);
+  });
+
   it('solos a Bus through only the upstream send and never leaks the source dry output', () => {
     const project = busSoloProject();
     const mix = resolveAudioRoutingMix(project, compileRouting(project));

@@ -435,3 +435,27 @@ describe('AutomationLaneEditor accessibility rendering', () => {
     syncServerSnapshot();
   });
 });
+
+it('opens a specific insert, resets after removal, and keeps tempo navigation free of point actions', async () => {
+  const id = selectedEditableTrackId();
+  const { addTrackEffect, removeTrackEffect } = await import('../src/state/editorActions');
+  addTrackEffect(id, 'delay');
+  addTrackEffect(id, 'delay');
+  const state = useStore.getState();
+  const fx = state.project.tracks.find(t => t.id === id)!.effects[1]!;
+  state.openAutomationTarget({ type: 'track-insert-param', trackId: id, effectId: fx.id, param: 'mix' });
+  syncServerSnapshot();
+  const html = renderToStaticMarkup(<AutomationLaneEditor />);
+  expect(html).toContain('ディレイ 2 / 混ぜる量オートメーションレーン');
+  expect(html).not.toContain('role="radiogroup"');
+  expect(useStore.getState().project).toBe(state.project);
+  removeTrackEffect(id, fx.id);
+  expect(useStore.getState().editor.automationKey).toBeUndefined();
+  const p = useStore.getState().project;
+  state.openAutomationTarget({ type: 'tempo', trackId: p.tracks.find(t => t.type === 'master')!.id });
+  syncServerSnapshot();
+  const tempo = renderToStaticMarkup(<AutomationLaneEditor />);
+  expect(tempo).toContain('テンポマップを開く');
+  expect(tempo).not.toMatch(/再生位置に点を追加|Read設定|記録モード|Bypass/);
+  expect(useStore.getState().project).toBe(p);
+});

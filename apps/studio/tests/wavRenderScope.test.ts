@@ -648,6 +648,13 @@ describe('WAV render scope', () => {
     expect(muted(bus.id).audibleChannelIds).toEqual(new Set([selected.id, nested.id]));
     expect(muted(nested.id).audibleChannelIds).toEqual(new Set([selected.id, bus.id]));
     expect(muted(selected.id).activeEdgeIds.size).toBe(0);
+    project.audioRouting.sends[0]!.gain = 0;
+    project.automationLanes.push({
+      id: 's', target: { type: 'track-send-level', trackId: selected.id, sendId: 'selected-send' },
+      bypassed: false, points: [{ id: 'p', beat: 0, value: 1, interpolation: 'hold' }]
+    });
+    expect(muted(bus.id).activeEdgeIds.has('send:selected-send')).toBe(true);
+    expect(muted(nested.id).activeEdgeIds.has('send:selected-send')).toBe(false);
     expect(project.tracks.find((track) => track.id === bus.id)?.mute).toBe(true);
   });
 

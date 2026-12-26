@@ -518,3 +518,44 @@ it('synthesizes when the shared ledger cannot admit a live copy', async () => {
   expect(getReservedHeavyAudioResourceBytes()).toBe(held);
   expect(unfreezeTrack(source)).toBe(true);
 });
+
+it('keeps dry PCM and Freeze identity independent of downstream automation', async () => {
+  const p = structuredClone(project);
+  const master = p.tracks.find(t => t.type === 'master')!;
+  const fx = { id: 'fx', enabled: true, type: 'filter' as const, params: {} };
+  p.tracks[1]!.effects.push(fx);
+  const key = computeTrackFreezeKey(p, source);
+  const before = await wav.renderFrozenTrackPcm(p, source);
+  const points = [{ id: 'p', beat: 0, value: 1, interpolation: 'hold' as const }];
+  p.automationLanes.push(
+    { id: 'f', target: { type: 'track-insert-param', trackId: source, effectId: 'fx', param: 'cutoff' }, points, bypassed: false },
+    { id: 'm', target: { type: 'master-pan', trackId: master.id }, points, bypassed: false },
+    { id: 't', target: { type: 'tempo', trackId: master.id }, points: [], bypassed: false });
+  expect(computeTrackFreezeKey(p, source)).toBe(key);
+  const after = await wav.renderFrozenTrackPcm(p, source);
+  expect(after.pcmLeft.slice(0, 100)).toEqual(before.pcmLeft.slice(0, 100));
+  before.release();
+  after.release();
+});
+
+it('keeps VCA gain changes live but stops before changing an owned send base', async () => {
+  const bus = createTrack('Wet', 'bus');
+  const p = structuredClone(project);
+  p.tracks.push(bus);
+  p.audioRouting.outputs.push({ sourceTrackId: bus.id, destination: { type: 'master' } });
+  p.audioRouting.sends.push({ id: 'send', sourceTrackId: source, targetBusId: bus.id, enabled: true, gain: 0, position: 'pre-fader' });
+  p.automationLanes.push({
+    id: 's', bypassed: false, target: { type: 'track-send-level', trackId: source, sendId: 'send' },
+    points: [{ id: 'p', beat: 0, value: 1, interpolation: 'hold' }],
+  });
+  await activate(p);
+  const dispose = initAudioBridge();
+  try {
+    useStore.getState().play();
+    await vi.waitFor(() => expect(useStore.getState().transport.phase).toBe('playing'));
+    useStore.getState().applyProjectChange(q => ({ ...q, vcaGroups: [{ id: 'group', gain: 0.5, mute: false, name: 'v', memberTrackIds: [source] }] }));
+    expect(useStore.getState().transport.phase).toBe('playing');
+    useStore.getState().applyProjectChange(q => ({ ...q, audioRouting: { ...q.audioRouting, sends: q.audioRouting.sends.map(s => ({ ...s, gain: 1 })) } }));
+    expect(useStore.getState().transport.phase).toBe('stopped');
+  } finally { dispose(); }
+});

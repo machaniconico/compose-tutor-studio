@@ -1,4 +1,8 @@
-import { isPlaybackTarget, evaluateAutomationCurve, MAX_AUTOMATION_POINTS_PER_LANE } from '@cts/project-model';
+import { effectiveMasterTrackId } from '@cts/project-model';
+import type { InsertLanes } from './effects';
+import { normalizeEffectConfig } from './effects';
+import { clampVolume, scheduleAudioParam } from './mixState';
+import { automationTargetKey, isPlaybackTarget, evaluateAutomationCurve, MAX_AUTOMATION_POINTS_PER_LANE } from '@cts/project-model';
 import type {
   AutomationLane,
   AutomationPoint,
@@ -20,7 +24,7 @@ export function isAutomationReadEnabled(
   readState: AutomationReadState,
   lane: AutomationLane,
 ): boolean {
-  return isPlaybackTarget(lane.target)
+  return (isPlaybackTarget(lane.target) || isV14ReadTarget(lane.target))
     && readState.globalEnabled
     && !readState.disabledTrackIds.includes(lane.target.trackId)
     && !lane.bypassed;
@@ -51,7 +55,6 @@ export function automationValueAt(
   curveSteps?: number,
 ): number {
   const previousIndex = lastPointAtOrBefore(lane.points, beat);
-  if (previousIndex < 0) return baseValue;
   const previous = lane.points[previousIndex];
   if (!previous) return baseValue;
   const next = lane.points[previousIndex + 1];
@@ -114,11 +117,29 @@ function commandsOnce(
   tempoChangeBeats: readonly number[],
   steps: number,
   resetAtEnd = false,
+  tempo?: TempoSource,
 ): AutomationCommand[] {
   if (!(endBeat > startBeat)) return [];
+  const at = (beat: number) => automationValueAt(lane, baseValue, beat, steps);
+  // Window cuts must land on the time-linear ramp between canonical commands.
+  function edge(beat: number) {
+    const index = lastPointAtOrBefore(lane.points, beat);
+    const a = lane.points[index], b = lane.points[index + 1];
+    if (!tempo || a?.interpolation !== 'linear' || !b || a.beat === beat) return at(beat);
+    const width = (b.beat - a.beat) / (isCurvedSegment(a) ? steps : 1);
+    let left = a.beat + Math.floor((beat - a.beat) / width) * width;
+    let right = left + width;
+    for (const knot of tempoChangeBeats) {
+      if (knot > beat) { right = Math.min(right, knot); break; }
+      left = Math.max(left, knot);
+    }
+    if (beat <= left || beat >= right) return at(beat);
+    return evaluateAutomationCurve(at(left), at(right),
+      beatToTime(beat, tempo, left, 0) / beatToTime(right, tempo, left, 0));
+  }
   const commands: AutomationCommand[] = [{
     beat: startBeat,
-    value: automationValueAt(lane, baseValue, startBeat, steps),
+    value: edge(startBeat),
     interpolation: 'hold',
   }];
   const commandBeats = new Set([startBeat]);
@@ -162,7 +183,7 @@ function commandsOnce(
     if (intervalPoint?.interpolation !== 'linear') continue;
     commands.push({
       beat,
-      value: automationValueAt(lane, baseValue, beat, steps),
+      value: at(beat),
       interpolation: 'linear',
     });
     commandBeats.add(beat);
@@ -180,14 +201,14 @@ function commandsOnce(
   ) {
     commands.push({
       beat: endBeat,
-      value: automationValueAt(lane, baseValue, endBeat, steps),
+      value: edge(endBeat),
       interpolation: 'linear',
     });
   }
   commands.sort((left, right) => left.beat - right.beat);
   // Finish a shaped ramp just before the loop reset. Preserve the legacy
   // ramp/hold pair at the same beat for straight lanes.
-  if (resetAtEnd && intervalPoint && isCurvedSegment(intervalPoint) && commands.length > 1) {
+  if (resetAtEnd && intervalPoint?.interpolation === 'linear' && (tempo || isCurvedSegment(intervalPoint)) && commands.length > 1) {
     const last = commands.length - 1;
     const priorBeat = commands[last - 1]!.beat;
     const beat = endBeat - Math.min(1e-7, (endBeat - priorBeat) / 2);
@@ -209,10 +230,12 @@ export function automationCommandsInWindow(
   loop: LoopRegion | null = null,
   includeEnd = false,
   tempoChangeBeats: readonly number[] = [],
+  sourceTempo?: TempoSource,
 ): AutomationCommand[] {
   if (lane.bypassed) return [];
   if (!(endBeat > startBeat)) return [];
   const steps = automationCurveSteps(lane.points, tempoChangeBeats.length);
+  const tempo = isV14ReadTarget(lane.target) ? sourceTempo ?? 120 : undefined;
   if (!loop || !(loop.endBeat > loop.startBeat)) {
     return commandsOnce(
       lane,
@@ -221,7 +244,7 @@ export function automationCommandsInWindow(
       endBeat,
       includeEnd,
       tempoChangeBeats,
-      steps,
+      steps, false, tempo,
     );
   }
 
@@ -235,7 +258,7 @@ export function automationCommandsInWindow(
       false,
       tempoChangeBeats,
       steps,
-      endBeat > loop.startBeat,
+      !tempo && endBeat > loop.startBeat, tempo,
     ));
   }
   if (endBeat <= loop.startBeat) return commands;
@@ -257,7 +280,7 @@ export function automationCommandsInWindow(
       false,
       tempoChangeBeats,
       steps,
-      cycle + 1 < endCycle,
+      cycle + 1 < endCycle || (!!tempo && sourceEnd === loop.endBeat), tempo,
     )) {
       commands.push({ ...command, beat: command.beat + offset });
     }
@@ -265,10 +288,15 @@ export function automationCommandsInWindow(
   return commands;
 }
 
-export function automationBaseValue(track: Track, target: AutomationTarget): number {
+export function automationBaseValue(track: Track, target: AutomationTarget, routing?: Project['audioRouting']): number {
   switch (target.type) {
     case 'track-volume': return track.volume;
     case 'track-pan': return track.pan;
+    case 'track-send-level': return clampVolume(routing?.sends.find(s => s.id === target.sendId)?.gain);
+    case 'track-insert-param': {
+      const effect = track.effects.find(e => e.id === target.effectId);
+      return effect ? normalizeEffectConfig(effect).params[target.param] ?? 0 : 0;
+    }
     default: return 0;
   }
 }
@@ -317,7 +345,66 @@ export function scheduleFilterCutoff(
   )) {
     const time = beatToTime(command.beat, tempo, startBeat, startTime);
     const cents = command.value * 1200;
-    if (command.interpolation === 'linear') detune.linearRampToValueAtTime(cents, time);
-    else detune.setValueAtTime(cents, time);
+    scheduleAudioParam(detune, cents, time, command.interpolation);
   }
+}
+
+export type V14ReadTarget = Extract<AutomationTarget, { type: 'track-send-level' | 'track-insert-param' | 'master-pan' }>;
+export function isV14ReadTarget(target: AutomationTarget): target is V14ReadTarget {
+  return target.type === 'track-send-level' || target.type === 'track-insert-param' || target.type === 'master-pan';
+}
+
+export function automationLaneForTarget(lanes: readonly AutomationLane[], target: AutomationTarget) {
+  const key = automationTargetKey(target);
+  return lanes.find(l => automationTargetKey(l.target) === key) ?? null;
+}
+
+export type AutomationParamWriter = (value: number, when: number, interpolation: 'hold' | 'linear') => void;
+export type AutomationScheduleWindow = {
+  startBeat: number; endBeat: number; includeEnd: boolean; loop: LoopRegion | null;
+  tempoChangeBeats: readonly number[]; sourceTempo: TempoSource; transportTempo: TempoSource;
+  anchorBeat: number; anchorTime: number;
+};
+
+export function scheduleAutomationWindow(lane: AutomationLane, baseValue: number, w: AutomationScheduleWindow, write: AutomationParamWriter) {
+  for (const c of automationCommandsInWindow(lane, baseValue, w.startBeat, w.endBeat, w.loop,
+    w.includeEnd, w.tempoChangeBeats, w.sourceTempo)) {
+    write(c.value, beatToTime(c.beat, w.transportTempo, w.anchorBeat, w.anchorTime), c.interpolation);
+  }
+}
+
+export function activeRead(project: Project, lane: AutomationLane) {
+  return lane.points.length > 0 && isAutomationReadEnabled(project.automationReadState, lane);
+}
+
+// One eligibility rule for preflight, graph construction and tail planning.
+export function insertLanes(project: Project, track: Track): InsertLanes {
+  const result: InsertLanes = new Map();
+  for (const lane of project.automationLanes) {
+    const t = lane.target;
+    if (t.type !== 'track-insert-param' || t.trackId !== track.id || !activeRead(project, lane)) continue;
+    const fx = track.effects.find(e => e.id === t.effectId);
+    if (!fx?.enabled || (t.param === 'delayTime' && normalizeEffectConfig(fx).params.tempoSync)) continue;
+    const params = result.get(fx.id) ?? new Map();
+    params.set(t.param, lane);
+    result.set(fx.id, params);
+  }
+  return result;
+}
+
+export function masterControls(project: Project) {
+  const track = project.tracks.find(t => t.type === 'master');
+  const lanes = track && insertLanes(project, track);
+  const effects = track?.effects.filter(e => lanes?.has(e.id)) ?? [];
+  const pan = project.automationLanes.some(l => l.target.type === 'master-pan' && l.target.trackId === track?.id
+    && activeRead(project, l) && l.points.some(p => p.value !== 0));
+  return { pan, effects, lanes };
+}
+
+export function hasInsertAutomation(project: Project, type: 'reverb' | 'compressor', scope?: ReadonlySet<string>) {
+  return project.tracks.some(track => {
+    if (track.type === 'master' ? track.id !== effectiveMasterTrackId(project) : scope && !scope.has(track.id)) return false;
+    const lanes = insertLanes(project, track);
+    return track.effects.some(e => e.type === type && (type === 'reverb' ? lanes.get(e.id)?.has('decay') : lanes.has(e.id)));
+  });
 }

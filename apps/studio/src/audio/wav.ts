@@ -1,3 +1,5 @@
+import { prepareAutomatedReverb } from './effects';
+import { hasInsertAutomation, masterControls } from './automation';
 // Offline render to 16-bit PCM WAV.
 //
 // `renderProjectToWav` builds the same schedule used for live playback into an
@@ -8,8 +10,7 @@
 import { activeSidechains } from './sidechain';
 import {
   assertScheduleEventBudget,
-  compileAudioRouting,
-  effectiveMasterTrackId,
+  isPlaybackTarget,
   MAX_RUNTIME_EVENTS_PER_DENSITY_WINDOW,
   RUNTIME_SCHEDULE_DENSITY_WINDOW_BEATS,
   ScheduleEventLimitError,
@@ -28,9 +29,6 @@ import {
 } from './loudness';
 import {
   activeFilterCutoffLanes,
-  automationBaseValue,
-  automationCommandsInWindow,
-  isAutomationReadEnabled,
   scheduleFilterCutoff,
 } from './automation';
 import {
@@ -70,8 +68,7 @@ import {
   buildTrackGraphs,
   configureSidechains,
   scheduleSidechains,
-  clampVolume,
-  resolveAudioRoutingMix,
+  requireCompiledRouting, resolveAudioRoutingMix, resolveRoutingSendLevels, scheduleMixWindow,
   audioRoutingEdgeKey,
   type ResolvedAudioRoutingMix,
   type TrackGraph,
@@ -740,7 +737,7 @@ export function resolveSelectedTrackRoutingMix(
   trackId: string,
   plan: CompiledAudioRoutingPlan,
 ): ResolvedAudioRoutingMix {
-  const sends = new Map(project.audioRouting.sends.map((send) => [send.id, send]));
+  const sends = resolveRoutingSendLevels(project);
   const groups = resolveVcaByTrack(project.vcaGroups);
   const audibleChannelIds = new Set<string>(groups.get(trackId)?.mute ? [] : [trackId]);
   const activeEdgeIds = new Set<string>();
@@ -752,13 +749,9 @@ export function resolveSelectedTrackRoutingMix(
     for (const edge of plan.edges) {
       if (edge.sourceTrackId !== sourceId) continue;
       if (edge.destination.type === 'bus' && groups.get(edge.destination.trackId)?.mute) continue;
-      const gain = edge.kind === 'output'
-        ? 1
-        : (() => {
-            const send = sends.get(edge.sendId);
-            return send?.enabled === true ? clampVolume(send.gain) : 0;
-          })();
-      if (gain <= 0) continue;
+      const send = edge.kind === 'send' ? sends.get(edge.sendId) : null;
+      if (edge.kind === 'send' && !send?.canOpen) continue;
+      const gain = send?.gain ?? 1;
       const key = audioRoutingEdgeKey(edge);
       activeEdgeIds.add(key);
       edgeGains.set(key, gain);
@@ -802,14 +795,7 @@ export async function renderProjectToWav(
   project: Project,
   options: WavRenderOptions = {},
 ): Promise<WavRenderLease> {
-  const compiledRouting = compileAudioRouting(project);
-  if (!compiledRouting.ok) {
-    const first = compiledRouting.errors[0];
-    throw new Error(
-      `Audio routing is invalid.${first ? ` ${first.path}: ${first.message}` : ''}`,
-    );
-  }
-  const routingPlan = compiledRouting.plan;
+  const routingPlan = requireCompiledRouting(project);
   const routingMix = resolveAudioRoutingMix(project, routingPlan);
   return renderWavWithRouting(project, project, routingPlan, routingMix, options);
 }
@@ -827,19 +813,13 @@ function selectedTrackInputs(project: Project, trackId: string | null) {
     kind: 'selected-track',
     trackId,
   });
-  const compiledRouting = compileAudioRouting(project);
-  if (!compiledRouting.ok) {
-    const first = compiledRouting.errors[0];
-    throw new Error(
-      `Audio routing is invalid.${first ? ` ${first.path}: ${first.message}` : ''}`,
-    );
-  }
+  const compiledRouting = requireCompiledRouting(project);
   const routingMix = resolveSelectedTrackRoutingMix(
     project,
     trackId as string,
-    compiledRouting.plan,
+    compiledRouting,
   );
-  return [project, sourceProject, compiledRouting.plan, routingMix] as const;
+  return [project, sourceProject, compiledRouting, routingMix] as const;
 }
 
 /** Plan one selected-Track render without allocating audio, for stem sizing. */
@@ -849,16 +829,7 @@ export function planSelectedTrackWavRender(
   options: WavRenderOptions = {},
   minFrames = options.minFrames,
 ): WavRenderPlan {
-  const sourceProject = resolveWavRenderProject(project, { kind: 'selected-track', trackId });
-  const compiledRouting = compileAudioRouting(project);
-  if (!compiledRouting.ok) {
-    const first = compiledRouting.errors[0];
-    throw new Error(
-      `Audio routing is invalid.${first ? ` ${first.path}: ${first.message}` : ''}`,
-    );
-  }
-  const routingMix = resolveSelectedTrackRoutingMix(project, trackId, compiledRouting.plan);
-  return prepareWavRender(project, sourceProject, compiledRouting.plan, routingMix, {
+  return prepareWavRender(...selectedTrackInputs(project, trackId), {
     ...options,
     minFrames,
   }).plan;
@@ -866,14 +837,8 @@ export function planSelectedTrackWavRender(
 
 /** Isolate paths feeding the Bus and send its post-fader output to the WAV Master. */
 function resolveBusWavScope(project: Project, busId: string) {
-  const compiled = compileAudioRouting(project);
-  if (!compiled.ok) {
-    const first = compiled.errors[0];
-    throw new Error(
-      `Audio routing is invalid.${first ? ` ${first.path}: ${first.message}` : ''}`,
-    );
-  }
-  const mix = resolveAudioRoutingMix(project, compiled.plan);
+  const compiled = requireCompiledRouting(project);
+  const mix = resolveAudioRoutingMix(project, compiled);
   if (
     !project.tracks.some((track) => track.id === busId && track.type === 'bus')
     || !mix.audibleChannelIds.has(busId)
@@ -885,7 +850,7 @@ function resolveBusWavScope(project: Project, busId: string) {
   // or an ancestor, so parallel dry outputs and unrelated returns cannot leak.
   const audibleChannelIds = new Set([busId]);
   const incoming = new Map<string, CompiledAudioRoutingEdge[]>();
-  for (const edge of compiled.plan.edges) {
+  for (const edge of compiled.edges) {
     if (
       edge.destination.type !== 'bus'
       || !mix.activeEdgeIds.has(audioRoutingEdgeKey(edge))
@@ -896,7 +861,7 @@ function resolveBusWavScope(project: Project, busId: string) {
   }
   const edges: CompiledAudioRoutingEdge[] = [];
   const edgeGains = new Map<string, number>();
-  for (const trackId of [...compiled.plan.topologicalTrackIds].reverse()) {
+  for (const trackId of [...compiled.topologicalTrackIds].reverse()) {
     if (!audibleChannelIds.has(trackId)) continue;
     for (const edge of incoming.get(trackId) ?? []) {
       audibleChannelIds.add(edge.sourceTrackId);
@@ -917,7 +882,7 @@ function resolveBusWavScope(project: Project, busId: string) {
   }
   return {
     sourceProject: retainWavSources(project, audibleChannelIds),
-    routingPlan: { ...compiled.plan, edges },
+    routingPlan: { ...compiled, edges },
     routingMix: { audibleChannelIds, activeEdgeIds: new Set(edgeGains.keys()), edgeGains },
   };
 }
@@ -973,7 +938,7 @@ type DryLease = {
 // Capture dry voices before the track inserts, sends and master limiter.
 // Playback feeds these mono voices into the normal live channel input.
 export async function renderFrozenTrackPcm(project: Project, trackId: string) {
-  const dry = { ...project, vcaGroups: [], sidechains: [] };
+  const dry = { ...project, automationLanes: project.automationLanes.filter(l => isPlaybackTarget(l.target)), vcaGroups: [], sidechains: [] };
   return renderWavWithRouting(...selectedTrackInputs(dry, trackId), {}, trackId);
 }
 
@@ -1062,8 +1027,14 @@ async function renderWavWithRouting(
     const ctx = new OfflineAudioContext(dryTrackId ? 1 : RENDER_CHANNELS, plan.frames, plan.sampleRate);
 
     // Master bus topology and gain policy are shared with live playback.
-    const { master, limiter } = buildMasterBus(ctx, ctx.destination);
-    const masterAutomation = new MasterAutomationGraph(ctx, master);
+    if (hasInsertAutomation(project, 'reverb', routingMix.audibleChannelIds)) {
+      await prepareAutomatedReverb(ctx);
+      throwIfEncodingAborted(options.signal);
+    }
+    let failed = false;
+    const failProcessor = () => { failed = true; };
+    const { master, limiter, panner } = buildMasterBus(ctx, ctx.destination, masterControls(project).pan);
+    const masterAutomation = new MasterAutomationGraph(ctx, master, panner?.pan);
     let graphs = new Map<string, TrackGraph>();
     const synths = new Map<string, SynthVoiceManager>();
     const drums = new Map<string, DrumVoiceManager>();
@@ -1106,12 +1077,12 @@ async function renderWavWithRouting(
       // would replace the live meter registry and retain the offline context.
       graphs = buildTrackGraphs(
         ctx,
-        graphDestination,
+        masterAutomation.input(project, graphDestination, failProcessor),
         project,
         0,
         'disabled',
         routingPlan,
-        routingMix,
+        routingMix, undefined, failProcessor,
       );
       if (!dryTrackId && sidechains.size) {
         configureSidechains(graphs, sidechains);
@@ -1126,48 +1097,12 @@ async function renderWavWithRouting(
           ...clips.map(c => ({ trackId: c.trackId, time: tempo.beatToSeconds(c.startBeat) })),
         ]);
       }
-      const audibleTrackIds = routingMix.audibleChannelIds;
-      const tracksById = new Map(project.tracks.map((track) => [track.id, track]));
-      const effectiveMasterId = effectiveMasterTrackId(project);
       const tempoChangeBeats = project.tempoMap.slice(1).map((event) => event.beat);
       const cutoffLanes = activeFilterCutoffLanes(project);
-      for (const lane of project.automationLanes) {
-        if (lane.target.type === 'track-filter-cutoff') continue;
-        const track = tracksById.get(lane.target.trackId);
-        const isMasterVolumeLane = effectiveMasterId !== null
-          && lane.target.trackId === effectiveMasterId
-          && lane.target.type === 'track-volume';
-        if (!isMasterVolumeLane && !audibleTrackIds.has(lane.target.trackId)) continue;
-        const graph = graphs.get(lane.target.trackId);
-        if (!track || (!isMasterVolumeLane && !graph)) continue;
-        if (!isAutomationReadEnabled(project.automationReadState, lane)) continue;
-        for (const command of automationCommandsInWindow(
-          lane,
-          automationBaseValue(track, lane.target),
-          0,
-          project.lengthBeats,
-          null,
-          true,
-          tempoChangeBeats,
-        )) {
-          const when = beatToTime(command.beat, tempo, 0, 0);
-          if (isMasterVolumeLane) {
-            masterAutomation.scheduleAutomation(
-              command.value,
-              when,
-              command.interpolation,
-            );
-          } else {
-            graph!.scheduleAutomation(
-              lane.target.type,
-              command.value,
-              when,
-              command.interpolation,
-              audibleTrackIds.has(track.id),
-            );
-          }
-        }
-      }
+      scheduleMixWindow(project, graphs, masterAutomation, routingMix.audibleChannelIds, {
+        startBeat: 0, endBeat: project.lengthBeats, includeEnd: true, loop: null,
+        tempoChangeBeats, sourceTempo: tempo, transportTempo: tempo, anchorBeat: 0, anchorTime: 0,
+      }, undefined, true);
       let sharedDrumNoise: AudioBuffer | undefined;
       for (const track of project.tracks) {
         const graph = graphs.get(track.id);
@@ -1265,6 +1200,7 @@ async function renderWavWithRouting(
       }
 
       const rendered = await ctx.startRendering();
+      if (failed) throw new Error('リバーブの処理に失敗しました。');
       if (dryTrackId) {
         const mono = rendered.getChannelData(0);
         const claim = resourceReservation.claim(mono.byteLength);
@@ -1358,6 +1294,7 @@ async function renderWavWithRouting(
         // The output bus may have failed before it connected to the master.
       }
       try {
+        panner?.disconnect();
         master.disconnect();
       } catch {
         // The offline graph may already have been torn down after a render error.

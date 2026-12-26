@@ -134,3 +134,23 @@ export function unsupportedTargetField(project: AutomationTargetProject, target:
     default: return types.includes(target.type) ? null : 'trackId';
   }
 }
+
+/** Editor choices in channel, routing and rack order. Recording stays on the basic targets. */
+export function automationTargetsForTrack(project: Project, trackId: string): readonly AutomationTarget[] {
+  const choices = new Map<string, AutomationTarget>();
+  function add(target: AutomationTarget) {
+    if (isSupportedAutomationTarget(project, target)) choices.set(automationTargetKey(target), target);
+  }
+  for (const type of automationTargetTypesForTrack(project, trackId)) add({ type, trackId });
+  add({ type: 'master-pan', trackId });
+  add({ type: 'tempo', trackId });
+  for (const send of project.audioRouting.sends) {
+    if (send.sourceTrackId === trackId) add({ type: 'track-send-level', trackId, sendId: send.id });
+  }
+  for (const effect of project.tracks.find(t => t.id === trackId)?.effects ?? []) {
+    for (const param of INSERT_AUTOMATION_PARAMS[effect.type]) {
+      add({ type: 'track-insert-param', trackId, effectId: effect.id, param });
+    }
+  }
+  return [...choices.values()];
+}

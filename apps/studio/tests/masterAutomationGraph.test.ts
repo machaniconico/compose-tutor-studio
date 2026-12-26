@@ -125,3 +125,19 @@ describe('MasterAutomationGraph', () => {
     expect((engineMaster as unknown as TestGainNode).disconnect).not.toHaveBeenCalled();
   });
 });
+
+it('meters after pan and rolls back a failing panner connection', () => {
+  const pan = { ...new TestGainNode(), pan: new TestAudioParam() };
+  const ctx = { currentTime: 0, createGain: () => new TestGainNode(), createStereoPanner: () => pan } as unknown as BaseAudioContext;
+  const sink = new TestGainNode() as unknown as GainNode;
+  const session = buildSessionMasterGraph(ctx, sink, 1, 0, true);
+  expect(session.meterSource).toBe(pan);
+  session.automation.schedulePan(-1, 1, 'linear');
+  expect(pan.pan.linearRampToValueAtTime).toHaveBeenCalledWith(-1, 1);
+  session.dispose();
+  expect(pan.disconnect).toHaveBeenCalledWith(sink);
+  pan.connect.mockImplementationOnce(() => { throw new Error('failed'); });
+  expect(() => buildSessionMasterGraph(ctx, sink, 1, 0, true)).toThrow('failed');
+  expect(pan.disconnect).toHaveBeenCalledTimes(2);
+  expect(sink.disconnect).not.toHaveBeenCalled();
+});

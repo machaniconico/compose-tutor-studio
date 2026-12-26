@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  automationTargetsForTrack, automationTargetKey,
   automationTargetTypesForTrack,
   createEmptyProject,
   effectiveMasterTrackId,
@@ -51,4 +52,18 @@ describe('automation target support', () => {
 
     expect(effectiveMasterTrackId(project)).toBeNull();
   });
+});
+
+it('enumerates distinct sends then same-type insert instances in project order', () => {
+  const p = createEmptyProject({ clock });
+  const track = p.tracks.find(t => t.type === 'instrument')!;
+  for (const id of ['b', 'a']) {
+    p.audioRouting.sends.push({ id, sourceTrackId: track.id, targetBusId: 'bus' + id, enabled: false, gain: 0, position: 'pre-fader' });
+    track.effects.push({ id, type: 'filter', enabled: false, params: {} });
+  }
+  const targets = automationTargetsForTrack(p, track.id);
+  expect(targets.slice(3).map(t => automationTargetKey(t).split('\0').slice(2))).toEqual([
+    ['b'], ['a'], ['b', 'cutoff'], ['b', 'resonance'], ['a', 'cutoff'], ['a', 'resonance'],
+  ]);
+  expect(automationTargetsForTrack(p, effectiveMasterTrackId(p)!).map(t => t.type)).toEqual(['track-volume', 'master-pan', 'tempo']);
 });

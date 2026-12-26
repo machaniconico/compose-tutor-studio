@@ -1,3 +1,5 @@
+import { prepareAutomatedReverb } from './effects';
+import { hasInsertAutomation, masterControls } from './automation';
 // Store <-> audio engine bridge.
 //
 // The store owns transport intent and acknowledges an actual start only after
@@ -10,7 +12,6 @@ import { activeSidechains } from './sidechain';
 import { getFrozenEntry, trackFreezeStore } from '../features/mixer/trackFreezeStore';
 import {
   beatTick,
-  compileAudioRouting,
   effectiveMasterTrackId,
   MAX_AUDIO_TAKES_PER_FOLDER,
   MAX_RUNTIME_EVENTS_PER_DENSITY_WINDOW,
@@ -32,7 +33,7 @@ import {
 import {
   activeFilterCutoffLanes,
   automationBaseValue,
-  automationCommandsInWindow,
+  activeRead,
   automationLaneForTrack,
   automationValueAt,
   isAutomationReadEnabled,
@@ -77,7 +78,7 @@ import {
   configureSidechains,
   scheduleSidechains,
   disposeMasterMeter,
-  resolveAudioRoutingMix,
+  requireCompiledRouting, resolveAudioRoutingMix, scheduleMixWindow,
   type TrackGraph,
 } from './graph';
 import {
@@ -830,14 +831,8 @@ export function planRuntimeAudioTail(
     tempo,
   });
 
-  const compiled = compileAudioRouting(planningProject);
-  if (!compiled.ok) {
-    const first = compiled.errors[0];
-    throw new Error(
-      `Audio routing is invalid.${first ? ` ${first.path}: ${first.message}` : ''}`,
-    );
-  }
-  const currentMix = resolveAudioRoutingMix(planningProject, compiled.plan);
+  const compiled = requireCompiledRouting(planningProject);
+  const currentMix = resolveAudioRoutingMix(planningProject, compiled);
 
   return planAudioTail(
     planningProject,
@@ -847,7 +842,7 @@ export function planRuntimeAudioTail(
     sampleRate,
     audioSources,
     {
-      plan: compiled.plan,
+      plan: compiled,
       audibleChannelIds: everAudibleTrackIds,
       activeEdgeIds: everAudibleEdgeIds ?? currentMix.activeEdgeIds,
     },
@@ -1309,6 +1304,16 @@ export function initAudioBridge(): () => void {
         assertRoutingGraphNodeBudget(next.project, session.routingPlan, 'live');
       }
       const routingMix = resolveAudioRoutingMix(next.project, session.routingPlan);
+      for (const lane of next.project.automationLanes) {
+        const target = lane.target;
+        if (target.type !== 'track-send-level' || !activeRead(next.project, lane)) continue;
+        const key = 'send:' + target.sendId;
+        const base = routingMix.activeEdgeIds.has(key) ? routingMix.edgeGains.get(key) : undefined;
+        if (session.graphs.get(target.trackId)?.automatedEdges.get(key) !== base) {
+          useStore.getState().interruptPlayback(next.transport.playbackRequestId, 'interrupted');
+          return;
+        }
+      }
       for (const trackId of routingMix.audibleChannelIds) {
         if (session.graphs.has(trackId)) {
           session.everAudibleTrackIds.add(trackId);
@@ -1721,14 +1726,7 @@ async function createRuntimeSessionImpl(
     }
   }
   const engine = getAudioEngine();
-  const compiledRouting = compileAudioRouting(project);
-  if (!compiledRouting.ok) {
-    const first = compiledRouting.errors[0];
-    throw new Error(
-      `Audio routing is invalid.${first ? ` ${first.path}: ${first.message}` : ''}`,
-    );
-  }
-  const routingPlan = compiledRouting.plan;
+  const routingPlan = requireCompiledRouting(project);
   assertRoutingGraphNodeBudget(project, routingPlan, 'live');
   // Context activation must begin in the originating click/key stack. Asset
   // I/O is asynchronous, so live playback starts this promise immediately and
@@ -1818,6 +1816,10 @@ async function createRuntimeSessionImpl(
   const synths = new Map<string, SynthVoiceManager>();
   const drums = new Map<string, DrumVoiceManager>();
   const audioVoices = new Map<string, AudioClipVoiceManager>();
+  if (hasInsertAutomation(project, 'reverb')) {
+    await prepareAutomatedReverb(context);
+    if (!isCurrent()) throw new CancelledPlaybackRequest();
+  }
   const audioBuffers = await acquireRuntimeProjectAudioBuffers(
     project,
     context,
@@ -1940,7 +1942,7 @@ async function createRuntimeSessionImpl(
     }
     graphs.clear();
     if (sessionMasterGraph) {
-      disposeMasterMeter(sessionMasterGraph.master);
+      disposeMasterMeter(sessionMasterGraph.meterSource);
     }
     sessionMasterGraph?.dispose();
     sessionMasterGraph = null;
@@ -1951,17 +1953,21 @@ async function createRuntimeSessionImpl(
       context,
       engineMaster,
       resolveMasterMix(startupTracks).gain,
-      now,
+      now, masterControls(project).pan,
     );
     const runtimeOutput = sessionMasterGraph.output;
     const runtimeMasterFader = sessionMasterGraph.master;
     const runtimeMasterAutomation = sessionMasterGraph.automation;
-    graphs = buildTrackGraphs(context, runtimeOutput, {
+    const failProcessor = () => {
+      if (!disposed) useStore.getState().interruptPlayback(requestId, 'audio-resource-limit');
+    };
+    const input = runtimeMasterAutomation.input(startupStore.project, runtimeOutput, failProcessor);
+    graphs = buildTrackGraphs(context, input, {
       ...project,
       tracks: startupTracks,
       vcaGroups: startupStore.project.vcaGroups,
       audioRouting: startupStore.project.audioRouting,
-    }, now, 'live', routingPlan, undefined, runtimeMasterFader);
+    }, now, 'live', routingPlan, undefined, sessionMasterGraph.meterSource, failProcessor);
     const sidechains = activeSidechains(project);
     if (sidechains.size) configureSidechains(graphs, sidechains);
     let sharedDrumNoise: AudioBuffer | undefined;
@@ -2057,6 +2063,9 @@ async function createRuntimeSessionImpl(
     }
 
     let anchorTime = engine.now();
+    if (!synchronizedIntent && hasInsertAutomation(project, 'compressor')) {
+      anchorTime = (Math.ceil(anchorTime * context.sampleRate / 128) + 2) * 128 / context.sampleRate;
+    }
     let synchronizedClock: SynchronizedRecordingPlaybackClock | null = null;
     if (synchronizedIntent) {
       assertSynchronizedIntentCurrent(
@@ -2333,101 +2342,39 @@ async function createRuntimeSessionImpl(
     if (!scheduler.isRunning || String(context.state) !== 'running' || !isCurrent()) {
       throw new CancelledPlaybackRequest();
     }
+    const override = (method: 'beginAutomationOverride' | 'updateAutomationOverride') =>
+      (target: AutomationTarget, value: number) => {
+        if (isEffectiveMasterVolumeTarget(project, target)) {
+          runtimeMasterAutomation[method](value, engine.now());
+          return;
+        }
+        const graph = graphs.get(target.trackId);
+        if (!graph) throw new CancelledPlaybackRequest();
+        graph[method](target.type, value, engine.now(), startupRoutingMix.audibleChannelIds.has(target.trackId));
+      };
+    function resume(target: AutomationTarget, beat: number, duration: number, touch = false) {
+      const value = frozenAutomationValueAt(project, target, beat);
+      if (isEffectiveMasterVolumeTarget(project, target)) {
+        runtimeMasterAutomation.releaseAutomationOverride(value, engine.now(), duration);
+      } else {
+        const graph = graphs.get(target.trackId);
+        if (!graph) {
+          if (touch) throw new CancelledPlaybackRequest();
+          return;
+        }
+        graph.releaseAutomationOverride(target.type, value, engine.now(), duration,
+          startupRoutingMix.audibleChannelIds.has(target.trackId));
+      }
+      scheduleAutomationForWindow(runtimeSession, beat, timeToBeat(engine.now() + duration + LOOKAHEAD_S,
+        runtimeSession.transportTempo, runtimeSession.anchorBeat, runtimeSession.anchorTime), target);
+    }
     const automationGraphBridge = {
-      beginOverride: (target: AutomationTarget, value: number): void => {
-        if (isEffectiveMasterVolumeTarget(project, target)) {
-          runtimeMasterAutomation.beginAutomationOverride(value, engine.now());
-          return;
-        }
-        const graph = graphs.get(target.trackId);
-        if (!graph) throw new CancelledPlaybackRequest();
-        graph.beginAutomationOverride(
-          target.type,
-          value,
-          engine.now(),
-          startupRoutingMix.audibleChannelIds.has(target.trackId),
-        );
-      },
-      updateOverride: (target: AutomationTarget, value: number): void => {
-        if (isEffectiveMasterVolumeTarget(project, target)) {
-          runtimeMasterAutomation.updateAutomationOverride(value, engine.now());
-          return;
-        }
-        const graph = graphs.get(target.trackId);
-        if (!graph) throw new CancelledPlaybackRequest();
-        graph.updateAutomationOverride(
-          target.type,
-          value,
-          engine.now(),
-          startupRoutingMix.audibleChannelIds.has(target.trackId),
-        );
-      },
-      releaseTouchOverride: (
-        target: AutomationTarget,
-        releaseBeat: number,
-      ): void => {
-        const returnBeat = tempo.secondsToBeat(
-          tempo.beatToSeconds(releaseBeat) + AUTOMATION_TOUCH_RETURN_SECONDS,
-        );
-        if (isEffectiveMasterVolumeTarget(project, target)) {
-          runtimeMasterAutomation.releaseAutomationOverride(
-            frozenAutomationValueAt(project, target, returnBeat),
-            engine.now(),
-            AUTOMATION_TOUCH_RETURN_SECONDS,
-          );
-        } else {
-          const graph = graphs.get(target.trackId);
-          if (!graph) throw new CancelledPlaybackRequest();
-          graph.releaseAutomationOverride(
-            target.type,
-            frozenAutomationValueAt(project, target, returnBeat),
-            engine.now(),
-            AUTOMATION_TOUCH_RETURN_SECONDS,
-            startupRoutingMix.audibleChannelIds.has(target.trackId),
-          );
-        }
-        scheduleAutomationTargetForWindow(
-          runtimeSession,
-          target,
-          returnBeat,
-          timeToBeat(
-            engine.now() + AUTOMATION_TOUCH_RETURN_SECONDS + LOOKAHEAD_S,
-            runtimeSession.transportTempo,
-            runtimeSession.anchorBeat,
-            runtimeSession.anchorTime,
-          ),
-        );
-      },
-      resumeOverride: (target: AutomationTarget, resumeBeat: number): void => {
-        if (isEffectiveMasterVolumeTarget(project, target)) {
-          runtimeMasterAutomation.releaseAutomationOverride(
-            frozenAutomationValueAt(project, target, resumeBeat),
-            engine.now(),
-            0.010,
-          );
-        } else {
-          const graph = graphs.get(target.trackId);
-          if (!graph) return;
-          graph.releaseAutomationOverride(
-            target.type,
-            frozenAutomationValueAt(project, target, resumeBeat),
-            engine.now(),
-            0.010,
-            startupRoutingMix.audibleChannelIds.has(target.trackId),
-          );
-        }
-        scheduleAutomationTargetForWindow(
-          runtimeSession,
-          target,
-          resumeBeat,
-          timeToBeat(
-            engine.now() + 0.010 + LOOKAHEAD_S,
-            runtimeSession.transportTempo,
-            runtimeSession.anchorBeat,
-            runtimeSession.anchorTime,
-          ),
-        );
-      },
+      beginOverride: override('beginAutomationOverride'),
+      updateOverride: override('updateAutomationOverride'),
+      releaseTouchOverride: (target: AutomationTarget, beat: number) =>
+        resume(target, tempo.secondsToBeat(tempo.beatToSeconds(beat) + AUTOMATION_TOUCH_RETURN_SECONDS),
+          AUTOMATION_TOUCH_RETURN_SECONDS, true),
+      resumeOverride: (target: AutomationTarget, beat: number) => resume(target, beat, 0.010),
     };
     if (!useStore.getState().attachAutomationPlaybackRuntime(
       requestId,
@@ -2742,7 +2689,6 @@ export function keptSessionTopologyChanged(
           pan: prior.pan,
           mute: prior.mute,
           solo: prior.solo,
-          effects: prior.effects,
         }
         : track;
     }),
@@ -2875,132 +2821,17 @@ function frozenAutomationValueAt(
 }
 
 /** Rebuild only one target's cancelled lookahead after manual ownership ends. */
-function scheduleAutomationTargetForWindow(
-  session: RuntimeSession,
-  target: AutomationTarget,
-  windowStartBeat: number,
-  windowEndBeat: number,
-): void {
-  if (target.type === 'track-filter-cutoff' || !(windowEndBeat > windowStartBeat)) return;
-  const lane = automationLaneForTrack(
-    session.projectSnapshot.automationLanes,
-    target.trackId,
-    target.type,
-  );
-  const track = session.projectSnapshot.tracks.find(
-    (candidate) => candidate.id === target.trackId,
-  );
-  const isMasterTarget = isEffectiveMasterVolumeTarget(
-    session.projectSnapshot,
-    target,
-  );
-  const graph = session.graphs.get(target.trackId);
-  if (
-    !lane
-    || !track
-    || (!isMasterTarget && !graph)
-    || !isAutomationReadEnabled(session.projectSnapshot.automationReadState, lane)
-  ) {
-    return;
-  }
-  const latestProject = useStore.getState().project;
-  const routingProject = latestProject.id === session.projectSnapshot.id
-    ? latestProject
-    : session.projectSnapshot;
-  const audible = resolveAudioRoutingMix(routingProject, session.routingPlan)
-    .audibleChannelIds.has(target.trackId);
-  for (const command of automationCommandsInWindow(
-    lane,
-    automationBaseValue(track, target),
-    windowStartBeat,
-    windowEndBeat,
-    session.loop,
-    false,
-    session.tempoChangeBeats,
-  )) {
-    const when = beatToTime(
-      command.beat,
-      session.transportTempo,
-      session.anchorBeat,
-      session.anchorTime,
-    );
-    if (isMasterTarget) {
-      session.masterAutomation.scheduleAutomation(
-        command.value,
-        when,
-        command.interpolation,
-      );
-    } else {
-      graph!.scheduleAutomation(
-        target.type,
-        command.value,
-        when,
-        command.interpolation,
-        audible,
-      );
-    }
-  }
-}
-
-function scheduleAutomationForWindow(
-  session: RuntimeSession,
-  windowStartBeat: number,
-  windowEndBeat: number,
-): void {
-  const latestProject = useStore.getState().project;
-  const liveTracks = latestProject.id === session.projectSnapshot.id
-    ? latestProject.tracks
-    : session.projectSnapshot.tracks;
-  const tracks = new Map(liveTracks.map((track) => [track.id, track]));
-  const liveRoutingProject = latestProject.id === session.projectSnapshot.id
-    ? latestProject
-    : session.projectSnapshot;
-  const audible = resolveAudioRoutingMix(liveRoutingProject, session.routingPlan)
-    .audibleChannelIds;
-
-  for (const lane of session.projectSnapshot.automationLanes) {
-    if (lane.target.type === 'track-filter-cutoff') continue;
-    if (!isAutomationReadEnabled(session.projectSnapshot.automationReadState, lane)) continue;
-    const track = tracks.get(lane.target.trackId);
-    const isMasterTarget = isEffectiveMasterVolumeTarget(
-      session.projectSnapshot,
-      lane.target,
-    );
-    const graph = session.graphs.get(lane.target.trackId);
-    if (!track || (!isMasterTarget && !graph)) continue;
-    const commands = automationCommandsInWindow(
-      lane,
-      automationBaseValue(track, lane.target),
-      windowStartBeat,
-      windowEndBeat,
-      session.loop,
-      session.loop === null && windowEndBeat >= session.projectSnapshot.lengthBeats,
-      session.tempoChangeBeats,
-    );
-    for (const command of commands) {
-      const when = beatToTime(
-        command.beat,
-        session.transportTempo,
-        session.anchorBeat,
-        session.anchorTime,
-      );
-      if (isMasterTarget) {
-        session.masterAutomation.scheduleAutomation(
-          command.value,
-          when,
-          command.interpolation,
-        );
-      } else {
-        graph!.scheduleAutomation(
-          lane.target.type,
-          command.value,
-          when,
-          command.interpolation,
-          audible.has(track.id),
-        );
-      }
-    }
-  }
+function scheduleAutomationForWindow(session: RuntimeSession, startBeat: number, endBeat: number, only?: AutomationTarget) {
+  const snapshot = session.projectSnapshot;
+  const latest = useStore.getState().project;
+  const mix = latest.id === snapshot.id ? latest : snapshot;
+  const project = only ? snapshot : { ...snapshot, tracks: mix.tracks, audioRouting: mix.audioRouting };
+  const { loop, tempoChangeBeats, transportTempo, anchorBeat, anchorTime } = session;
+  scheduleMixWindow(project, session.graphs, session.masterAutomation,
+    resolveAudioRoutingMix(mix, session.routingPlan).audibleChannelIds, {
+      startBeat, endBeat, loop, tempoChangeBeats, sourceTempo: session.tempo, transportTempo, anchorBeat, anchorTime,
+      includeEnd: !only && !loop && endBeat >= snapshot.lengthBeats,
+    }, only);
 }
 
 function scheduleMetronomeForWindow(

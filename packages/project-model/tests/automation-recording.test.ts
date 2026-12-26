@@ -1046,3 +1046,18 @@ describe('automation recording atomic limits', () => {
       .toEqual(['late', 'early']);
   });
 });
+
+it('does not arm v14 Read targets', () => {
+  const { project, trackId } = fixture();
+  const master = project.tracks.find(t => t.type === 'master')!.id;
+  project.tracks.find(t => t.id === trackId)!.effects.push({ id: 'fx', type: 'delay', enabled: true, params: {} });
+  for (const target of [
+    { type: 'track-insert-param', trackId, effectId: 'fx', param: 'mix' },
+    { type: 'track-send-level', trackId, sendId: 'send' },
+    { type: 'master-pan', trackId: master },
+    { type: 'tempo', trackId: master },
+  ] as const) {
+    const pass = passSuccess(beginAutomationPass(project, { trackId: target.trackId, startBeat: 0, mode: 'touch' }));
+    expectFailure(touchAutomationPass(pass, { target, beat: 1, value: 0.5 }), 'invalid-target');
+  }
+});

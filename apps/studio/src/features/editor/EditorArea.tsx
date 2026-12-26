@@ -4,7 +4,7 @@ import type { EditorView } from '../../state/store';
 import { PianoRoll } from '../pianoRoll/PianoRoll';
 import { TimelineRuler } from '../transport/TimelineRuler';
 import { DeferredFeature, type DeferredFeatureLoader } from '../common/DeferredFeature';
-import { handleTabKeyDown } from '../common/tabs';
+import { editorTabId, handleTabKeyDown } from '../common/tabs';
 import { isPcKeyboardPlaying } from '../input/pcKeyboardMode';
 import { useUiPreferences } from '../../state/uiPreferences';
 import { requiredEditorTabTarget } from '../tutorial/lessonFocusTarget';
@@ -84,7 +84,6 @@ const lessonTargets: Partial<Record<EditorView, string>> = {
   tempoMap: 'song-length',
 };
 
-const editorTabId = (view: EditorView): string => `editor-tab-${view}`;
 const editorTabPanelId = (view: EditorView): string =>
   `editor-tabpanel-${view}`;
 

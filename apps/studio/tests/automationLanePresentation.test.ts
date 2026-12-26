@@ -302,3 +302,11 @@ describe('automation lane presentation', () => {
     }).map(({ fullIndex }) => fullIndex)).toEqual([0, 1, 2, 3, 4, 5]);
   });
 });
+
+it('displays send, insert and centered output pan in their editable units', () => {
+  expect(formatAutomationValue(2, 'track-send-level')).toBe('200%');
+  expect(formatAutomationValue(0.37, 'track-insert-param')).toBe('37%');
+  expect(automationDisplayValueToModel(-85, 'master-pan')).toBe(-0.85);
+  expect(formatAutomationValue(0, 'master-pan')).toBe('中央');
+  expect(automationTargetPresentation('track-insert-param', false)).toMatchObject({ displayStep: 1, displayMax: 100 });
+});

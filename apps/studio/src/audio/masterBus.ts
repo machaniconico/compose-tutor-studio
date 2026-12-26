@@ -1,7 +1,9 @@
+import { connectMasterPan } from './masterAutomationGraph';
 import { DYNAMICS_COMPRESSOR_LOOKAHEAD_SECONDS } from './voiceTiming';
 
 export type MasterBusGraph = Readonly<{
   master: GainNode;
+  panner?: StereoPannerNode | null;
   limiter: DynamicsCompressorNode;
 }>;
 
@@ -21,6 +23,7 @@ export const MASTER_LIMITER_LOOKAHEAD_SECONDS =
 export function buildMasterBus(
   context: BaseAudioContext,
   destination: AudioNode,
+  pan = false,
 ): MasterBusGraph {
   const master = context.createGain();
   let limiter: DynamicsCompressorNode | null = null;
@@ -32,9 +35,9 @@ export function buildMasterBus(
     limiter.ratio.value = MASTER_LIMITER.ratio;
     limiter.attack.value = MASTER_LIMITER.attack;
     limiter.release.value = MASTER_LIMITER.release;
-    master.connect(limiter);
     limiter.connect(destination);
-    return { master, limiter };
+    const panner = connectMasterPan(context, master, limiter, pan);
+    return panner ? { master, limiter, panner } : { master, limiter };
   } catch (error) {
     try {
       master.disconnect();

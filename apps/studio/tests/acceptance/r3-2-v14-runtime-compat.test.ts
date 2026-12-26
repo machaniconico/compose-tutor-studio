@@ -165,7 +165,11 @@ afterEach(() => {
 
 describe('R3-2 runtime compatibility', () => {
   it('R3-2-AC-70 offline rendering ignores metadata and unused lanes at both neutral and active mixer settings', async () => {
-    const full = accept(enriched());
+    const active = accept(enriched());
+    const full = {
+      ...active, automationLanes: active.automationLanes.map(l =>
+      ['l-send', 'l-fx', 'l-mpan'].includes(l.id) ? { ...l, bypassed: true } : l)
+    };
     const neutral = accept(plain());
     const baseline = await renderLog(neutral);
     expect(await renderLog({
@@ -174,8 +178,16 @@ describe('R3-2 runtime compatibility', () => {
       sidechains: full.sidechains.map(route => ({ ...route, enabled: false })),
     })).toEqual(baseline);
 
-    // Phase 6C wires these two controls. Everything else must still leave
-    // every node, connection and AudioParam command identical.
+    for (const [id, evidence] of [
+      ['l-send', /Gain#\d+\.gain#\d+\.setValueAtTime\(\[2,0/],
+      ['l-fx', /detune#\d+\.setValueAtTime\(\[0,0/],
+      ['l-mpan', /pan#\d+\.setValueAtTime\(\[1,0/],
+    ] as const) {
+      const log = await renderLog({ ...neutral, automationLanes: [...neutral.automationLanes, active.automationLanes.find(l => l.id === id)!] });
+      expect(log.join(' ')).toMatch(evidence);
+      expect(log).not.toEqual(baseline);
+    }
+    // Inactive lanes preserve every connection and command.
     const grouped = { ...neutral, vcaGroups: full.vcaGroups };
     const groupLog = await renderLog(grouped);
     expect(groupLog).not.toEqual(baseline);

@@ -1,4 +1,6 @@
-import { isPlaybackTarget } from '@cts/project-model';
+import { rampFromCurrent, scheduleAudioParam } from './mixState';
+import type { MasterAutomationGraph } from './masterAutomationGraph';
+import { automationTargetKey, effectiveMasterTrackId, isPlaybackTarget } from '@cts/project-model';
 // Per-track audio routing graph and mute/solo resolution.
 //
 // Each non-master track gets: fader -> VCA -> inserts -> ducking -> pan -> meter -> routes.
@@ -20,7 +22,7 @@ import {
   buildEffectChain,
   effectChainNodeCount,
   effectConfigSignature,
-  type BuiltEffectChain,
+  type BuiltEffectChain, type InsertLanes,
 } from './effects';
 import {
   applyAudioParam,
@@ -30,6 +32,8 @@ import {
   type MixUpdateMode,
 } from './mixState';
 import {
+  insertLanes, masterControls, activeRead, automationBaseValue, isV14ReadTarget, scheduleAutomationWindow,
+  type AutomationParamWriter, type AutomationScheduleWindow, type V14ReadTarget,
   automationLaneForTrack,
   isAutomationReadEnabled,
 } from './automation';
@@ -290,7 +294,8 @@ export function estimateRoutingGraphNodeCount(
     && project.tracks.some((track) => track.type === 'master')
     ? 2
     : 0;
-  return masterMeterNodes + channels.reduce(
+  const { pan, effects } = masterControls(project);
+  return Number(pan) + effectChainNodeCount(effects) + masterMeterNodes + channels.reduce(
     (count, track) => count + 4 + Number(ducks.has(track.id)) + (metering === 'live' ? 1 : 0)
       + effectChainNodeCount(track.effects),
     plan.edges.length,
@@ -313,7 +318,7 @@ export function assertRoutingGraphNodeBudget(
   return observed;
 }
 
-function requireCompiledRouting(project: Project): CompiledAudioRoutingPlan {
+export function requireCompiledRouting(project: Project): CompiledAudioRoutingPlan {
   const compiled = compileAudioRouting(project);
   if (compiled.ok) return compiled.plan;
   const first = compiled.errors[0];
@@ -330,8 +335,16 @@ export type ResolvedAudioRoutingMix = Readonly<{
   edgeGains: ReadonlyMap<string, number>;
 }>;
 
-function currentSendById(project: Project): Map<string, Project['audioRouting']['sends'][number]> {
-  return new Map(project.audioRouting.sends.map((send) => [send.id, send]));
+export function resolveRoutingSendLevels(project: Project) {
+  const opens = new Set<string>();
+  for (const lane of project.automationLanes) {
+    if (lane.target.type === 'track-send-level' && activeRead(project, lane)
+      && lane.points.some(p => p.value > 0)) opens.add(lane.target.sendId);
+  }
+  return new Map(project.audioRouting.sends.map(send => {
+    const gain = clampVolume(send.gain);
+    return [send.id, { gain, canOpen: send.enabled && (gain > 0 || opens.has(send.id)) }];
+  }));
 }
 
 /**
@@ -349,11 +362,11 @@ export function resolveAudioRoutingMix(
   const tracks = new Map(project.tracks.map((track) => [track.id, track]));
   const vca = resolveVcaByTrack(project.vcaGroups);
   const muted = (track: Track) => track.mute || vca.get(track.id)?.mute;
-  const sends = currentSendById(project);
+  const sends = resolveRoutingSendLevels(project);
   const activeStructuralEdges = plan.edges.filter((edge) => {
     if (edge.kind === 'output') return true;
     const send = sends.get(edge.sendId);
-    return send?.enabled === true && clampVolume(send.gain) > 0;
+    return send?.canOpen;
   });
   const outgoing = new Map<string, CompiledRoutingEdge[]>();
   const incoming = new Map<string, CompiledRoutingEdge[]>();
@@ -384,43 +397,32 @@ export function resolveAudioRoutingMix(
       }
     }
   } else {
-    const visitUpstream = (startTrackId: string): void => {
+    // Keep the two traversals independent: upstream branches must never
+    // enable a parallel downstream dry output.
+    const visit = (startTrackId: string, upstream: boolean) => {
+      const adjacent = upstream ? incoming : outgoing;
       const pending = [startTrackId];
       const visited = new Set<string>();
       while (pending.length > 0) {
-        const trackId = pending.pop();
-        if (!trackId || visited.has(trackId)) continue;
+        const trackId = pending.pop()!;
+        if (visited.has(trackId)) continue;
         visited.add(trackId);
         const track = tracks.get(trackId);
         if (!track || track.type === 'master' || muted(track)) continue;
         audibleChannelIds.add(trackId);
-        for (const edge of incoming.get(trackId) ?? []) {
-          const source = tracks.get(edge.sourceTrackId);
-          if (!source || source.type === 'master' || muted(source)) continue;
+        for (const edge of adjacent.get(trackId) ?? []) {
+          if (upstream) {
+            const source = tracks.get(edge.sourceTrackId);
+            if (!source || source.type === 'master' || muted(source)) continue;
+            pending.push(edge.sourceTrackId);
+          } else if (edge.destination.type === 'bus') pending.push(edge.destination.trackId);
           allowedEdgeIds.add(audioRoutingEdgeKey(edge));
-          pending.push(edge.sourceTrackId);
-        }
-      }
-    };
-    const visitDownstream = (startTrackId: string): void => {
-      const pending = [startTrackId];
-      const visited = new Set<string>();
-      while (pending.length > 0) {
-        const trackId = pending.pop();
-        if (!trackId || visited.has(trackId)) continue;
-        visited.add(trackId);
-        const track = tracks.get(trackId);
-        if (!track || track.type === 'master' || muted(track)) continue;
-        audibleChannelIds.add(trackId);
-        for (const edge of outgoing.get(trackId) ?? []) {
-          allowedEdgeIds.add(audioRoutingEdgeKey(edge));
-          if (edge.destination.type === 'bus') pending.push(edge.destination.trackId);
         }
       }
     };
     for (const solo of solos) {
-      visitUpstream(solo.id);
-      visitDownstream(solo.id);
+      visit(solo.id, true);
+      visit(solo.id, false);
     }
   }
 
@@ -428,17 +430,10 @@ export function resolveAudioRoutingMix(
   const activeEdgeIds = new Set<string>();
   for (const edge of plan.edges) {
     const key = audioRoutingEdgeKey(edge);
-    let gain = 0;
-    if (allowedEdgeIds.has(key) && audibleChannelIds.has(edge.sourceTrackId)) {
-      if (edge.kind === 'output') {
-        gain = 1;
-      } else {
-        const send = sends.get(edge.sendId);
-        gain = send?.enabled === true ? clampVolume(send.gain) : 0;
-      }
-    }
-    edgeGains.set(key, gain);
-    if (gain > 0) activeEdgeIds.add(key);
+    const allowed = allowedEdgeIds.has(key) && (edge.kind === 'output'
+      || (edge.destination.type === 'bus' && audibleChannelIds.has(edge.destination.trackId)));
+    if (allowed) activeEdgeIds.add(key);
+    edgeGains.set(key, !allowed ? 0 : edge.kind === 'output' ? 1 : sends.get(edge.sendId)!.gain);
   }
   return { audibleChannelIds, activeEdgeIds, edgeGains };
 }
@@ -468,6 +463,19 @@ export class TrackGraph {
   private output: AudioNode;
   private readonly vcaGain: GainNode | null;
   private readonly meter: AnalyserNode | null;
+  /** Base gain for each edge exclusively owned by this session. */
+  readonly automatedEdges = new Map<string, number>();
+  automationWriter(target: V14ReadTarget): AutomationParamWriter | null {
+    if (target.trackId !== this.trackId) return null;
+    if (target.type === 'track-insert-param') return this.effectChain?.automationWriter(target.effectId, target.param) ?? null;
+    if (target.type === 'track-send-level') {
+      const key = 'send:' + target.sendId;
+      const edge = this.routeEdges.get(key);
+      if (edge && this.automatedEdges.has(key)) return (v, t, i) => scheduleAudioParam(edge.gain.gain, clampVolume(v), t, i);
+    }
+    return null;
+  }
+
   private readonly routeEdges = new Map<string, OwnedRouteEdge>();
   private readonly automationOverrides = new Map<
     AutomationTarget['type'],
@@ -483,6 +491,8 @@ export class TrackGraph {
     track: Track,
     metering: 'live' | 'disabled',
     bpm = 120,
+    private readonly lanes?: InsertLanes,
+    private readonly onError?: () => void,
   ) {
     this.ctx = ctx;
     this.trackId = track.id;
@@ -548,13 +558,9 @@ export class TrackGraph {
     when: number,
     mode: MixUpdateMode,
   ): void {
-    const mix = resolveTrackMix(track, audible);
-    if (this.audibilityGate) {
-      this.applyAudibility(audible, when, mode);
-      applyAudioParam(this.fader.gain, clampVolume(track.volume), when, mode);
-    } else {
-      applyAudioParam(this.fader.gain, mix.gain, when, mode);
-    }
+    const mix = resolveTrackMix(track, !!this.audibilityGate || audible);
+    this.applyAudibility(audible, when, mode);
+    applyAudioParam(this.fader.gain, mix.gain, when, mode);
     applyAudioParam(this.panner.pan, mix.pan, when, mode);
   }
 
@@ -590,14 +596,8 @@ export class TrackGraph {
     if (track.id !== this.trackId || this.automationOverrides.has(target)) {
       return false;
     }
-    if (target === 'track-volume') {
-      const value = this.audibilityGate !== null || audible
-        ? clampVolume(track.volume)
-        : 0;
-      applyAudioParam(this.fader.gain, value, when, mode);
-    } else {
-      applyAudioParam(this.panner.pan, clampPan(track.pan), when, mode);
-    }
+    const value = target === 'track-volume' ? track.volume : track.pan;
+    applyAudioParam(this.automationParam(target), this.safeAutomationValue(target, value, audible), when, mode);
     return true;
   }
 
@@ -646,21 +646,7 @@ export class TrackGraph {
       if (when <= activeOverride.until) return;
       this.automationOverrides.delete(target);
     }
-    const param = target === 'track-volume' ? this.fader.gain : this.panner.pan;
-    const safeValue = target === 'track-volume'
-      ? (this.audibilityGate ? clampVolume(value) : (audible ? clampVolume(value) : 0))
-      : clampPan(value);
-    const candidate = param as AudioParam & {
-      linearRampToValueAtTime?: (value: number, endTime: number) => AudioParam;
-      setValueAtTime?: (value: number, startTime: number) => AudioParam;
-    };
-    if (interpolation === 'linear' && typeof candidate.linearRampToValueAtTime === 'function') {
-      candidate.linearRampToValueAtTime(safeValue, when);
-    } else if (typeof candidate.setValueAtTime === 'function') {
-      candidate.setValueAtTime(safeValue, when);
-    } else {
-      param.value = safeValue;
-    }
+    scheduleAudioParam(this.automationParam(target), this.safeAutomationValue(target, value, audible), when, interpolation);
   }
 
   /**
@@ -717,28 +703,14 @@ export class TrackGraph {
     const duration = Number.isFinite(returnSeconds)
       ? Math.max(0, returnSeconds)
       : 0;
-    const endTime = Math.max(when, when + duration);
+    const endTime = when + duration;
     this.automationOverrides.set(target, {
       generation: active.generation,
       until: endTime,
     });
     const param = this.automationParam(target);
     const safeValue = this.safeAutomationValue(target, frozenValue, audible);
-    this.cancelAndHoldAutomationParam(param, when);
-    const candidate = param as AudioParam & {
-      linearRampToValueAtTime?: (value: number, endTime: number) => AudioParam;
-      setValueAtTime?: (value: number, startTime: number) => AudioParam;
-    };
-    if (
-      duration > 0
-      && typeof candidate.linearRampToValueAtTime === 'function'
-    ) {
-      candidate.linearRampToValueAtTime(safeValue, endTime);
-    } else if (typeof candidate.setValueAtTime === 'function') {
-      candidate.setValueAtTime(safeValue, endTime);
-    } else {
-      param.value = safeValue;
-    }
+    rampFromCurrent(param, safeValue, when, duration);
     return true;
   }
 
@@ -765,20 +737,6 @@ export class TrackGraph {
       : clampPan(value);
   }
 
-  private cancelAndHoldAutomationParam(param: AudioParam, when: number): void {
-    const candidate = param as AudioParam & {
-      cancelAndHoldAtTime?: (cancelTime: number) => AudioParam;
-      cancelScheduledValues?: (cancelTime: number) => AudioParam;
-      setValueAtTime?: (value: number, startTime: number) => AudioParam;
-    };
-    if (typeof candidate.cancelAndHoldAtTime === 'function') {
-      candidate.cancelAndHoldAtTime(when);
-      return;
-    }
-    candidate.cancelScheduledValues?.(when);
-    candidate.setValueAtTime?.(param.value, when);
-  }
-
   private smoothAutomationOverride(
     target: AutomationTarget['type'],
     value: number,
@@ -787,19 +745,7 @@ export class TrackGraph {
   ): void {
     const param = this.automationParam(target);
     const safeValue = this.safeAutomationValue(target, value, audible);
-    this.cancelAndHoldAutomationParam(param, when);
-    const candidate = param as AudioParam & {
-      linearRampToValueAtTime?: (value: number, endTime: number) => AudioParam;
-      setValueAtTime?: (value: number, startTime: number) => AudioParam;
-    };
-    const endTime = when + AUTOMATION_MANUAL_SMOOTHING_SECONDS;
-    if (typeof candidate.linearRampToValueAtTime === 'function') {
-      candidate.linearRampToValueAtTime(safeValue, endTime);
-    } else if (typeof candidate.setValueAtTime === 'function') {
-      candidate.setValueAtTime(safeValue, endTime);
-    } else {
-      param.value = safeValue;
-    }
+    rampFromCurrent(param, safeValue, when, AUTOMATION_MANUAL_SMOOTHING_SECONDS);
   }
 
   private nextAutomationOverrideGeneration(): number {
@@ -817,7 +763,7 @@ export class TrackGraph {
 
     // Build first so allocation failures leave the currently audible chain
     // untouched. Only replace ownership after every new connection succeeds.
-    const nextChain = buildEffectChain(this.ctx, configs, bpm);
+    const nextChain = buildEffectChain(this.ctx, configs, bpm, this.lanes, this.onError);
     const previousChain = this.effectChain;
     try {
       this.insertFeed.disconnect();
@@ -915,7 +861,7 @@ export class TrackGraph {
     mode: MixUpdateMode,
   ): void {
     const edge = this.routeEdges.get(key);
-    if (!edge) return;
+    if (!edge || (mode === 'smoothed' && this.automatedEdges.has(key))) return;
     applyAudioParam(edge.gain.gain, clampVolume(gain), when, mode);
   }
 
@@ -959,6 +905,7 @@ export function buildTrackGraphs(
   suppliedPlan?: CompiledAudioRoutingPlan,
   suppliedMix?: ResolvedAudioRoutingMix,
   masterMeterSource: AudioNode = master,
+  onError?: () => void,
 ): Map<string, TrackGraph> {
   const legacyTracks = Array.isArray(source) ? source : null;
   const project = legacyTracks ? null : source as Project;
@@ -980,10 +927,17 @@ export function buildTrackGraphs(
   try {
     for (const track of tracks) {
       if (track.type === 'master') continue;
-      const graph = new TrackGraph(ctx, project ? null : master, track, metering, project?.bpm);
+      const graph = new TrackGraph(ctx, project ? null : master, track, metering, project?.bpm,
+        project && (metering === 'live' || routingMix?.audibleChannelIds.has(track.id)) ? insertLanes(project, track) : undefined, onError);
       graphs.set(track.id, graph);
     }
     if (project && plan && routingMix) {
+      for (const lane of project.automationLanes) {
+        const target = lane.target;
+        if (target.type !== 'track-send-level' || !activeRead(project, lane)) continue;
+        const key = 'send:' + target.sendId;
+        if (routingMix.activeEdgeIds.has(key)) graphs.get(target.trackId)?.automatedEdges.set(key, routingMix.edgeGains.get(key)!);
+      }
       const groups = resolveVcaByTrack(project.vcaGroups);
       for (const edge of plan.edges) {
         const sourceGraph = graphs.get(edge.sourceTrackId);
@@ -1013,15 +967,7 @@ export function buildTrackGraphs(
         graph.applyVcaGain(groups.get(track.id)?.gain ?? 1, when, 'immediate');
         graph.apply(track, routingMix.audibleChannelIds.has(track.id), when, 'immediate');
       }
-      for (const edge of plan.edges) {
-        const key = audioRoutingEdgeKey(edge);
-        graphs.get(edge.sourceTrackId)?.applyRouteEdge(
-          key,
-          routingMix.edgeGains.get(key) ?? 0,
-          when,
-          'immediate',
-        );
-      }
+      applyEdges(graphs, plan, routingMix, when, 'immediate');
     } else if (legacyAudible) {
       for (const track of tracks) {
         graphs.get(track.id)?.apply(
@@ -1079,17 +1025,7 @@ export function applyMixState(
       'smoothed',
     );
   }
-  if (audible && plan) {
-    for (const edge of plan.edges) {
-      const key = audioRoutingEdgeKey(edge);
-      graphs.get(edge.sourceTrackId)?.applyRouteEdge(
-        key,
-        audible.edgeGains.get(key) ?? 0,
-        when,
-        'smoothed',
-      );
-    }
-  }
+  if (audible && plan) applyEdges(graphs, plan, audible, when, 'smoothed');
 }
 
 /**
@@ -1164,13 +1100,16 @@ export function applyRoutingMixState(
       'smoothed',
     );
   }
+  applyEdges(graphs, plan, mix, when, 'smoothed');
+}
+
+function applyEdges(graphs: Map<string, TrackGraph>, plan: CompiledAudioRoutingPlan,
+  mix: ResolvedAudioRoutingMix, when: number, mode: MixUpdateMode) {
   for (const edge of plan.edges) {
     const key = audioRoutingEdgeKey(edge);
     graphs.get(edge.sourceTrackId)?.applyRouteEdge(
       key,
-      mix.edgeGains.get(key) ?? 0,
-      when,
-      'smoothed',
+      mix.edgeGains.get(key) ?? 0, when, mode,
     );
   }
 }
@@ -1190,5 +1129,32 @@ export function scheduleSidechains(
   for (const [id, config] of configs) {
     const times = onsets.filter(o => o.trackId === config.sourceTrackId).map(o => o.time);
     if (times.length) graphs.get(id)?.duck(config, times);
+  }
+}
+
+/** Shared live lookahead, gesture return and one-pass offline dispatch. */
+export function scheduleMixWindow(project: Project, graphs: Map<string, TrackGraph>, master: MasterAutomationGraph,
+  audible: ReadonlySet<string>, window: AutomationScheduleWindow, only?: AutomationTarget, offline = false) {
+  const masterId = effectiveMasterTrackId(project);
+  const tracks = new Map(project.tracks.map(t => [t.id, t]));
+  for (const lane of project.automationLanes) {
+    const { target } = lane;
+    if (target.type === 'track-filter-cutoff' || !isAutomationReadEnabled(project.automationReadState, lane)
+      || (only && automationTargetKey(only) !== automationTargetKey(target))) continue;
+    const track = tracks.get(target.trackId);
+    if (!track) continue;
+    const graph = graphs.get(track.id);
+    const heard = audible.has(track.id);
+    const output = track.id === masterId;
+    if (!output && (!graph || (offline && !heard))) continue;
+    let write: AutomationParamWriter | null;
+    if (isV14ReadTarget(target)) {
+      if (!lane.points.length) continue;
+      write = output ? master.automationWriter(target) : graph!.automationWriter(target);
+    } else {
+      write = output ? master.scheduleAutomation.bind(master)
+        : (v, t, i) => graph!.scheduleAutomation(target.type, v, t, i, heard);
+    }
+    if (write) scheduleAutomationWindow(lane, automationBaseValue(track, target, project.audioRouting), window, write);
   }
 }

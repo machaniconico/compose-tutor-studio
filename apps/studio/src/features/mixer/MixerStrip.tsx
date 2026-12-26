@@ -1,3 +1,5 @@
+import type { AutomationTarget } from '@cts/project-model';
+import { EFFECT_INFO, PARAM_CONTROLS, MASTER_PAN } from './effectLabels';
 import { freezeBlocked, trackFreezeStore } from './trackFreezeStore';
 import {
   useSyncExternalStore,
@@ -80,73 +82,11 @@ import { pushToast } from '../../state/tutorialBridgeStore';
 import { useAutomationGesture } from '../automation/useAutomationGesture';
 import { useRangeTransaction } from '../common/useRangeTransaction';
 
-type EffectInfo = {
-  label: string;
-  addLabel: string;
-  summary: string;
-};
-
-type ParamControl = {
-  key: string;
-  label: string;
-  low: string;
-  high: string;
-};
-
-const EFFECT_INFO: Record<InsertEffectType, EffectInfo> = {
-  filter: {
-    label: 'フィルター',
-    addLabel: 'フィルターを追加',
-    summary: '高い音をやわらかくします',
-  },
-  delay: {
-    label: 'ディレイ',
-    addLabel: 'やまびこを追加',
-    summary: '音を少し遅らせて重ねます',
-  },
-  reverb: {
-    label: 'リバーブ',
-    addLabel: '響きを追加',
-    summary: '部屋の残響のように広げます',
-  },
-  eq: {
-    label: 'イコライザー',
-    addLabel: 'イコライザーを追加',
-    summary: '低音・中音・高音の明るさを調整します',
-  },
-  compressor: {
-    label: 'コンプ',
-    addLabel: 'コンプを追加',
-    summary: '大きすぎる音をおさえて音量を揃えます',
-  },
-};
-
-const PARAM_CONTROLS: Record<InsertEffectType, ParamControl[]> = {
-  filter: [
-    { key: 'cutoff', label: '明るさ', low: '丸い', high: '明るい' },
-    { key: 'resonance', label: 'くせ', low: '自然', high: '強い' },
-  ],
-  delay: [
-    { key: 'delayTime', label: '遅れ', low: '短い', high: '長い' },
-    { key: 'feedback', label: 'くり返し', low: '少ない', high: '多い' },
-    { key: 'mix', label: '混ぜる量', low: 'うすい', high: '濃い' },
-  ],
-  reverb: [
-    { key: 'wet', label: '響き', low: '近い', high: '広い' },
-    { key: 'decay', label: '余韻', low: '短い', high: '長い' },
-  ],
-  eq: [
-    { key: 'lowGain', label: '低音', low: 'へらす', high: 'ふやす' },
-    { key: 'midGain', label: '中音', low: 'へらす', high: 'ふやす' },
-    { key: 'highGain', label: '高音', low: 'やわらかい', high: '明るい' },
-  ],
-  compressor: [
-    { key: 'threshold', label: 'かかり始め', low: '小さい音から', high: '大きい音だけ' },
-    { key: 'ratio', label: 'そろえる強さ', low: '自然', high: '強い' },
-    { key: 'attack', label: '反応', low: '速い', high: 'ゆっくり' },
-    { key: 'release', label: '戻り', low: '短い', high: '長い' },
-  ],
-};
+function OpenLane({ name, target }: { name: string; target: AutomationTarget }) {
+  const master = target.type === 'master-pan';
+  return <button type="button" className="mix-ch__lane" aria-label={name + ' レーンを開く'}
+    onClick={() => useStore.getState().openAutomationTarget(target)}>{master ? name : 'レーンを開く'}</button>;
+}
 
 // The Tauri window may be as short as 640 CSS pixels. At that height the full
 // mixer can consume the piano-roll viewport, so start with it tucked away while
@@ -608,7 +548,7 @@ function ChannelStrip(props: {
             <Term id="pan" focusable={false}>{panLabel(track.pan)}</Term>
           </span>
         </div>
-      ) : null}
+      ) : <OpenLane name={MASTER_PAN} target={{ type: 'master-pan', trackId: track.id }} />}
 
       <span
         id={automationDescriptionId}
@@ -917,6 +857,7 @@ function RoutingControls(props: {
                   })}
                 />
               </label>
+              <OpenLane name={sendAccessibleName + 'の送り量'} target={{ type: 'track-send-level', trackId: track.id, sendId: send.id }} />
               <button
                 type="button"
                 className="mix-ch__send-remove"
@@ -1208,7 +1149,7 @@ function EffectEditor(props: {
         const synced = control.key === 'delayTime' && sync > 0;
         const value = normalized.params[control.key] ?? 0;
         return (
-          <label key={control.key} style={{ display: 'grid', gap: 3 }}>
+          <div key={control.key}><label style={{ display: 'grid', gap: 3 }}>
             <span>
               {control.label} {synced
                 ? `${DELAY_SYNC_DIVISIONS[sync]!.label}（${Math.round(resolveDelaySeconds(normalized.params, bpm) * 1000)} ms）`
@@ -1234,6 +1175,9 @@ function EffectEditor(props: {
               <span>{control.high}</span>
             </span>
           </label>
+          <OpenLane name={effectLabel + ' ' + control.label}
+            target={{ type: 'track-insert-param', trackId, effectId: effect.id, param: control.key }} />
+          </div>
         );
       })}
     </div>

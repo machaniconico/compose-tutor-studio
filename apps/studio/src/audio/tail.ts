@@ -1,6 +1,8 @@
+import { INSERT_AUTOMATION_PARAMS } from '@cts/project-model';
+import { insertLanes, masterControls } from './automation';
+import type { InsertLanes } from './effects';
 import {
   beatToSecondsAt,
-  compileAudioRouting,
   compileMusicalTime,
   secondsBetweenBeats,
   type CompiledAudioRoutingPlan,
@@ -9,7 +11,6 @@ import {
   type Project,
 } from '@cts/project-model';
 import {
-  DEFAULT_EFFECT_PARAMS,
   decayToSeconds,
   resolveDelaySeconds,
   feedbackToGain,
@@ -22,7 +23,7 @@ import {
 import type { SchedulePayload } from './events';
 import {
   audioRoutingEdgeKey,
-  resolveAudioRoutingMix,
+  requireCompiledRouting, resolveAudioRoutingMix,
 } from './graph';
 import { MASTER_LIMITER_LOOKAHEAD_SECONDS } from './masterBus';
 import type { ScheduledEvent } from './scheduler';
@@ -93,12 +94,12 @@ export type AudioTailRoutingState = Readonly<{
 export function estimateDelayTailSeconds(effect: EffectConfig, bpm = 120): number {
   if (!effect.enabled || effect.type !== 'delay') return 0;
   const normalized = normalizeEffectConfig(effect);
-  const mix = normalized.params.mix ?? DEFAULT_EFFECT_PARAMS.delay.mix;
+  const mix = normalized.params.mix!;
   if (mix < AUDIO_TAIL_SILENCE_THRESHOLD) return 0;
 
   const delaySeconds = resolveDelaySeconds(normalized.params, bpm);
   const feedback = feedbackToGain(
-    normalized.params.feedback ?? DEFAULT_EFFECT_PARAMS.delay.feedback,
+    normalized.params.feedback!,
   );
   if (feedback <= 0) return delaySeconds;
 
@@ -125,12 +126,12 @@ export function estimateDelayTailSeconds(effect: EffectConfig, bpm = 120): numbe
 export function estimateReverbTailSeconds(effect: EffectConfig): number {
   if (!effect.enabled || effect.type !== 'reverb') return 0;
   const normalized = normalizeEffectConfig(effect);
-  const wet = normalized.params.wet ?? DEFAULT_EFFECT_PARAMS.reverb.wet;
+  const wet = normalized.params.wet!;
   const peak = wet * REVERB_IMPULSE_PEAK_AMPLITUDE;
   if (peak <= AUDIO_TAIL_SILENCE_THRESHOLD) return 0;
 
   const decaySeconds = decayToSeconds(
-    normalized.params.decay ?? DEFAULT_EFFECT_PARAMS.reverb.decay,
+    normalized.params.decay!,
   );
   const silentEnvelope = Math.sqrt(AUDIO_TAIL_SILENCE_THRESHOLD / peak);
   return decaySeconds * (1 - Math.min(1, silentEnvelope));
@@ -189,9 +190,23 @@ export function estimateInsertChainTailSeconds(
   effects: readonly EffectConfig[],
   sampleRate: number = DEFAULT_AUDIO_TAIL_SAMPLE_RATE,
   bpm = 120,
+  active?: InsertLanes,
 ): number {
   return effects.reduce((tail, effect) => {
     if (!effect.enabled) return tail;
+    const lanes = active?.get(effect.id);
+    if (lanes) {
+      if (effect.type === 'filter') return tail + MAX_BIQUAD_TAIL_SECONDS;
+      if (effect.type === 'eq') return resolveEqBiquadSettings(effect).reduce((sum, stage, i) =>
+        sum + (lanes.has(INSERT_AUTOMATION_PARAMS.eq[i]!) ? MAX_BIQUAD_TAIL_SECONDS
+          : estimateBiquadTailSeconds(stage, sampleRate)), tail);
+      effect = normalizeEffectConfig(effect);
+      for (const [key, lane] of lanes) {
+        for (const p of lane.points) effect.params[key] = Math.max(effect.params[key]!, p.value);
+      }
+      if (lanes.has('decay')) return effect.params.wet! >= AUDIO_TAIL_SILENCE_THRESHOLD
+        ? tail + 2 * decayToSeconds(effect.params.decay!) + Math.round(sampleRate * 0.0437) / sampleRate : tail;
+    }
     if (effect.type === 'delay') return tail + estimateDelayTailSeconds(effect, bpm);
     if (effect.type === 'reverb') return tail + estimateReverbTailSeconds(effect);
     if (effect.type === 'filter') {
@@ -234,16 +249,10 @@ export function planAudioTail(
   const tracks = new Map(project.tracks.map((track) => [track.id, track]));
   let routingState = suppliedRoutingState;
   if (!routingState) {
-    const compiled = compileAudioRouting(project);
-    if (!compiled.ok) {
-      const first = compiled.errors[0];
-      throw new Error(
-        `Audio routing is invalid.${first ? ` ${first.path}: ${first.message}` : ''}`,
-      );
-    }
-    const mix = resolveAudioRoutingMix(project, compiled.plan);
+    const compiled = requireCompiledRouting(project);
+    const mix = resolveAudioRoutingMix(project, compiled);
     routingState = {
-      plan: compiled.plan,
+      plan: compiled,
       audibleChannelIds: mix.audibleChannelIds,
       activeEdgeIds: mix.activeEdgeIds,
     };
@@ -339,7 +348,7 @@ export function planAudioTail(
     const inputEnd = inputEndByTrack.get(trackId);
     const track = tracks.get(trackId);
     if (!track || inputEnd === undefined || !Number.isFinite(inputEnd)) continue;
-    const postInsertEnd = inputEnd + estimateInsertChainTailSeconds(track.effects, sampleRate, project.bpm);
+    const postInsertEnd = inputEnd + estimateInsertChainTailSeconds(track.effects, sampleRate, project.bpm, insertLanes(project, track));
     for (const edge of edgesBySource.get(trackId) ?? []) {
       propagate(
         edge,
@@ -362,6 +371,8 @@ export function planAudioTail(
     };
   }
 
+  const { effects, lanes } = masterControls(project);
+  latestPreMasterEnd += estimateInsertChainTailSeconds(effects, sampleRate, project.bpm, lanes);
   const postLimiterTailSeconds = MASTER_LIMITER_LOOKAHEAD_SECONDS;
   const uncappedPostLimiterEnd = latestPreMasterEnd + postLimiterTailSeconds;
   const uncappedTailSeconds = Math.max(0, uncappedPostLimiterEnd - rangeSeconds);

@@ -1,6 +1,6 @@
+import { automationLaneForTarget } from '../audio/automation';
 import {
   addAutomationPoint,
-  automationTargetKey,
   clearAutomationLane,
   removeAutomationPoint,
   setAutomationLaneBypassed,
@@ -219,8 +219,7 @@ export function trimStudioAutomationLane(
   delta: number,
 ): StudioAutomationCommandResult {
   return runAutomationCommand((project) => {
-    const lane = project.automationLanes.find(candidate =>
-      automationTargetKey(candidate.target) === automationTargetKey(target));
+    const lane = automationLaneForTarget(project.automationLanes, target);
     if (!lane) {
       return { ok: false, error: { code: 'lane-not-found', message: 'Automation lane not found.' } };
     }

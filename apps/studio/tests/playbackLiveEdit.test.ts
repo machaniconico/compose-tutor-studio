@@ -75,6 +75,8 @@ vi.mock('../src/audio/graph', async (importOriginal) => {
       new Map(project.tracks.map((t) => [t.id, {
         input: {} as GainNode,
         scheduleAutomation: vi.fn(),
+        automationWriter: vi.fn(() => null),
+        updateEffects: vi.fn(), apply: vi.fn(),
         applyVcaGain: vi.fn(), applyAudibility: vi.fn(), applyRouteEdge: vi.fn(), setDucking: vi.fn(), duck: vi.fn(),
         schedulePunchAudibility: vi.fn(),
         dispose: vi.fn(),
@@ -825,6 +827,64 @@ describe('playback of an A/B audition (live-edit fix B5c)', () => {
     expect(store().transport.phase).toBe('playing');
     expect(count(62)).toBe(0);
     useStore.setState({ audioWarpAuditionClipId: null });
+  });
+});
+
+describe('live insert eligibility', () => {
+  it.each([
+    ['delay', 'mix', 'instrument', 'enable'],
+    ['delay', 'delayTime', 'instrument', 'enable'],
+    ['reverb', 'decay', 'instrument', 'enable'],
+    ['delay', 'mix', 'master', 'enable'],
+    ['delay', 'mix', 'instrument', 'bypassed'],
+    ['delay', 'mix', 'instrument', 'rollback'],
+    ['delay', 'mix', 'instrument', 'no lane'],
+  ] as const)('%s %s on %s (%s)', async (type, param, channel, mode) => {
+    const bypassed = mode === 'bypassed';
+    setClips([melody(TWO_NOTES_THEN_TAIL)]);
+    const trackId = store().project.tracks.find(t => t.type === channel)!.id;
+    const synced = param === 'delayTime';
+    function edit(project: Project, enable: boolean): Project {
+      return {
+        ...project,
+        tracks: project.tracks.map(t => t.id !== trackId ? t : {
+          ...t, effects: [{ id: 'fx', type, enabled: synced || enable,
+            params: { tempoSync: synced && !enable ? 1 : 0 } }],
+        }),
+      };
+    }
+    store().applyProjectChange(p => ({
+      ...edit(p, false),
+      automationLanes: mode === 'no lane' ? [] : [{
+        id: 'lane', bypassed, target: { type: 'track-insert-param', trackId, effectId: 'fx', param },
+        points: [{ id: 'point', beat: 0, value: 0.5, interpolation: 'hold' }],
+      }],
+    }));
+    const request = await play();
+    await runFor(0.5);
+    expect(store().transport.phase).toBe('playing');
+    const { positionBeat } = store().transport;
+    expect(positionBeat).toBeGreaterThan(0);
+    if (mode === 'rollback') {
+      // A Read scalar transaction rollback can also restore the effect chain.
+      useStore.setState({
+        project: edit(store().project, true),
+        automationReadScalarCommit: {
+          playbackRequestId: request, targets: [{ type: 'track-volume', trackId }],
+        },
+      });
+    } else {
+      expect(store().applyProjectChange(p => edit(p, true))).toBe(true);
+    }
+    expect(store().transport.positionBeat).toBe(positionBeat);
+    if (bypassed || mode === 'no lane') {
+      expect(store().transport.phase).toBe('playing');
+      expect(store().transport.playbackRequestId).toBe(request);
+      expect(rec.disposed).toBe(0);
+    } else {
+      expect(store().transport.phase).toBe('stopped');
+      expect(rec.disposed).toBeGreaterThan(0);
+    }
   });
 });
 

@@ -548,3 +548,25 @@ it('trims in one undo, stops playback at the current position and respects busy 
   expectMutationStateUnchanged(busy);
   useStore.setState({ projectOperationBusy: false });
 });
+
+it('interrupts once per Master pan point, curve, trim and bypass change', () => {
+  const trackId = useStore.getState().project.tracks.find(t => t.type === 'master')!.id;
+  const target = { type: 'master-pan', trackId } as const;
+  const before = useStore.getState();
+  expect(automationActions.addStudioAutomationPoint(target, { value: 2, beat: 0, interpolation: 'hold' }).ok).toBe(false);
+  expectMutationStateUnchanged(before);
+  startPlayback();
+  const added = automationActions.addStudioAutomationPoint(target, { value: -0.5, beat: 0, interpolation: 'linear' });
+  if (!added.ok) throw new Error(added.code);
+  expect(added.playbackStopped).toBe(true);
+  for (const edit of [
+    () => automationActions.updateStudioAutomationPoint(added.laneId, added.pointId!, { curve: 0.3 }),
+    () => automationActions.trimStudioAutomationLane(target, 0.05),
+    () => automationActions.setStudioAutomationLaneBypassed(added.laneId, true),
+  ]) {
+    startPlayback();
+    const count = useStore.getState().past.length;
+    expect(edit()).toMatchObject({ ok: true, changed: true, playbackStopped: true });
+    expect(useStore.getState().past.length).toBe(count + 1);
+  }
+});

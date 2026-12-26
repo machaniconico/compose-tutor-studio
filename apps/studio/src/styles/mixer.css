@@ -399,6 +399,14 @@
   margin: 0;
 }
 
+.mix-ch__lane {
+  width: 100%;
+  min-height: 32px;
+  padding: 2px;
+  font-size: var(--fs-xs);
+  white-space: normal;
+}
+
 .mix-ch__send-remove {
   min-height: 28px;
   padding: 2px var(--sp-1);

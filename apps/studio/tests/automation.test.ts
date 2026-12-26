@@ -1,3 +1,6 @@
+import { createEmptyProject } from '@cts/project-model';
+import { createProjectMusicalTime } from '../src/audio/musicalTime';
+import { automationBaseValue, automationLaneForTarget, scheduleAutomationWindow } from '../src/audio/automation';
 import {
   beatToSecondsAt,
   compileMusicalTime,
@@ -401,4 +404,62 @@ describe('shaped automation', () => {
     expect(automationCommandsInWindow(held, 0, 0, 8))
       .toEqual(automationCommandsInWindow(lane, 0, 0, 8));
   });
+});
+
+it.each(['step', 'linear'] as const)('matches one-shot ramps across irregular cuts and seek under %s tempo', curve => {
+  const { tempo } = createProjectMusicalTime({
+    lengthBeats: 8,
+    tempoMap: [{ id: 'a', beat: 0, bpm: 60, curve }, { id: 'b', beat: 3.2, bpm: 180 }],
+    timeSignatureMap: [{ id: 's', beat: 0, numerator: 4, denominator: 4 }],
+  });
+  for (const shape of [0, 0.8]) {
+    const l: AutomationLane = {
+      ...linearLane, target: { type: 'master-pan', trackId: 'm' },
+      points: linearLane.points.map(p => ({ ...p, curve: shape }))
+    };
+    function run(cuts: number[]) {
+      const commands: TimedCommand[] = [];
+      cuts.slice(1).forEach((endBeat, i) => scheduleAutomationWindow(l, 0, {
+        startBeat: cuts[i]!, endBeat, includeEnd: endBeat === 8, loop: null, tempoChangeBeats: [3.2],
+        sourceTempo: tempo, transportTempo: tempo, anchorTime: 0, anchorBeat: 0,
+      }, (value, time, interpolation) => commands.push({ value, time, interpolation })));
+      return commands;
+    }
+    const full = run([0, 8]);
+    const split = run([0, 0.27, 1.9, 3.17, 3.2, 6.35, 8]);
+    for (const c of [...split, ...run([1.25, 8])]) expect(c.value).toBeCloseTo(valueAtTime(full, c.time), 10);
+    expect(split.at(-1)?.value).toBe(1);
+    const wrap = automationCommandsInWindow(l, 0, 1, 4, { startBeat: 1, endBeat: 4 }, false, [3.2], tempo);
+    expect(wrap.at(-1)?.beat).toBeLessThan(4);
+    expect(wrap.at(-1)?.beat).toBeCloseTo(4, 6);
+  }
+});
+
+it('resolves saved bases, complete identities and all Read gates for v14 lanes', () => {
+  const p = createEmptyProject();
+  const track = p.tracks[0]!;
+  const master = p.tracks.find(t => t.type === 'master')!;
+  master.pan = 0.7;
+  track.effects = ['a', 'b'].map(id => ({ id, type: 'filter', enabled: true, params: {} }));
+  p.audioRouting.sends = ['a', 'b'].map(id => ({
+    id, sourceTrackId: track.id, targetBusId: 'bus-' + id, position: 'pre-fader', gain: 1.75, enabled: true,
+  }));
+  for (const id of ['a', 'b']) {
+    const target = { type: 'track-insert-param', trackId: track.id, effectId: id, param: 'cutoff' } as const;
+    const send = { type: 'track-send-level', trackId: track.id, sendId: id } as const;
+    p.automationLanes.push({ ...linearLane, target, id }, { ...linearLane, target: send, id: 'send-' + id });
+    expect(automationLaneForTarget(p.automationLanes, target)?.id).toBe(id);
+    expect(automationLaneForTarget(p.automationLanes, send)?.id).toBe('send-' + id);
+    expect(automationBaseValue(track, target)).toBe(0.7);
+    expect(automationBaseValue(track, send, p.audioRouting)).toBe(1.75);
+  }
+  const target = { type: 'master-pan', trackId: master.id } as const;
+  expect(automationBaseValue(master, target)).toBe(0);
+  for (const item of [...p.automationLanes, { ...linearLane, target }]) {
+    expect(isAutomationReadEnabled(p.automationReadState, item)).toBe(true);
+    expect(isAutomationReadEnabled({ globalEnabled: false, disabledTrackIds: [] }, item)).toBe(false);
+    expect(isAutomationReadEnabled({ globalEnabled: true, disabledTrackIds: [item.target.trackId] }, item)).toBe(false);
+    expect(isAutomationReadEnabled(p.automationReadState, { ...item, bypassed: true })).toBe(false);
+  }
+  expect(isAutomationReadEnabled(p.automationReadState, { ...linearLane, target: { type: 'tempo', trackId: master.id } })).toBe(false);
 });

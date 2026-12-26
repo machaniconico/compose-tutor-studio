@@ -536,3 +536,17 @@ describe('automation mutations', () => {
     expect(project).toEqual(before);
   });
 });
+
+it('keeps rack instances separate and rejects stale targets and out-of-range points', () => {
+  const { project, trackId, masterTrackId } = fixture();
+  const track = project.tracks.find(t => t.id === trackId)!;
+  const fx = (effectId: string) => ({ type: 'track-insert-param', trackId, effectId, param: 'wet' } as const);
+  track.effects = ['a', 'b'].map(id => ({ id, type: 'reverb', params: {}, enabled: true }));
+  let current = project;
+  for (const id of ['a', 'b']) current = expectSuccess(addAutomationPoint(current, input(trackId, { target: fx(id) }))).project;
+  expect(current.automationLanes.map(l => l.target)).toEqual([fx('a'), fx('b')]);
+  for (const target of [fx('a'), fx('missing'), { type: 'master-pan', trackId: masterTrackId } as const]) {
+    expect(addAutomationPoint(project, input(trackId, { target, value: 1.01 })).ok).toBe(false);
+  }
+  expect(addAutomationPoint(project, input(trackId, { target: fx('missing') })).ok).toBe(false);
+});

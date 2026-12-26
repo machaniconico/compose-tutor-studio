@@ -1,5 +1,5 @@
-import { describe, expect, it } from 'vitest';
-import type { EffectConfig, Track } from '@cts/project-model';
+import { describe, expect, it, vi } from 'vitest';
+import { INSERT_AUTOMATION_PARAMS, type EffectConfig, type Track } from '@cts/project-model';
 import {
   buildEffectChain,
   clamp01,
@@ -23,6 +23,7 @@ import { applyMixState, buildTrackGraphs, TrackGraph } from '../src/audio/graph'
 
 class FakeAudioParam {
   value = 0;
+  readonly linearRampToValueAtTime = vi.fn((value: number, _time: number) => { this.value = value; });
 
   setTargetAtTime(value: number): void {
     this.value = value;
@@ -53,6 +54,7 @@ class FakeStereoPanner extends FakeAudioNode {
 }
 
 class FakeBiquadFilter extends FakeAudioNode {
+  readonly detune = new FakeAudioParam();
   type: BiquadFilterType = 'lowpass';
   readonly frequency = new FakeAudioParam();
   readonly Q = new FakeAudioParam();
@@ -429,4 +431,43 @@ describe('tempo-synced delay', () => {
     expect(delays.at(-1)?.delayTime.value).toBeCloseTo(0.5);
     for (const graph of graphs.values()) graph.dispose();
   });
+});
+
+it('binds all fourteen normalized controls, preserving wet/dry complement and sync ownership', () => {
+  const context = ctx(), fake = asFakeContext(context);
+  const decay = new FakeAudioParam();
+  vi.stubGlobal('AudioWorkletNode', class extends FakeAudioNode { parameters = new Map([['decaySeconds', decay]]); });
+  try {
+    const configs = (['filter', 'delay', 'reverb', 'eq', 'compressor'] as const).map(type => createDefaultEffectConfig(type, type));
+    const active: import('../src/audio/effects').InsertLanes = new Map();
+    for (const config of configs) {
+      const params = new Map();
+      for (const param of INSERT_AUTOMATION_PARAMS[config.type]) {
+        params.set(param, { id: param, bypassed: false, target: {
+          type: 'track-insert-param', trackId: 'track', effectId: config.id, param,
+        }, points: [{ id: param, beat: 0, value: 0.4, interpolation: 'linear' }] });
+      }
+      active.set(config.id, params);
+    }
+    const chain = buildEffectChain(context, configs, 120, active);
+    for (const [id, params] of active) for (const key of params.keys()) {
+      chain.automationWriter(id, key)!(0.4, 1, 'linear');
+    }
+    expect(fake.filters[0]!.detune.value).toBeCloseTo(1200 * Math.log2(200) * 0.4);
+    expect(fake.filters[0]!.Q.value).toBeCloseTo(0.2 + 17.8 * 0.4);
+    expect(fake.delays[0]!.delayTime.value).toBe(delayTimeToSeconds(0.4));
+    expect(fake.gains[4]!.gain.value).toBe(feedbackToGain(0.4));
+    for (const i of [2, 7]) {
+      expect(fake.gains[i]!.gain.value + fake.gains[i + 1]!.gain.value).toBe(1);
+      expect(fake.gains[i + 1]!.gain.value).toBe(0.4);
+      expect(fake.gains[i]!.gain.linearRampToValueAtTime).toHaveBeenCalledWith(0.6, 1);
+      expect(fake.gains[i + 1]!.gain.linearRampToValueAtTime).toHaveBeenCalledWith(0.4, 1);
+    }
+    expect(decay.value).toBe(decayToSeconds(0.4));
+    expect(fake.filters.slice(1).map(f => f.gain.value)).toEqual(Array(3).fill(eqGainToDb(0.4)));
+    const c = fake.compressors[0]!;
+    expect([c.threshold, c.ratio, c.attack, c.release].map(p => p.value)).toEqual(
+      [compressorThresholdToDb, compressorRatioToValue, compressorAttackToSeconds, compressorReleaseToSeconds].map(f => f(0.4)));
+    expect(buildEffectChain(context, [effect('delay', { tempoSync: 2 })], 120, active).automationWriter('delay', 'delayTime')).toBeNull();
+  } finally { vi.unstubAllGlobals(); }
 });

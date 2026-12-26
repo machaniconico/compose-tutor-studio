@@ -1,3 +1,4 @@
+import { editorTabId } from '../common/tabs';
 import {
   useEffect,
   useMemo,
@@ -7,16 +8,14 @@ import {
   type PointerEvent,
 } from 'react';
 import {
-  automationTargetTypesForTrack,
+  automationTargetsForTrack, automationTargetKey,
   effectiveMasterTrackId,
-  isSupportedAutomationTarget,
   type AutomationInterpolation,
   type AutomationPoint,
-  type AutomationTarget,
   type AutomationWriteMode,
   type UpdateAutomationPointPatch,
 } from '@cts/project-model';
-import { automationBaseValue, automationValueAt } from '../../audio/automation';
+import { automationLaneForTarget, isV14ReadTarget, automationBaseValue, automationValueAt } from '../../audio/automation';
 import {
   addStudioAutomationPoint,
   clearStudioAutomationLane,
@@ -36,7 +35,7 @@ import {
   AUTOMATION_LANE_MIN_WIDTH,
   AUTOMATION_POINT_SIZE,
   AUTOMATION_SNAP_OPTIONS,
-  AUTOMATION_TARGETS,
+  automationTargetLabel,
   automationBeatFromClientX,
   automationBeatToX,
   automationCurveSegmentsToSvgPaths,
@@ -53,7 +52,6 @@ import {
   clampAutomationValue,
   formatAutomationBeat,
   formatAutomationValue,
-  resolveAutomationTargetType,
   selectAutomationPointsForViewport,
   snapAutomationBeat,
   type AutomationTargetType,
@@ -174,8 +172,8 @@ export function AutomationLaneEditor() {
     (state) => state.setTrackAutomationMode,
   );
 
-  const [requestedTargetType, setTargetType] =
-    useState<AutomationTargetType>('track-volume');
+  const key = useStore(s => s.editor.automationKey);
+  const open = useStore(s => s.openAutomationTarget);
   const [snapBeats, setSnapBeats] = useState(DEFAULT_SNAP_BEATS);
   const [selectedPointId, setSelectedPointId] = useState<string | null>(null);
   const [curvePreview, setCurvePreview] = useState<number | null>(null);
@@ -204,29 +202,17 @@ export function AutomationLaneEditor() {
   const effectiveMasterId = effectiveMasterTrackId(project);
   const isEffectiveMaster =
     selectedTrack?.type === 'master' && selectedTrack.id === effectiveMasterId;
-  const supportedTargetTypes = selectedTrack === null
-    ? []
-    : automationTargetTypesForTrack(project, selectedTrack.id);
-  const targetType = resolveAutomationTargetType(
-    requestedTargetType,
-    supportedTargetTypes,
-  );
-  const targetPresentation = automationTargetPresentation(
-    targetType,
-    isEffectiveMaster,
-  );
-  const lane =
-    selectedTrack === null
-      ? null
-      : project.automationLanes.find(
-          (candidate) =>
-            candidate.target.trackId === selectedTrack.id
-            && candidate.target.type === targetType,
-        ) ?? null;
-  const baseValue =
-    selectedTrack === null
-      ? targetPresentation.min
-      : automationBaseValue(selectedTrack, { type: targetType, trackId: selectedTrack.id });
+  const targets = selectedTrack ? automationTargetsForTrack(project, selectedTrack.id) : [];
+  const target = targets.find(t => automationTargetKey(t) === key) ?? targets[0];
+  const tempo = target?.type === 'tempo';
+  const targetType = !target || target.type === 'tempo' ? 'track-volume' : target.type;
+  const extended = target && isV14ReadTarget(target);
+  const picker: typeof targets = targets.filter(t => t.type === 'track-send-level' || t.type === 'track-insert-param');
+  const targetPresentation = automationTargetPresentation(targetType, isEffectiveMaster);
+  const lane = target && !tempo ? automationLaneForTarget(project.automationLanes, target) : null;
+  const baseValue = selectedTrack && target ? automationBaseValue(selectedTrack, target, project.audioRouting) : 0;
+  const effect = target?.type === 'track-insert-param' && selectedTrack?.effects.find(e => e.id === target.effectId);
+  const send = target?.type === 'track-send-level' && project.audioRouting.sends.find(s => s.id === target.sendId);
   const disabled =
     projectOperationBusy || audioRecordingOperationId !== null;
   const globalReadEnabled = project.automationReadState.globalEnabled;
@@ -239,8 +225,8 @@ export function AutomationLaneEditor() {
   const selectedTrackWriting = selectedTrack === null
     ? false
     : automationRecording.writingTrackIds.includes(selectedTrack.id);
-  const selectedTrackArmed =
-    selectedTrackMode !== 'read' && !selectedTrackWriting;
+  const selectedTrackArmed = selectedTrackMode !== 'read' && !selectedTrackWriting;
+  const status = selectedTrackWriting ? 'writing' : selectedTrackArmed ? 'armed' : 'read';
   const lengthBeats = Math.max(0, project.lengthBeats);
   const canvasWidth = Math.max(
     AUTOMATION_LANE_MIN_WIDTH,
@@ -310,16 +296,15 @@ export function AutomationLaneEditor() {
   );
 
   useEffect(() => {
-    if (selectedTrack?.type === 'master') {
-      setTargetType('track-volume');
-    }
+    setCurvePreview(null);
+    setFocusTarget(null);
     setSelectedPointId(null);
     setDraft(null);
     setDragPreview(null);
     setNotice(null);
     setClearConfirmationOpen(false);
     setWriteConfirmationOpen(false);
-  }, [selectedTrack?.type, selectedTrackId]);
+  }, [key, selectedTrackId, project.id]);
 
   // Escape during a point drag cancels it: the preview is dropped and the
   // later pointerup commits nothing.
@@ -401,14 +386,16 @@ export function AutomationLaneEditor() {
     const observer = new ResizeObserver(measure);
     observer.observe(element);
     return () => observer.disconnect();
-  }, [canvasWidth]);
+  }, [canvasWidth, tempo]);
 
   const commandFailed = (
     result: Readonly<{ ok: false; code: Parameters<typeof studioAutomationErrorMessage>[0] }>,
   ): void => {
     setNotice({
       kind: 'error',
-      message: result.code === 'invalid-value' && targetType === 'track-filter-cutoff'
+      message: result.code === 'invalid-value' && extended
+        ? targetPresentation.displayLabel + ' の範囲は' + targetPresentation.displayMin + '〜' + targetPresentation.displayMax + 'です。'
+        : result.code === 'invalid-value' && targetType === 'track-filter-cutoff'
         ? '明るさの値が範囲外です。0に近い値を入力してください（目安は−3.32〜+3.32オクターブ）。'
         : studioAutomationErrorMessage(result.code),
     });
@@ -430,7 +417,7 @@ export function AutomationLaneEditor() {
   const setMode = (mode: AutomationWriteMode): void => {
     if (
       selectedTrack === null
-      || supportedTargetTypes.length === 0
+      || targets.length === 0
       || disabled
     ) {
       return;
@@ -470,11 +457,7 @@ export function AutomationLaneEditor() {
       });
       return;
     }
-    const target: AutomationTarget = {
-      type: targetType,
-      trackId: selectedTrack.id,
-    };
-    if (!isSupportedAutomationTarget(project, target)) return;
+    if (!target || tempo) return;
     const result = addStudioAutomationPoint(target, {
       beat: snappedBeat,
       value: clampAutomationValue(value, targetType),
@@ -828,28 +811,30 @@ export function AutomationLaneEditor() {
           role="group"
           aria-label="オートメーション対象"
         >
-          {supportedTargetTypes.map(
-            (type) => (
-              <button
-                type="button"
-                key={type}
-                className={targetType === type ? 'is-active' : ''}
-                aria-pressed={targetType === type}
-                disabled={disabled}
-                onClick={() => {
-                  setTargetType(type);
-                  setSelectedPointId(null);
-                  setDraft(null);
-                  setNotice(null);
-                  setClearConfirmationOpen(false);
-                }}
-              >
-                {automationTargetPresentation(type, isEffectiveMaster).shortLabel}
-              </button>
-            ),
-          )}
+          {targets.filter(t => !picker.includes(t)).map(t => (
+            <button type="button" key={t.type} className={target === t ? 'is-active' : ''}
+              aria-pressed={target === t} disabled={disabled} onClick={() => open(t)}>
+              {automationTargetLabel(project, t)}
+            </button>
+          ))}
+          {picker.length > 0 && <select aria-label="センド・エフェクト" disabled={disabled}
+            value={target ? picker.indexOf(target) : -1} onChange={e => open(picker[Number(e.currentTarget.value)]!)}>
+            <option disabled value={-1}>センド・エフェクト</option>
+            {picker.map((t, i) => <option key={automationTargetKey(t)} value={i}>{automationTargetLabel(project, t)}</option>)}
+          </select>}
         </div>
       </header>
+      {tempo ? <div className="automation-lane__toolbar">
+        <p>曲の速さはテンポマップで編集します。</p>
+        <button type="button" disabled={disabled} onClick={() => {
+          useStore.getState().setActiveView('tempoMap');
+          requestAnimationFrame(() => document.getElementById(editorTabId('tempoMap'))?.focus());
+        }}>テンポマップを開く</button>
+      </div> : <>
+      {send && !send.enabled && <p>センドをオンにすると反映されます。</p>}
+      {effect && !effect.enabled && <p>エフェクトをオンにすると反映されます。</p>}
+      {effect && target?.type === 'track-insert-param' && target.param === 'delayTime' && !!effect.params.tempoSync &&
+        <p>「秒指定」にすると、このレーンが反映されます。</p>}
       {targetType === 'track-filter-cutoff' && (
         <p>音の明るさを時間に合わせて変えます。0は元の音色、プラスは明るく、マイナスはやわらかくなります。</p>
       )}
@@ -863,53 +848,31 @@ export function AutomationLaneEditor() {
           role="group"
           aria-label="Read設定"
         >
-          <button
-            type="button"
-            className={globalReadEnabled ? 'is-active' : ''}
-            aria-pressed={globalReadEnabled}
-            disabled={disabled}
-            onClick={() => {
-              const result = setStudioGlobalAutomationReadEnabled(
-                !globalReadEnabled,
-              );
-              if (!result.ok) {
-                commandFailed(result);
-                return;
-              }
-              setReadNotice(
-                'Global',
-                !globalReadEnabled,
-                result.playbackStopped,
-              );
-            }}
-          >
-            Global Read: {globalReadEnabled ? 'オン' : 'オフ'}
-          </button>
-          <button
-            type="button"
-            className={trackReadEnabled ? 'is-active' : ''}
-            aria-pressed={trackReadEnabled}
-            disabled={disabled}
-            onClick={() => {
-              const result = setStudioTrackAutomationReadEnabled(
-                selectedTrack.id,
-                !trackReadEnabled,
-              );
-              if (!result.ok) {
-                commandFailed(result);
-                return;
-              }
-              setReadNotice(
-                isEffectiveMaster ? 'Master' : 'Track',
-                !trackReadEnabled,
-                result.playbackStopped,
-              );
-            }}
-          >
-            {isEffectiveMaster ? 'Master' : 'Track'} Read: {trackReadEnabled ? 'オン' : 'オフ'}
-          </button>
+          {(['Global', isEffectiveMaster ? 'Master' : 'Track'] as const).map(scope => {
+            const global = scope === 'Global';
+            const enabled = global ? globalReadEnabled : trackReadEnabled;
+            return (
+              <button
+                key={scope}
+                type="button"
+                className={enabled ? 'is-active' : ''}
+                aria-pressed={enabled}
+                disabled={disabled}
+                onClick={() => {
+                  const result = global
+                    ? setStudioGlobalAutomationReadEnabled(!enabled)
+                    : setStudioTrackAutomationReadEnabled(selectedTrack.id, !enabled);
+                  if (!result.ok) commandFailed(result);
+                  else setReadNotice(scope, !enabled, result.playbackStopped);
+                }}
+              >
+                {scope} Read: {enabled ? 'オン' : 'オフ'}
+              </button>
+            );
+          })}
         </div>
 
+        {extended ? <p>点を置いて変化を作ります。ミキサー操作の記録は音量とパンで使えます。</p> : <>
         <div
           className="automation-lane__mode-selector"
           role="radiogroup"
@@ -938,22 +901,10 @@ export function AutomationLaneEditor() {
         </div>
 
         <p
-          className={`automation-lane__write-status${
-            selectedTrackWriting
-              ? ' is-writing'
-              : selectedTrackArmed
-                ? ' is-armed'
-                : ' is-read'
-          }`}
+          className={`automation-lane__write-status is-${status}`}
           role="status"
           aria-live="polite"
-          data-automation-write-status={
-            selectedTrackWriting
-              ? 'writing'
-              : selectedTrackArmed
-                ? 'armed'
-                : 'read'
-          }
+          data-automation-write-status={status}
         >
           <strong>
             {selectedTrackWriting
@@ -964,7 +915,7 @@ export function AutomationLaneEditor() {
           </strong>
           {' — '}
           {automationModeLabel(selectedTrackMode)}
-        </p>
+        </p></>}
       </div>
 
       {automationRecording.passActive && automationRecording.status ? (
@@ -1207,7 +1158,7 @@ export function AutomationLaneEditor() {
           ref={timelineRef}
           className="automation-lane__timeline"
           role="group"
-          aria-label={`${targetPresentation.label}オートメーションレーン`}
+          aria-label={`${extended ? automationTargetLabel(project, target) : targetPresentation.label}オートメーションレーン`}
           aria-describedby="automation-lane-help automation-lane-read-description"
           tabIndex={lane?.points.length ? -1 : 0}
           style={{
@@ -1567,6 +1518,7 @@ export function AutomationLaneEditor() {
             ? 'Bypass中も点の変更は保存されますが、再生とWAV書き出しではトラックの現在の基準値を使います。'
             : '変更内容はプロジェクトに保存され、再生とWAV書き出しに反映されます。')}
       </p>
+      </>}
     </section>
   );
 }

@@ -138,11 +138,7 @@ export function applyAudioParam(
   } catch {
     // The immediate assignment below remains authoritative for new graphs.
   }
-  if (typeof candidate.setValueAtTime === 'function') {
-    candidate.setValueAtTime(value, safeWhen);
-  } else {
-    param.value = value;
-  }
+  scheduleAudioParam(param, value, safeWhen, 'hold');
 }
 
 export function applyMasterMix(
@@ -154,4 +150,20 @@ export function applyMasterMix(
   const mix = resolveMasterMix(tracks);
   applyAudioParam(master.gain, mix.gain, when, mode);
   return mix;
+}
+
+export function scheduleAudioParam(param: AudioParam, value: number, when: number, interpolation: 'hold' | 'linear') {
+  if (interpolation === 'linear' && typeof param.linearRampToValueAtTime === 'function') {
+    param.linearRampToValueAtTime(value, when);
+  } else if (typeof param.setValueAtTime === 'function') param.setValueAtTime(value, when);
+  else param.value = value;
+}
+
+export function rampFromCurrent(param: AudioParam, value: number, when: number, duration: number) {
+  if (typeof param.cancelAndHoldAtTime === 'function') param.cancelAndHoldAtTime(when);
+  else {
+    param.cancelScheduledValues?.(when);
+    param.setValueAtTime?.(param.value, when);
+  }
+  scheduleAudioParam(param, value, when + duration, duration > 0 ? 'linear' : 'hold');
 }
