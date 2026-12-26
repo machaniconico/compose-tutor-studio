@@ -1,4 +1,4 @@
-import { effectiveMasterTrackId } from '@cts/project-model';
+import { effectiveMasterTrackId, automationParameterGroup, type AutomationParameterGroup } from '@cts/project-model';
 import type { InsertLanes } from './effects';
 import { normalizeEffectConfig } from './effects';
 import { clampVolume, scheduleAudioParam } from './mixState';
@@ -23,7 +23,10 @@ export type AutomationCommand = Readonly<{
 export function isAutomationReadEnabled(
   readState: AutomationReadState,
   lane: AutomationLane,
+  suspended?: readonly AutomationParameterGroup[] | ReadonlySet<AutomationParameterGroup>,
 ): boolean {
+  const group = automationParameterGroup(lane.target);
+  if (suspended && group && ('has' in suspended ? suspended.has(group) : suspended.includes(group))) return false;
   return (isPlaybackTarget(lane.target) || isV14ReadTarget(lane.target))
     && readState.globalEnabled
     && !readState.disabledTrackIds.includes(lane.target.trackId)
@@ -359,14 +362,14 @@ export function automationLaneForTarget(lanes: readonly AutomationLane[], target
   return lanes.find(l => automationTargetKey(l.target) === key) ?? null;
 }
 
-export type AutomationParamWriter = (value: number, when: number, interpolation: 'hold' | 'linear') => void;
+export type AutomationParamWriter<T = 'hold' | 'linear' | number> = (value: number, when: number, interpolation: T) => void;
 export type AutomationScheduleWindow = {
   startBeat: number; endBeat: number; includeEnd: boolean; loop: LoopRegion | null;
   tempoChangeBeats: readonly number[]; sourceTempo: TempoSource; transportTempo: TempoSource;
   anchorBeat: number; anchorTime: number;
 };
 
-export function scheduleAutomationWindow(lane: AutomationLane, baseValue: number, w: AutomationScheduleWindow, write: AutomationParamWriter) {
+export function scheduleAutomationWindow(lane: AutomationLane, baseValue: number, w: AutomationScheduleWindow, write: AutomationParamWriter<AutomationCommand['interpolation']>) {
   for (const c of automationCommandsInWindow(lane, baseValue, w.startBeat, w.endBeat, w.loop,
     w.includeEnd, w.tempoChangeBeats, w.sourceTempo)) {
     write(c.value, beatToTime(c.beat, w.transportTempo, w.anchorBeat, w.anchorTime), c.interpolation);

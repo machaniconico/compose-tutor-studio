@@ -10,6 +10,7 @@ import {
 import {
   automationTargetsForTrack, automationTargetKey,
   effectiveMasterTrackId,
+  AUTOMATION_PARAMETER_GROUPS,
   type AutomationInterpolation,
   type AutomationPoint,
   type AutomationWriteMode,
@@ -24,10 +25,11 @@ import {
   setStudioGlobalAutomationReadEnabled,
   setStudioTrackAutomationReadEnabled,
   studioAutomationErrorMessage,
+  fillStudioAutomationLane,
   trimStudioAutomationLane,
   updateStudioAutomationPoint,
 } from '../../state/automationActions';
-import { useStore } from '../../state/store';
+import { useStore, isExactLoopRangeValid } from '../../state/store';
 import { canHandleShortcut, matchShortcut } from '../common/keymap';
 import { FeatureHint } from '../common/FeatureHint';
 import {
@@ -178,6 +180,7 @@ export function AutomationLaneEditor() {
   const [selectedPointId, setSelectedPointId] = useState<string | null>(null);
   const [curvePreview, setCurvePreview] = useState<number | null>(null);
   const [draft, setDraft] = useState<PointDraft | null>(null);
+  const [fill, setFill] = useState(false);
   const [notice, setNotice] = useState<Notice | null>(null);
   const [dragPreview, setDragPreview] = useState<DragPreview | null>(null);
   const [focusTarget, setFocusTarget] = useState<string | 'add' | null>(null);
@@ -824,6 +827,17 @@ export function AutomationLaneEditor() {
           </select>}
         </div>
       </header>
+      <div className="automation-lane__toolbar" role="group" aria-label="再生中だけ変化を止める">
+        <strong>再生中だけ変化を止める</strong>
+        {AUTOMATION_PARAMETER_GROUPS.map((group, i) => {
+          const paused = automationRecording.suspendedGroups.includes(group);
+          const name = ['音量', 'パン', '明るさ', 'センド', 'エフェクト'][i];
+          return <button key={group} type="button" aria-pressed={paused} aria-label={name}
+            onClick={() => useStore.getState().setAutomationGroupSuspended(group, !paused)}>
+            {name} {paused && <span className="badge">一時停止中</span>}
+          </button>;
+        })}
+      </div>
       {tempo ? <div className="automation-lane__toolbar">
         <p>曲の速さはテンポマップで編集します。</p>
         <button type="button" disabled={disabled} onClick={() => {
@@ -900,6 +914,10 @@ export function AutomationLaneEditor() {
           ))}
         </div>
 
+        <button type="button" className={automationRecording.crossoverEnabled ? 'is-active' : ''} aria-pressed={automationRecording.crossoverEnabled}
+          onClick={() => useStore.getState().setAutomationCrossoverEnabled(!automationRecording.crossoverEnabled)}>
+          カーブに合わせて記録
+        </button>
         <p
           className={`automation-lane__write-status is-${status}`}
           role="status"
@@ -1040,6 +1058,8 @@ export function AutomationLaneEditor() {
             全体を {direction < 0 ? '−' : '＋'}{trimAmount}{trimUnit}
           </button>
         ))}
+        <button type="button" disabled={disabled || automationRecording.passActive}
+          aria-expanded={fill} onClick={() => setFill(!fill)}>一定値で塗る</button>
         <button
           ref={clearLaneButtonRef}
           type="button"
@@ -1060,6 +1080,50 @@ export function AutomationLaneEditor() {
           基準値 {formatAutomationValue(baseValue, targetType)}
         </span>
       </div>
+
+      {fill && target && <form className="automation-lane__toolbar" key={automationTargetKey(target)}
+        noValidate onSubmit={event => {
+          event.preventDefault();
+          const form = event.currentTarget;
+          const mode = (event.nativeEvent as SubmitEvent).submitter?.getAttribute('value');
+          const field = (name: string) => form.elements.namedItem(name) as HTMLInputElement;
+          const t = useStore.getState().transport;
+          const loop = mode === '1';
+          const startBeat = loop ? t.loopStartBeat : mode === '2' ? t.positionBeat : field('start').valueAsNumber;
+          const endBeat = loop ? t.loopEndBeat : mode === '2' ? lengthBeats : field('end').valueAsNumber;
+          if (loop && !(t.loopEnabled && isExactLoopRangeValid(startBeat, endBeat, lengthBeats))) {
+            setNotice({ kind: 'error', message: 'ループ範囲を決めてループをオンにしてください。' });
+            return;
+          }
+          const input = field('level');
+          const value = input.value || input.validity.badInput ? automationDisplayValueToModel(input.valueAsNumber, targetType)
+            : lane ? automationValueAt(lane, baseValue, startBeat) : baseValue;
+          const result = fillStudioAutomationLane({ target, startBeat, endBeat, value });
+          if (!result.ok) {
+            commandFailed(result);
+            (result.code === 'invalid-value' ? input : field('start')).focus();
+            return;
+          }
+          const point = automationLaneForTarget(useStore.getState().project.automationLanes, target)
+            ?.points.find(p => p.beat === startBeat);
+          if (point) {
+            setSelectedPointId(point.id);
+            setFocusTarget(point.id);
+          }
+          setNotice({ kind: 'status', message: result.changed
+            ? '一定値で塗りました。' + stoppedSuffix(result.playbackStopped) : 'すでに同じ値です。' });
+        }}>
+        <label>塗る値 {targetPresentation.displayLabel}（空欄なら開始位置の値）
+          <input name="level" type="number" step="any" /></label>
+        {/* Enter activates the first submit button. Keep the custom range first. */}
+        {['指定範囲を', 'ループ範囲を', '末尾まで'].map((label, i) => <div className="automation-lane__toolbar" key={label}>
+          {i === 0 && <>
+            <label>開始（拍）<input name="start" type="number" step="any" /></label>
+            <label>終了（拍）<input name="end" type="number" step="any" /></label>
+          </>}
+          <button disabled={disabled || automationRecording.passActive} value={i}>{label}一定値で塗る</button>
+        </div>)}
+      </form>}
 
       <div
         className={`automation-lane__read-mode${

@@ -169,10 +169,10 @@ function codecFailure(
   }
 }
 
-function runMutation(
+function runMutation<T extends AutomationReadMutationResult = AutomationMutationResult>(
   project: Project,
-  build: () => AutomationMutationResult,
-): AutomationMutationResult {
+  build: () => T,
+): T | AutomationMutationFailure {
   try {
     const inputFailure = codecFailure(project, 'project-not-adoptable');
     if (inputFailure) return inputFailure;
@@ -184,27 +184,12 @@ function runMutation(
   }
 }
 
-function runReadMutation(
-  project: Project,
-  build: () => AutomationReadMutationResult,
-): AutomationReadMutationResult {
-  try {
-    const inputFailure = codecFailure(project, 'project-not-adoptable');
-    if (inputFailure) return inputFailure;
-    const built = build();
-    if (!built.ok || !built.changed) return built;
-    return codecFailure(built.project, 'invalid-automation') ?? built;
-  } catch {
-    return failure('unexpected', 'The automation Read change could not be completed safely.');
-  }
-}
-
 /** Set the project-wide automation Read gate without touching any curve. */
 export function setGlobalAutomationReadEnabled(
   project: Project,
   enabled: boolean,
 ): AutomationReadMutationResult {
-  return runReadMutation(project, () => {
+  return runMutation<AutomationReadMutationResult>(project, () => {
     if (typeof enabled !== 'boolean') {
       return failure('invalid-read-enabled', 'Global automation Read state must be a boolean.');
     }
@@ -231,7 +216,7 @@ export function setTrackAutomationReadEnabled(
   trackId: string,
   enabled: boolean,
 ): AutomationReadMutationResult {
-  return runReadMutation(project, () => {
+  return runMutation<AutomationReadMutationResult>(project, () => {
     const track = project.tracks.find((candidate) => candidate.id === trackId);
     if (!track) return failure('track-not-found', `Track not found: ${String(trackId)}`);
     if (automationTargetTypesForTrack(project, track.id).length === 0) {
@@ -523,6 +508,54 @@ export function addAutomationPoint(
       automationLanes: project.automationLanes.map((lane) =>
         lane.id === currentLane.id ? nextLane : lane),
     }, target.trackId, currentLane.id, true, point.id);
+  });
+}
+
+export type FillAutomationLaneInput = Readonly<{
+  target: AutomationTarget;
+  startBeat: number;
+  endBeat: number;
+  value: number;
+}>;
+
+export function fillAutomationLane(
+  project: Project, input: FillAutomationLaneInput, options: Pick<AddAutomationPointOptions, 'idFactory'> = {},
+): AutomationMutationResult {
+  return runMutation(project, () => {
+    const checked = validateTarget(project, input?.target);
+    if (!checked.ok) return checked.result;
+    const { target, startBeat, endBeat, value } = input;
+    const invalid = validateBeat(project, startBeat) ?? validateBeat(project, endBeat) ?? validateValue(target, value);
+    if (invalid) return invalid;
+    if (startBeat > endBeat) return failure('invalid-beat', 'Fill starts after its end.');
+    const lanes = project.automationLanes;
+    const lane = lanes.find(l => sameTarget(l.target, target));
+    if (!lane && lanes.length >= MAX_AUTOMATION_LANES) return failure('lane-limit', 'Too many lanes.');
+    const old = lane?.points ?? [];
+    const points = old.filter(p => p.beat < startBeat || p.beat > endBeat);
+    const beats = startBeat === endBeat ? [endBeat] : [startBeat, endBeat];
+    if (points.length + beats.length > MAX_AUTOMATION_POINTS_PER_LANE) {
+      return failure('point-limit', 'Too many points.');
+    }
+    const ids = collectProjectEntityIds(project);
+    const allocate = (kind: 'lane' | 'point') => allocateId(kind, undefined, options.idFactory ?? defaultIdFactory, ids);
+    const id = lane ?? allocate('lane');
+    if ('ok' in id && !id.ok) return id.result;
+    for (const beat of beats) {
+      const existing = old.find(p => p.beat === beat);
+      const point = existing ?? allocate('point');
+      if ('ok' in point && !point.ok) return point.result;
+      points.push(existing && beat === endBeat ? { ...existing, value }
+        : { id: point.id, beat, value, interpolation: 'hold' });
+    }
+    points.sort((a, b) => a.beat - b.beat);
+    if (lane && points.length === old.length && points.every((p, i) => {
+      const prior = old[i]!;
+      return p.id === prior.id && p.value === prior.value && p.interpolation === prior.interpolation && p.curve === prior.curve;
+    })) return success(project, target.trackId, lane.id, false);
+    const next = { id: id.id, bypassed: lane?.bypassed ?? false, target: { ...target }, points };
+    return success({ ...project, automationLanes: lane ? lanes.map(l => l === lane ? next : l) : [...lanes, next] },
+      target.trackId, next.id, true);
   });
 }
 

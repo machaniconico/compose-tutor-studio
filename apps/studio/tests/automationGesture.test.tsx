@@ -1,15 +1,21 @@
+// @vitest-environment jsdom
+import { cleanup, fireEvent, render } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { AutomationLaneEditor } from '../src/features/automation/AutomationLaneEditor';
+import { useStore } from '../src/state/store';
 import { createEmptyProject } from '@cts/project-model';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   automationDisplayValue,
   createAutomationGestureAdapter,
   resolveAutomationGestureDisplayValue,
   shouldFollowAutomationRead,
+  useAutomationGesture,
   type AutomationGestureAdapterOptions,
   type GestureToken,
 } from '../src/features/automation/useAutomationGesture';
 
-function fixture(capturing = true) {
+function fixture(capturing = true, pointerCaptureAvailable = false) {
   let shouldCapture = capturing;
   const calls = {
     scalar: vi.fn(),
@@ -20,6 +26,7 @@ function fixture(capturing = true) {
   let pointer: GestureToken | null = null;
   const options: AutomationGestureAdapterOptions = {
     shouldCapture: () => shouldCapture,
+    pointerCaptureAvailable: () => pointerCaptureAvailable,
     setScalar: calls.scalar,
     beginCapture: calls.begin,
     updateCapture: calls.update,
@@ -172,5 +179,66 @@ describe('shared automation gesture adapter', () => {
     expect(adapter.begin(fresh, 1)).toBe(true);
     expect(adapter.change(fresh, 1.25)).toBe(true);
     expect(calls.scalar.mock.calls).toEqual([[1.25]]);
+  });
+});
+
+it('routes a pointer through pass ownership without starting a scalar drag', () => {
+  const { adapter, calls } = fixture(true, true);
+  const token = { kind: 'pointer', pointerId: 2 } as const;
+  expect(adapter.begin(token, 0.4)).toBe(true);
+  expect(adapter.change(token, 0.5)).toBe(true);
+  expect(adapter.finish(token)).toBe(true);
+  expect(adapter.finish(token)).toBe(false);
+  expect(calls.begin).toHaveBeenCalledWith(0.4);
+  expect(calls.update).toHaveBeenCalledWith(0.5);
+  expect(calls.end).toHaveBeenCalledOnce();
+  expect(calls.scalar).not.toHaveBeenCalled();
+});
+
+describe('automation input gestures', () => {
+  const state = useStore.getState;
+  const track = state().project.tracks.find(t => t.type !== 'master')!;
+
+  afterEach(() => {
+    cleanup();
+    state().stop();
+    useStore.setState(useStore.getInitialState());
+  });
+
+  it.each(['開始', '終了'])('fills only the typed range on Enter in %s', async field => {
+    state().selectTrack(track.id);
+    const user = userEvent.setup();
+    const view = render(<AutomationLaneEditor />);
+    await user.click(view.getByRole('button', { name: '一定値で塗る' }));
+    await user.type(view.getByLabelText(/塗る値/), '33');
+    await user.type(view.getByLabelText('開始（拍）'), '4');
+    await user.type(view.getByLabelText('終了（拍）'), '8');
+    await user.click(view.getByLabelText(field + '（拍）'));
+    await user.keyboard('{Enter}');
+    expect(state().project.automationLanes[0]?.points.map(p => p.beat)).toEqual([4, 8]);
+  });
+
+  it('releases a standalone Touch change before blur', () => {
+    const target = { trackId: track.id, type: 'track-volume' } as const;
+    function Fader() {
+      const { displayValue, ...events } = useAutomationGesture({
+        trackId: track.id, targetType: target.type, scalarValue: track.volume, setScalar: vi.fn(),
+      });
+      return <input type="range" max="2" step="0.01" value={displayValue} {...events} />;
+    }
+    const graph = {
+      beginOverride: vi.fn(), updateOverride: vi.fn(), releaseTouchOverride: vi.fn(), resumeOverride: vi.fn(),
+    };
+    state().setTrackAutomationMode(track.id, 'touch');
+    state().play();
+    const request = state().transport.playbackRequestId;
+    expect(state().attachAutomationPlaybackRuntime(request, () => 2, graph)).toBe(true);
+    state().confirmPlaybackStarted(request);
+    const slider = render(<Fader />).getByRole('slider');
+    slider.focus();
+    fireEvent.change(slider, { target: { value: '0.33' } });
+    expect(graph.beginOverride).toHaveBeenCalled();
+    expect(graph.releaseTouchOverride).toHaveBeenCalledWith(target, 2);
+    expect(state().automationRecording.overrideValues).toEqual({});
   });
 });

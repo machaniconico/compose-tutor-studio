@@ -1,6 +1,8 @@
 // Pure runtime automation-pass capture and atomic Project finalization.
 // UI gesture ownership, transport clocks, CAS/history, and persistence stay outside.
 
+import { collectProjectEntityIds } from './ids';
+import { evaluateAutomationCurve } from './automation-mutations';
 import {
   encodeProjectJson,
   MAX_PROJECT_STRING_LENGTH,
@@ -24,7 +26,7 @@ import {
   MAX_AUTOMATION_POINTS_PER_LANE,
 } from './validation';
 import {
-  automationTargetTypesForTrack,
+  automationTargetTypesForTrack, automationParameterGroup, automationValueRange, type AutomationParameterGroup,
   isSupportedAutomationTarget,
 } from './automation-targets';
 
@@ -98,6 +100,7 @@ export type AutomationTrackWriteMode = Readonly<{
 
 export type BeginAutomationPassInput = Readonly<{
   startBeat: number;
+  suspendedGroups?: Iterable<AutomationParameterGroup>;
   trackId?: string;
   mode?: AutomationWriteMode;
   tracks?: readonly AutomationTrackWriteMode[];
@@ -110,6 +113,7 @@ export type AutomationPassTargetInput = Readonly<{
 }>;
 
 export type AutomationPassReleaseInput = Readonly<{
+  rightBeat?: number;
   target: AutomationTarget;
   beat: number;
 }>;
@@ -150,6 +154,7 @@ export type AutomationPass = Readonly<{
   sourceFingerprint: string;
   startBeat: number;
   tracks: readonly AutomationTrackWriteMode[];
+  suspendedGroups: readonly AutomationParameterGroup[];
   captures: readonly TargetCapture[];
 }>;
 
@@ -284,6 +289,7 @@ function createPass(
   startBeat: number,
   tracks: readonly AutomationTrackWriteMode[],
   captures: readonly TargetCapture[],
+  suspendedGroups: readonly AutomationParameterGroup[],
 ): AutomationPass {
   return Object.freeze({
     [AUTOMATION_PASS_BRAND]: true as const,
@@ -292,6 +298,7 @@ function createPass(
     sourceFingerprint,
     startBeat,
     tracks: Object.freeze(tracks.map((track) => Object.freeze({ ...track }))),
+    suspendedGroups,
     captures: Object.freeze(captures.map(freezeCapture)),
   });
 }
@@ -309,24 +316,6 @@ function inspectPass(value: unknown): AutomationRecordingFailure | null {
     return failure('invalid-pass', 'Automation recording requires an active pass.');
   }
   return null;
-}
-
-function sourceCodecFailure(project: Project): AutomationRecordingFailure | null {
-  try {
-    const encoded = encodeProjectJson(project);
-    if (encoded.ok) return null;
-    const first = encoded.error.issues[0];
-    return failure(
-      'project-not-adoptable',
-      `Project codec rejected the automation recording source.${first ? ` ${first.path}: ${first.message}` : ''}`,
-      encoded.error.issues,
-    );
-  } catch {
-    return failure(
-      'project-not-adoptable',
-      'Project codec could not safely inspect the automation recording source.',
-    );
-  }
 }
 
 function projectFingerprint(project: Project): string | AutomationRecordingFailure {
@@ -347,6 +336,12 @@ function projectFingerprint(project: Project): string | AutomationRecordingFailu
   }
 }
 
+function checkSource(pass: AutomationPass, project: Project) {
+  const current = project === pass.sourceProject ? projectFingerprint(project) : '';
+  if (typeof current !== 'string') return current;
+  return current === pass.sourceFingerprint ? null : failure('stale-project', 'Automation source changed.');
+}
+
 function deepFreeze<T>(value: T): T {
   if (typeof value !== 'object' || value === null || Object.isFrozen(value)) return value;
   for (const child of Object.values(value)) deepFreeze(child);
@@ -363,12 +358,8 @@ function validBeat(
     && beat <= project.lengthBeats;
 }
 
-function valueRange(type: AutomationRecordingTargetType): readonly [number, number] {
-  return type === 'track-volume' ? [0, 2] : [-1, 1];
-}
-
 function validValue(type: AutomationRecordingTargetType, value: unknown): value is number {
-  const [minimum, maximum] = valueRange(type);
+  const [minimum, maximum] = automationValueRange(type);
   return typeof value === 'number'
     && Number.isFinite(value)
     && value >= minimum
@@ -377,7 +368,7 @@ function validValue(type: AutomationRecordingTargetType, value: unknown): value 
 
 function locateTrack(project: Project, trackId: unknown): Track | AutomationRecordingFailure {
   if (typeof trackId !== 'string' || trackId.length === 0) {
-    return failure('invalid-track', 'Automation recording requires a non-empty Track id.');
+    return failure('invalid-track', 'Expected a valid track and mode.');
   }
   const track = project.tracks.find((candidate) => candidate.id === trackId);
   if (track === undefined) {
@@ -401,13 +392,13 @@ function normalizeTrackModes(
       ? []
       : [{ trackId: input.trackId as string, mode: input.mode as AutomationWriteMode }]);
   if (!Array.isArray(requested) || requested.length === 0) {
-    return failure('invalid-track', 'Automation recording requires at least one Track mode.');
+    return failure('invalid-track', 'Expected a valid track and mode.');
   }
   const seen = new Set<string>();
   const normalized: AutomationTrackWriteMode[] = [];
   for (const item of requested) {
     if (!isRecord(item)) {
-      return failure('invalid-track', 'Each automation Track mode must be an object.');
+      return failure('invalid-track', 'Expected a valid track and mode.');
     }
     const track = locateTrack(project, item.trackId);
     if ('ok' in track) return track;
@@ -475,8 +466,8 @@ export function beginAutomationPass(
     if (!isRecord(input)) {
       return failure('invalid-pass', 'Automation pass input must be an object.');
     }
-    const codecFailure = sourceCodecFailure(project);
-    if (codecFailure) return codecFailure;
+    const fingerprint = projectFingerprint(project);
+    if (typeof fingerprint !== 'string') return fingerprint;
     if (!validBeat(project, input.startBeat)) {
       return failure(
         'invalid-beat',
@@ -485,19 +476,19 @@ export function beginAutomationPass(
     }
     const tracks = normalizeTrackModes(project, input);
     if ('ok' in tracks) return tracks;
-    const fingerprint = projectFingerprint(project);
-    if (typeof fingerprint !== 'string') return fingerprint;
     const frozenProject = deepFreeze(JSON.parse(fingerprint) as Project);
+    const groups = Object.freeze([...(input.suspendedGroups ?? [])]);
     return transition(createPass(
       project,
       frozenProject,
       fingerprint,
       input.startBeat,
       tracks,
-      initialWriteCaptures(frozenProject, tracks, input.startBeat),
+      initialWriteCaptures(frozenProject, tracks, input.startBeat).filter(c => !groups.includes(automationParameterGroup(c.target)!)),
+      groups,
     ));
   } catch {
-    return failure('unexpected', 'The automation pass could not be started safely.');
+    return failure('unexpected', 'Automation operation failed.');
   }
 }
 
@@ -520,32 +511,13 @@ export function rebaseAutomationPass(
     if (!isRecord(input)) {
       return failure('invalid-pass', 'Automation pass rebase input must be an object.');
     }
-    if (input.expectedProject !== pass.sourceProject) {
-      return failure(
-        'stale-project',
-        'Automation pass no longer owns the expected Project.',
-      );
-    }
-    const expectedFingerprint = projectFingerprint(input.expectedProject);
-    if (typeof expectedFingerprint !== 'string') return expectedFingerprint;
-    if (expectedFingerprint !== pass.sourceFingerprint) {
-      return failure(
-        'stale-project',
-        'Automation pass source changed before the rebase compare-and-swap.',
-      );
-    }
+    const stale = checkSource(pass, input.expectedProject);
+    if (stale) return stale;
     const nextFingerprint = projectFingerprint(input.nextProject);
     if (typeof nextFingerprint !== 'string') return nextFingerprint;
 
-    const expectedCanonical = JSON.parse(expectedFingerprint) as Project;
+    const expectedCanonical = JSON.parse(pass.sourceFingerprint) as Project;
     const nextCanonical = JSON.parse(nextFingerprint) as Project;
-    if (nextCanonical.id !== expectedCanonical.id) {
-      return failure(
-        'invalid-pass',
-        'Automation pass rebase cannot change the Project id.',
-      );
-    }
-
     // Construct the only candidate shape that is legal: the exact old
     // canonical Project with root updatedAt and begin-time Read scalars copied
     // from the next generation. Full fingerprint equality below rejects every
@@ -570,20 +542,6 @@ export function rebaseAutomationPass(
         expectedCanonical,
         trackMode.trackId,
       );
-      const nextTargetTypes = automationWriteTargetTypesForTrack(
-        nextCanonical,
-        trackMode.trackId,
-      );
-      if (
-        targetTypes.length === 0
-        || targetTypes.length !== nextTargetTypes.length
-        || targetTypes.some((type, index) => type !== nextTargetTypes[index])
-      ) {
-        return failure(
-          'invalid-pass',
-          'Automation pass rebase requires every Read Track to remain unchanged.',
-        );
-      }
       for (const type of targetTypes) {
         if (scalarValue(expectedTrack, type) !== scalarValue(nextTrack, type)) {
           changedTargets.push(freezeTarget({
@@ -595,27 +553,11 @@ export function rebaseAutomationPass(
         else expectedTrack.pan = nextTrack.pan;
       }
     }
-    if (changedTargets.length === 0) {
-      return failure(
-        'invalid-pass',
-        'Automation pass rebase requires at least one Read scalar change.',
-      );
+    if (!changedTargets.length || JSON.stringify(expectedCanonical) !== nextFingerprint) {
+      return failure('invalid-pass', 'Only Read scalar edits can rebase a pass.');
     }
-    if (JSON.stringify(expectedCanonical) !== nextFingerprint) {
-      return failure(
-        'invalid-pass',
-        'Automation pass rebase contained an unrelated or non-Read mutation.',
-      );
-    }
-
     const rebasedPass: AutomationPass = Object.freeze({
-      [AUTOMATION_PASS_BRAND]: true as const,
-      sourceProject: input.nextProject,
-      frozenProject: pass.frozenProject,
-      sourceFingerprint: nextFingerprint,
-      startBeat: pass.startBeat,
-      tracks: pass.tracks,
-      captures: pass.captures,
+      ...pass, sourceProject: input.nextProject, sourceFingerprint: nextFingerprint,
     });
     return Object.freeze({
       ok: true,
@@ -623,7 +565,7 @@ export function rebaseAutomationPass(
       changedTargets: Object.freeze(changedTargets),
     });
   } catch {
-    return failure('unexpected', 'The automation pass could not be rebased safely.');
+    return failure('unexpected', 'Automation operation failed.');
   }
 }
 
@@ -634,37 +576,23 @@ function inspectTargetInput(
   target: AutomationRecordingTarget;
   mode: Exclude<AutomationWriteMode, 'read'>;
 }> | AutomationRecordingFailure {
-  if (!isRecord(input) || !isRecord(input.target)) {
-    return failure('invalid-target', 'Automation sample target must be an object.');
-  }
-  const { type, trackId } = input.target;
-  if (
-    (type !== 'track-volume' && type !== 'track-pan')
-    || typeof trackId !== 'string'
-  ) {
-    return failure('invalid-target', 'Only Track volume and pan can be recorded.');
-  }
-  if (!isSupportedAutomationTarget(pass.frozenProject, { type, trackId })) {
-    return failure(
-      'invalid-target',
-      'This automation target is not supported for the selected Track.',
-    );
+  const { type, trackId } = input?.target ?? {};
+  if ((type !== 'track-volume' && type !== 'track-pan') ||
+      !isSupportedAutomationTarget(pass.frozenProject, input.target)) {
+    return failure('invalid-target', 'Expected an owned volume or pan target.');
   }
   const trackMode = pass.tracks.find((track) => track.trackId === trackId);
   if (trackMode === undefined) {
     return failure('invalid-target', `Track is not owned by this automation pass: ${trackId}`);
   }
-  if (trackMode.mode === 'read') {
-    return failure('invalid-mode', 'Read mode does not accept automation gestures.');
+  if (trackMode.mode === 'read' || pass.suspendedGroups.includes(automationParameterGroup({ type, trackId })!)) {
+    return failure('invalid-mode', 'Target is suspended or in Read mode.');
   }
   if (!validBeat(pass.frozenProject, input.beat) || input.beat < pass.startBeat) {
-    return failure(
-      'invalid-beat',
-      'Automation samples must be ordered at or after the pass start.',
-    );
+    return failure('invalid-beat', 'Beat outside pass or out of order.');
   }
   if (!validValue(type, input.value)) {
-    const [minimum, maximum] = valueRange(type);
+    const [minimum, maximum] = automationValueRange(type);
     return failure(
       'invalid-value',
       `${type} samples must be between ${minimum} and ${maximum}.`,
@@ -684,19 +612,10 @@ function replaceCapture(
   pass: AutomationPass,
   nextCapture: TargetCapture,
 ): AutomationPass {
-  const exists = pass.captures.some((capture) => sameTarget(capture.target, nextCapture.target));
-  const captures = exists
-    ? pass.captures.map((capture) =>
-      sameTarget(capture.target, nextCapture.target) ? nextCapture : capture)
-    : [...pass.captures, nextCapture];
-  return createPass(
-    pass.sourceProject,
-    pass.frozenProject,
-    pass.sourceFingerprint,
-    pass.startBeat,
-    pass.tracks,
-    captures,
-  );
+  const captures = [...pass.captures];
+  const index = captures.findIndex(c => sameTarget(c.target, nextCapture.target));
+  captures[index < 0 ? captures.length : index] = freezeCapture(nextCapture);
+  return Object.freeze({ ...pass, captures: Object.freeze(captures) });
 }
 
 function appendSample(
@@ -721,7 +640,7 @@ export function touchAutomationPass(
       return failure('already-touching', 'The automation target is already being touched.');
     }
     if (existing !== undefined && input.beat < existing.lastEventBeat) {
-      return failure('invalid-beat', 'Automation gesture beats must be non-decreasing.');
+      return failure('invalid-beat', 'Beat outside pass or out of order.');
     }
 
     const samples = appendSample(existing?.samples ?? [], {
@@ -729,22 +648,11 @@ export function touchAutomationPass(
       value: input.value,
     });
     let regions = existing?.regions ?? [];
-    if (inspected.mode === 'touch') {
-      regions = Object.freeze([...regions, Object.freeze({
-        startBeat: input.beat,
-        endBeat: null,
-        sampleStartIndex: samples.length - 1,
-        sampleEndIndex: null,
-        returnKind: 'linear' as const,
-      })]);
-    } else if (inspected.mode === 'latch' && regions.length === 0) {
-      regions = Object.freeze([Object.freeze({
-        startBeat: input.beat,
-        endBeat: null,
-        sampleStartIndex: samples.length - 1,
-        sampleEndIndex: null,
-        returnKind: 'hold' as const,
-      })]);
+    if (!regions.some(region => region.endBeat === null)) {
+      regions = [...regions, {
+        startBeat: input.beat, endBeat: null, sampleStartIndex: samples.length - 1,
+        sampleEndIndex: null, returnKind: inspected.mode === 'touch' ? 'linear' : 'hold',
+      }];
     }
     const next: TargetCapture = {
       target: inspected.target,
@@ -761,7 +669,7 @@ export function touchAutomationPass(
     };
     return transition(replaceCapture(pass, next));
   } catch {
-    return failure('unexpected', 'The automation touch could not be captured safely.');
+    return failure('unexpected', 'Automation operation failed.');
   }
 }
 
@@ -777,10 +685,10 @@ export function sampleAutomationPass(
     if ('ok' in inspected) return inspected;
     const existing = pass.captures.find((capture) => sameTarget(capture.target, inspected.target));
     if (existing === undefined || !existing.touching) {
-      return failure('not-touching', 'Automation samples require an active touch.');
+      return failure('not-touching', 'No active touch.');
     }
     if (input.beat < existing.lastEventBeat) {
-      return failure('invalid-beat', 'Automation sample beats must be non-decreasing.');
+      return failure('invalid-beat', 'Beat outside pass or out of order.');
     }
     return transition(replaceCapture(pass, {
       ...existing,
@@ -791,7 +699,7 @@ export function sampleAutomationPass(
       lastEventBeat: input.beat,
     }));
   } catch {
-    return failure('unexpected', 'The automation sample could not be captured safely.');
+    return failure('unexpected', 'Automation operation failed.');
   }
 }
 
@@ -820,15 +728,15 @@ function curveValueAt(
     return previous.value;
   }
   const progress = Math.max(0, Math.min(1, (beat - previous.beat) / (next.beat - previous.beat)));
-  return previous.value + (next.value - previous.value) * progress;
+  return evaluateAutomationCurve(previous.value, next.value, progress, previous.curve);
 }
 
-function touchReturnBeat(project: Project, releaseBeat: number): number {
+export function automationTouchReturnBeat(project: Project, releaseBeat: number, rightBeat = project.lengthBeats): number {
   const index = compileMusicalTime(project);
-  return secondsToBeatAt(
+  return Math.min(project.lengthBeats, rightBeat, secondsToBeatAt(
     index,
     beatToSecondsAt(index, releaseBeat) + AUTOMATION_TOUCH_RETURN_SECONDS,
-  );
+  ));
 }
 
 /** End contact. Touch closes after a map-aware 100 ms return; Latch/Write keep writing. */
@@ -845,17 +753,17 @@ export function releaseAutomationPass(
       || (input.target.type !== 'track-volume' && input.target.type !== 'track-pan')
       || typeof input.target.trackId !== 'string'
     ) {
-      return failure('invalid-target', 'Automation release target must be Track volume or pan.');
+      return failure('invalid-target', 'Expected an owned volume or pan target.');
     }
     if (!validBeat(pass.frozenProject, input.beat) || input.beat < pass.startBeat) {
-      return failure('invalid-beat', 'Automation release beat is outside the pass.');
+      return failure('invalid-beat', 'Beat outside pass or out of order.');
     }
     const existing = pass.captures.find((capture) => sameTarget(capture.target, input.target));
     if (existing === undefined || !existing.touching) {
-      return failure('not-touching', 'Automation release requires an active touch.');
+      return failure('not-touching', 'No active touch.');
     }
     if (input.beat < existing.lastEventBeat) {
-      return failure('invalid-beat', 'Automation release must not precede its latest sample.');
+      return failure('invalid-beat', 'Beat outside pass or out of order.');
     }
     let samples = existing.samples;
     const latest = samples[samples.length - 1]!;
@@ -864,12 +772,9 @@ export function releaseAutomationPass(
     }
     let regions = existing.regions;
     if (existing.mode === 'touch') {
-      const returnBeat = touchReturnBeat(pass.frozenProject as Project, input.beat);
+      const returnBeat = automationTouchReturnBeat(pass.frozenProject as Project, input.beat, input.rightBeat);
       if (!validBeat(pass.frozenProject, returnBeat)) {
-        return failure(
-          'invalid-beat',
-          'The 100 ms Touch return endpoint falls outside the project timeline.',
-        );
+        return failure('invalid-beat', 'Beat outside pass or out of order.');
       }
       const openIndex = regions.findIndex((region) => region.endBeat === null);
       if (openIndex < 0) {
@@ -897,7 +802,7 @@ export function releaseAutomationPass(
       lastEventBeat: input.beat,
     }));
   } catch {
-    return failure('unexpected', 'The automation release could not be captured safely.');
+    return failure('unexpected', 'Automation operation failed.');
   }
 }
 
@@ -908,7 +813,7 @@ export function normalizeAutomationSamples(
 ): AutomationSampleReductionResult {
   try {
     if (type !== 'track-volume' && type !== 'track-pan') {
-      return failure('invalid-target', 'Only Track volume and pan samples can be normalized.');
+      return failure('invalid-target', 'Expected an owned volume or pan target.');
     }
     if (!Array.isArray(samples) || samples.length === 0) {
       return failure('invalid-pass', 'At least one automation sample is required.');
@@ -916,7 +821,7 @@ export function normalizeAutomationSamples(
     const indexed = samples.map((sample, index) => ({ sample, index }));
     for (const { sample } of indexed) {
       if (!isRecord(sample) || !Number.isFinite(sample.beat)) {
-        return failure('invalid-beat', 'Automation sample beats must be finite.');
+        return failure('invalid-beat', 'Beat outside pass or out of order.');
       }
       if (!validValue(type, sample.value)) {
         return failure('invalid-value', `Automation sample value is invalid for ${type}.`);
@@ -933,7 +838,7 @@ export function normalizeAutomationSamples(
     }
     return Object.freeze({ ok: true, samples: Object.freeze(normalized) });
   } catch {
-    return failure('unexpected', 'Automation samples could not be normalized safely.');
+    return failure('unexpected', 'Automation operation failed.');
   }
 }
 
@@ -1196,17 +1101,10 @@ function planLane(
     }
   }
 
-  plans.sort((left, right) => {
-    const leftBeat = left.kind === 'retained' ? left.point.beat : left.beat;
-    const rightBeat = right.kind === 'retained' ? right.point.beat : right.beat;
-    return leftBeat - rightBeat;
-  });
+  plans.sort((a, b) => pointPlanBeat(a) - pointPlanBeat(b));
   for (let index = 1; index < plans.length; index += 1) {
-    const previous = plans[index - 1]!;
-    const current = plans[index]!;
-    const previousBeat = previous.kind === 'retained' ? previous.point.beat : previous.beat;
-    const currentBeat = current.kind === 'retained' ? current.point.beat : current.beat;
-    if (previousBeat === currentBeat) {
+    const currentBeat = pointPlanBeat(plans[index]!);
+    if (pointPlanBeat(plans[index - 1]!) === currentBeat) {
       return failure('invalid-pass', `Automation replacement collided at beat ${currentBeat}.`);
     }
   }
@@ -1223,21 +1121,6 @@ function planLane(
     retainedPoints,
     pointPlans: plans,
   };
-}
-
-function collectProjectIds(project: Project): Set<string> {
-  const ids = new Set<string>();
-  const visit = (value: unknown): void => {
-    if (Array.isArray(value)) {
-      for (const item of value) visit(item);
-      return;
-    }
-    if (!isRecord(value)) return;
-    if (typeof value.id === 'string') ids.add(value.id);
-    for (const child of Object.values(value)) visit(child);
-  };
-  visit(project);
-  return ids;
 }
 
 function allocateId(
@@ -1280,7 +1163,7 @@ function adoptPlans(
       `A project can contain at most ${MAX_AUTOMATION_LANES} automation lanes.`,
     );
   }
-  const reserved = collectProjectIds(project);
+  const reserved = collectProjectEntityIds(project);
   const replacements = new Map<string, AutomationLane>();
   const additions: AutomationLane[] = [];
   for (const plan of plans) {
@@ -1341,25 +1224,16 @@ export function punchOutAutomationPass(
     const passFailure = inspectPass(pass);
     if (passFailure) return passFailure;
     if (!isRecord(input) || !validBeat(pass.frozenProject, input.punchOutBeat)) {
-      return failure('invalid-beat', 'Automation punch-out must be inside the project.');
+      return failure('invalid-beat', 'Beat outside pass or out of order.');
     }
     if (input.punchOutBeat < pass.startBeat) {
-      return failure('invalid-beat', 'Automation punch-out must not precede pass start.');
+      return failure('invalid-beat', 'Beat outside pass or out of order.');
     }
     if (pass.captures.some((capture) => capture.lastEventBeat > input.punchOutBeat)) {
-      return failure(
-        'invalid-beat',
-        'Automation punch-out must not precede the latest captured event.',
-      );
+      return failure('invalid-beat', 'Beat outside pass or out of order.');
     }
-    if (input.project !== pass.sourceProject) {
-      return failure('stale-project', 'Automation pass no longer owns the current Project.');
-    }
-    const fingerprint = projectFingerprint(input.project);
-    if (typeof fingerprint !== 'string') return fingerprint;
-    if (fingerprint !== pass.sourceFingerprint) {
-      return failure('stale-project', 'Automation pass source changed after capture began.');
-    }
+    const stale = checkSource(pass, input.project);
+    if (stale) return stale;
     if (
       input.idFactory !== undefined
       && typeof input.idFactory !== 'function'
@@ -1420,7 +1294,7 @@ export function punchOutAutomationPass(
         })))),
     });
   } catch {
-    return failure('unexpected', 'The automation pass could not be finalized safely.');
+    return failure('unexpected', 'Automation operation failed.');
   }
 }
 
@@ -1433,14 +1307,8 @@ export function cancelAutomationPass(
     const passFailure = inspectPass(pass);
     if (passFailure) return passFailure;
     const ownedProject = project ?? pass.sourceProject;
-    if (ownedProject !== pass.sourceProject) {
-      return failure('stale-project', 'Automation pass no longer owns the current Project.');
-    }
-    const fingerprint = projectFingerprint(ownedProject);
-    if (typeof fingerprint !== 'string') return fingerprint;
-    if (fingerprint !== pass.sourceFingerprint) {
-      return failure('stale-project', 'Automation pass source changed after capture began.');
-    }
+    const stale = checkSource(pass, ownedProject);
+    if (stale) return stale;
     return Object.freeze({
       ok: true,
       project: ownedProject,
@@ -1448,7 +1316,7 @@ export function cancelAutomationPass(
       recordedRanges: Object.freeze([]),
     });
   } catch {
-    return failure('unexpected', 'The automation pass could not be cancelled safely.');
+    return failure('unexpected', 'Automation operation failed.');
   }
 }
 
@@ -1460,3 +1328,52 @@ export const sampleAutomationRecordingPass = sampleAutomationPass;
 export const releaseAutomationRecordingPass = releaseAutomationPass;
 export const punchOutAutomationRecordingPass = punchOutAutomationPass;
 export const cancelAutomationRecordingPass = cancelAutomationPass;
+
+export function advanceAutomationCrossover(previousValue: number, value: number, curveValue: number, epsilon: number) {
+  const a = previousValue - curveValue;
+  const b = value - curveValue;
+  return previousValue !== value && (a * b < 0 || Math.min(Math.abs(a), Math.abs(b)) <= epsilon);
+}
+
+export function automationLoopPosition(unwrappedBeat: number, loop: { startBeat: number; endBeat: number }) {
+  const { startBeat, endBeat } = loop;
+  const width = endBeat - startBeat;
+  if (unwrappedBeat < endBeat || !(width > 0)) return { passIndex: 0, beat: unwrappedBeat };
+  // Compare actual locators as division may round to either adjacent pass.
+  let n = Math.floor((unwrappedBeat - endBeat) / width);
+  const locator = (i: number) => endBeat + i * width;
+  if (unwrappedBeat < locator(n)) n--;
+  else if (unwrappedBeat >= locator(n + 1)) n++;
+  return { passIndex: n + 1, beat: startBeat + (unwrappedBeat - locator(n)) };
+}
+
+export function continueAutomationPass(pass: AutomationPass, project: Project, startBeat: number): AutomationPassTransitionResult {
+  let next = beginAutomationPass(project, {
+    startBeat, suspendedGroups: pass.suspendedGroups,
+    tracks: pass.tracks.map(t => t.mode === 'write' ? { ...t, mode: 'touch' } : t),
+  });
+  for (const c of pass.captures) {
+    if (!next.ok) return next;
+    if (c.touching) next = touchAutomationPass(next.pass, { target: c.target, beat: startBeat, value: c.samples.at(-1)!.value });
+  }
+  return next;
+}
+
+export function suspendAutomationPassGroup(
+  pass: AutomationPass, group: AutomationParameterGroup, beat: number, suspended = true,
+): AutomationPassTransitionResult {
+  if (!validBeat(pass.frozenProject, beat) || beat < pass.startBeat || pass.captures.some(c => c.lastEventBeat > beat)) {
+    return failure('invalid-beat', 'Beat outside pass or out of order.');
+  }
+  const groups = pass.suspendedGroups.filter(g => g !== group);
+  if (suspended) groups.push(group);
+  const captures = pass.captures.map(c => {
+    if (!suspended || automationParameterGroup(c.target) !== group) return c;
+    return freezeCapture({ ...c, touching: false, lastEventBeat: beat,
+      regions: c.regions.map(r => r.endBeat !== null && r.endBeat <= beat ? r : {
+        ...r, endBeat: beat, sampleEndIndex: r.sampleEndIndex ?? c.samples.length, returnKind: 'hold',
+      }),
+    });
+  });
+  return transition(Object.freeze({ ...pass, suspendedGroups: Object.freeze(groups), captures: Object.freeze(captures) }));
+}

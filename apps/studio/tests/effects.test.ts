@@ -463,6 +463,12 @@ it('binds all fourteen normalized controls, preserving wet/dry complement and sy
       expect(fake.gains[i]!.gain.linearRampToValueAtTime).toHaveBeenCalledWith(0.6, 1);
       expect(fake.gains[i + 1]!.gain.linearRampToValueAtTime).toHaveBeenCalledWith(0.4, 1);
     }
+    chain.automationWriter('delay', 'mix')!(0.25, 0.5, 0.01);
+    chain.automationWriter('reverb', 'wet')!(0.25, 0.5, 0.01);
+    for (const i of [2, 7]) {
+      expect(fake.gains[i]!.gain.linearRampToValueAtTime).toHaveBeenLastCalledWith(0.75, 0.51);
+      expect(fake.gains[i + 1]!.gain.linearRampToValueAtTime).toHaveBeenLastCalledWith(0.25, 0.51);
+    }
     expect(decay.value).toBe(decayToSeconds(0.4));
     expect(fake.filters.slice(1).map(f => f.gain.value)).toEqual(Array(3).fill(eqGainToDb(0.4)));
     const c = fake.compressors[0]!;

@@ -7,6 +7,7 @@ import {
   type KeyboardEventHandler,
   type PointerEventHandler,
 } from 'react';
+import { automationParameterGroup, type AutomationParameterGroup } from '@cts/project-model';
 import type {
   TrackAutomationTarget,
   AutomationWriteMode,
@@ -39,6 +40,7 @@ export type GestureToken =
   | Readonly<{ kind: 'keyboard' | 'implicit' }>;
 
 export type AutomationGestureAdapterOptions = Readonly<{
+  pointerCaptureAvailable?: () => boolean;
   shouldCapture: () => boolean;
   setScalar: (value: number) => void;
   beginCapture: (value: number) => boolean;
@@ -54,7 +56,7 @@ export type AutomationGestureAdapterOptions = Readonly<{
 }>;
 
 export function createAutomationGestureAdapter({
-  shouldCapture,
+  shouldCapture, pointerCaptureAvailable,
   setScalar,
   beginCapture,
   updateCapture,
@@ -71,7 +73,7 @@ export function createAutomationGestureAdapter({
 
   const owns = (token: GestureToken): boolean => {
     if (gesture?.token !== token) return false;
-    if (token.kind === 'pointer' && !transaction.owns(token)) {
+    if (token.kind === 'pointer' && !gesture.capturing && !transaction.owns(token)) {
       discard(token);
       return false;
     }
@@ -81,9 +83,8 @@ export function createAutomationGestureAdapter({
   return {
     begin(token: GestureToken, value: number): boolean {
       if (retired.has(token) || gesture?.token === token) return false;
-      if (token.kind === 'pointer') {
-        // The store arbitrates every pointer begin, including attempts during
-        // a keyboard recording gesture that must show the recording notice.
+      const capture = shouldCapture() && (token.kind !== 'pointer' || pointerCaptureAvailable?.());
+      if (token.kind === 'pointer' && !capture) {
         if (!transaction.begin(token)) {
           discard(token);
           return false;
@@ -93,16 +94,18 @@ export function createAutomationGestureAdapter({
         discard(token);
         return false;
       }
-      gesture = {
-        token,
-        capturing: token.kind !== 'pointer' && shouldCapture() && beginCapture(value),
-      };
+      const capturing = !!capture && beginCapture(value);
+      if (token.kind === 'pointer' && capture && !capturing) {
+        discard(token);
+        return false;
+      }
+      gesture = { token, capturing };
       return true;
     },
 
     change(token: GestureToken, value: number): boolean {
       if (gesture?.token !== token || !owns(token) || !Number.isFinite(value)) return false;
-      if (token.kind === 'pointer') {
+      if (token.kind === 'pointer' && !gesture.capturing) {
         setScalar(value);
       } else if (shouldCapture()) {
         if (gesture.capturing) return updateCapture(value);
@@ -118,7 +121,7 @@ export function createAutomationGestureAdapter({
       if (gesture?.token !== token || !owns(token)) return false;
       const { capturing } = gesture;
       discard(token);
-      if (token.kind === 'pointer') {
+      if (token.kind === 'pointer' && !capturing) {
         if (mode === 'commit') transaction.commit(token);
         else transaction.cancel(token);
       } else if (capturing) {
@@ -151,6 +154,7 @@ export function automationDisplayValue(
   phase: 'stopped' | 'starting' | 'playing',
   beat: number,
   followReadAutomation: boolean,
+  suspended?: readonly AutomationParameterGroup[],
 ): number {
   const track = project.tracks.find((candidate) => candidate.id === target.trackId);
   const baseValue = target.type === 'track-volume'
@@ -169,7 +173,7 @@ export function automationDisplayValue(
     target.trackId,
     target.type,
   );
-  return lane && isAutomationReadEnabled(project.automationReadState, lane)
+  return lane && isAutomationReadEnabled(project.automationReadState, lane, suspended)
     ? automationValueAt(lane, baseValue, beat)
     : baseValue;
 }
@@ -230,7 +234,7 @@ export function useAutomationGesture(input: Readonly<{
     { trackId, type: targetType },
     state.transport.phase,
     state.transport.positionBeat,
-    followLiveRead,
+    followLiveRead, state.automationRecording.suspendedGroups,
   ));
   const sharedOverrideValue = useStore((state) => {
     const value = state.automationRecording.overrideValues[
@@ -264,6 +268,7 @@ export function useAutomationGesture(input: Readonly<{
   if (adapterRef.current === null) {
     adapterRef.current = createAutomationGestureAdapter({
       shouldCapture,
+      pointerCaptureAvailable: () => useStore.getState().automationRecording.passActive,
       setScalar: (value) => latest.current.setScalar(value),
       beginCapture: (value) => {
         const current = latest.current;
@@ -332,7 +337,13 @@ export function useAutomationGesture(input: Readonly<{
       const token = activeToken.current;
       if (
         state.saveState.activationId !== previous.saveState.activationId
-        || (token?.kind === 'pointer' && !state.ownsProjectTransaction(token, token.pointerId))
+        || (token && !adapter.owns(token))
+        || (token && previous.automationRecording.passActive && (
+          !state.automationRecording.passActive
+          || state.transport.playbackRequestId !== previous.transport.playbackRequestId
+          || (state.automationRecording.suspendedGroups !== previous.automationRecording.suspendedGroups
+            && state.automationRecording.suspendedGroups.includes(automationParameterGroup(latest.current.target)!))
+        ))
       ) {
         lifecycle.clear('discard');
       }
@@ -350,7 +361,7 @@ export function useAutomationGesture(input: Readonly<{
   }, [adapter, lifecycle, trackId, targetType]);
   useEffect(() => {
     setPreviewValue(null);
-  }, [trackId, targetType, mode]);
+  }, [trackId, targetType]);
   useEffect(() => {
     if (phase !== 'playing') setPreviewValue(null);
   }, [phase]);
@@ -406,7 +417,6 @@ export function useAutomationGesture(input: Readonly<{
         rangeSource.current = current;
         return;
       }
-      if (current?.kind === 'implicit') lifecycle.clear();
       const token = { kind: 'keyboard' } as const;
       if (adapter.begin(token, event.currentTarget.valueAsNumber)) {
         activeToken.current = token;
@@ -435,14 +445,9 @@ export function useAutomationGesture(input: Readonly<{
       // change without a corresponding pointer or keyboard event.
       const implicit = { kind: 'implicit' } as const;
       if (!adapter.begin(implicit, value)) return;
-      if (shouldCapture()) {
-        activeToken.current = implicit;
-        rangeSource.current = implicit;
-        setPreviewValue(value);
-      } else {
-        adapter.change(implicit, value);
-        adapter.finish(implicit);
-      }
+      // Capture already recorded this value on begin. No matching up event will follow.
+      if (!shouldCapture()) adapter.change(implicit, value);
+      adapter.finish(implicit);
     },
     onBlur: () => lifecycle.clear(),
   };

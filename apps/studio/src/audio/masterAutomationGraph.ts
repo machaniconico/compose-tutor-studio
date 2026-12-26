@@ -40,7 +40,7 @@ export class MasterAutomationGraph {
     return this.chain.input ?? sink;
   }
 
-  schedulePan(value: number, when: number, interpolation: 'hold' | 'linear') {
+  schedulePan(value: number, when: number, interpolation: 'hold' | 'linear' | number) {
     if (this.pan) scheduleAudioParam(this.pan, value, when, interpolation);
   }
 
@@ -65,8 +65,9 @@ export class MasterAutomationGraph {
   scheduleAutomation(
     value: number,
     when: number,
-    interpolation: 'hold' | 'linear',
+    interpolation: 'hold' | 'linear' | number,
   ): void {
+    if (typeof interpolation === 'number') this.automationOverride = null;
     this.retireExpiredOverride(this.ctx.currentTime);
     const activeOverride = this.automationOverride;
     if (activeOverride !== null) {

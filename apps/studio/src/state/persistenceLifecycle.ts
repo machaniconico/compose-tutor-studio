@@ -39,7 +39,10 @@ export function registerAutomationGestureLifecycle(
   page?: EventTarget,
 ): () => void {
   const pageTarget = page ?? (typeof window === 'undefined' ? undefined : window);
-  const handleRelease = (): void => {
+  const handleRelease = (event: Event): void => {
+    // Native range changes fire on keydown. The slider owns the contact
+    // through keyup, including repeated keys across a loop boundary.
+    if (event.type === 'change' && (event.target as HTMLInputElement | null)?.type === 'range') return;
     try {
       actions.endActiveGestures();
     } catch {

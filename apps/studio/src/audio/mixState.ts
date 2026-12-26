@@ -152,7 +152,9 @@ export function applyMasterMix(
   return mix;
 }
 
-export function scheduleAudioParam(param: AudioParam, value: number, when: number, interpolation: 'hold' | 'linear') {
+export function scheduleAudioParam(param: AudioParam, value: number, when: number, interpolation: 'hold' | 'linear' | number): void {
+  // A duration replaces queued commands with a ramp from the current value.
+  if (typeof interpolation === 'number') return rampFromCurrent(param, value, when, interpolation);
   if (interpolation === 'linear' && typeof param.linearRampToValueAtTime === 'function') {
     param.linearRampToValueAtTime(value, when);
   } else if (typeof param.setValueAtTime === 'function') param.setValueAtTime(value, when);

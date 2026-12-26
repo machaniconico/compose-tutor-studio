@@ -463,3 +463,18 @@ it('resolves saved bases, complete identities and all Read gates for v14 lanes',
   }
   expect(isAutomationReadEnabled(p.automationReadState, { ...linearLane, target: { type: 'tempo', trackId: master.id } })).toBe(false);
 });
+
+it('limits live suspension to its group, preserving persisted eligibility for offline use', () => {
+  const state = createEmptyProject().automationReadState;
+  const targets: AutomationLane['target'][] = [
+    lane.target, { type: 'master-pan', trackId: 'm' }, { type: 'track-filter-cutoff', trackId: 'i' },
+    { type: 'track-send-level', trackId: 'i', sendId: 's' },
+    { type: 'track-insert-param', trackId: 'i', effectId: 'fx', param: 'cutoff' },
+  ];
+  for (const [index, group] of (['volume', 'pan', 'filter', 'send', 'insert'] as const).entries()) {
+    for (const [i, target] of targets.entries()) {
+      expect(isAutomationReadEnabled(state, { ...lane, target }, new Set([group]))).toBe(index !== i);
+      expect(isAutomationReadEnabled(state, { ...lane, target })).toBe(true);
+    }
+  }
+});

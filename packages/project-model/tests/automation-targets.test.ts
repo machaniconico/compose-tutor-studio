@@ -67,3 +67,15 @@ it('enumerates distinct sends then same-type insert instances in project order',
   ]);
   expect(automationTargetsForTrack(p, effectiveMasterTrackId(p)!).map(t => t.type)).toEqual(['track-volume', 'master-pan', 'tempo']);
 });
+
+import { automationParameterGroup } from '../src/index';
+
+it('distinguishes voice cutoff from insert filters and excludes tempo', () => {
+  const trackId = 't';
+  const targets: AutomationTarget[] = [
+    { trackId, type: 'track-volume' }, { trackId, type: 'track-pan' }, { trackId, type: 'master-pan' },
+    { trackId, type: 'track-filter-cutoff' }, { trackId, type: 'track-insert-param', effectId: 'f', param: 'cutoff' },
+    { trackId, type: 'track-send-level', sendId: 's' }, { trackId, type: 'tempo' },
+  ];
+  expect(targets.map(automationParameterGroup)).toEqual(['volume', 'pan', 'pan', 'filter', 'insert', 'send', undefined]);
+});

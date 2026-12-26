@@ -459,3 +459,25 @@ it('opens a specific insert, resets after removal, and keeps tempo navigation fr
   expect(tempo).not.toMatch(/再生位置に点を追加|Read設定|記録モード|Bypass/);
   expect(useStore.getState().project).toBe(p);
 });
+
+it('shows activation-local settings and keeps group toggles on the tempo view', async () => {
+  selectedEditableTrackId();
+  const state = useStore.getState();
+  state.setAutomationCrossoverEnabled(true);
+  state.setAutomationGroupSuspended('pan', true);
+  expect(useStore.getState().project).toBe(state.project);
+  expect(useStore.getState().past).toBe(state.past);
+  expect(useStore.getState().saveState).toBe(state.saveState);
+  syncServerSnapshot();
+  const html = renderToStaticMarkup(<AutomationLaneEditor />);
+  expect(html).toContain('一定値で塗る');
+  expect(html).toContain('aria-pressed="true">カーブに合わせて記録');
+  expect(html).toContain('一時停止中');
+  state.openAutomationTarget({ trackId: state.project.tracks.find(t => t.type === 'master')!.id, type: 'tempo' });
+  syncServerSnapshot();
+  const tempo = renderToStaticMarkup(<AutomationLaneEditor />);
+  expect(tempo).toContain('再生中だけ変化を止める');
+  expect(tempo).not.toContain('一定値で塗る');
+  expect(await state.createNewProject('リセット')).toBe(true);
+  expect(useStore.getState().automationRecording).toMatchObject({ crossoverEnabled: false, suspendedGroups: [] });
+});

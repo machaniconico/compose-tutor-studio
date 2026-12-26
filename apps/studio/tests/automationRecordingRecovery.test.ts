@@ -87,3 +87,32 @@ describe('automation recording recovery', () => {
     expect(store.getState().saveState.revision).toBe(revisionBefore);
   });
 });
+
+
+it('rejects a stale source at wrap before saving and retries at the original boundary', () => {
+  const store = createStudioStore(new MemoryProjectRepository());
+  const state = store.getState;
+  const trackId = state().project.tracks[0]!.id;
+  const target = { type: 'track-volume', trackId } as const;
+  state().setLoopRange(1, 4);
+  state().setTrackAutomationMode(trackId, 'touch');
+  state().play();
+  const request = state().transport.playbackRequestId;
+  let beat = 2;
+  state().attachAutomationPlaybackRuntime(request, () => beat, graphBridge());
+  state().confirmPlaybackStarted(request);
+  state().beginAutomationGesture(target, 0.4);
+  const before = state();
+  const title = before.project.title;
+  before.project.title = title + '!';
+  beat = 4;
+  expect(state().advanceAutomationRecordingCycle(request)).toBe(false);
+  expect(state().automationRecording.status?.code).toBe('stale-project');
+  expect(state().saveState).toBe(before.saveState);
+  expect(state().past).toBe(before.past);
+  before.project.title = title;
+  beat = 9;
+  state().stop();
+  expect(state().project.automationLanes[0]?.points.at(-1)?.beat).toBe(4);
+  expect(state().saveState.revision).toBe(before.saveState.revision + 1);
+});

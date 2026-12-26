@@ -22,7 +22,7 @@ import {
   clipContentOwnerId,
   adoptRecordedAudioPunch,
   automationTargetTypesForTrack,
-  automationTargetKey, automationTargetsForTrack,
+  automationTargetKey, automationTargetsForTrack, automationValueRange,
   isSupportedAutomationTarget,
   createEmptyProject,
   decodeProject,
@@ -45,7 +45,7 @@ import {
   type SplitClipResult,
   type ScaleName,
   type Track,
-  type AutomationTarget,
+  type AutomationParameterGroup, type AutomationTarget,
   type AutomationWriteMode,
 } from '@cts/project-model';
 import { getScalePitchClasses } from '@cts/theory-engine';
@@ -82,7 +82,7 @@ import { nativeLifecycleGate } from '../platform/nativeLifecycleGate';
 import { settleNativeCloseHandoff } from '../platform/nativeCloseHandoff';
 import {
   AutomationRecordingCoordinator,
-  type AutomationRecordingBoundary,
+  type AutomationRecordingCommit, type AutomationRecordingBoundary,
   type AutomationRecordingGraphBridge,
   type AutomationRecordingOwnership,
   type AutomationRecordingRuntimeState,
@@ -444,6 +444,9 @@ export type StoreState = {
   toggleSolo: (trackId: string) => void;
 
   // automation recording (runtime-only)
+  setAutomationGroupSuspended: (group: AutomationParameterGroup, suspended: boolean) => boolean;
+  setAutomationCrossoverEnabled: (enabled: boolean) => void;
+  advanceAutomationRecordingCycle: (requestId: number) => boolean;
   setTrackAutomationMode: (trackId: string, mode: AutomationWriteMode) => boolean;
   beginAutomationGesture: (target: AutomationTarget, value: number) => boolean;
   updateAutomationGesture: (target: AutomationTarget, value: number) => boolean;
@@ -649,7 +652,7 @@ function safeTransportPosition(positionBeat: number, projectLength: number): num
   return Math.min(projectLength, Math.max(0, positionBeat));
 }
 
-function safeLoopBounds(
+export function safeLoopBounds(
   startBeat: number,
   endBeat: number,
   projectLength: number,
@@ -666,7 +669,7 @@ function safeLoopBounds(
     : { startBeat: 0, endBeat: projectLength };
 }
 
-function isExactLoopRangeValid(
+export function isExactLoopRangeValid(
   startBeat: number,
   endBeat: number,
   projectLength: number,
@@ -2347,7 +2350,9 @@ export function createStudioStore(
   };
 
   /** Queue the exact edited snapshot, with both idle debounce and max wait. */
-  const scheduleSave = (snapshot: Project, revision: number): boolean => {
+  const scheduleSave = (snapshot: Project, revision: number,
+    publish = (saveState: ProjectSaveState) => set({ saveState }),
+  ): boolean => {
     const state = get();
     if (state.localDataErase.phase !== 'idle') return false;
     if (!coordinator.markDirty({
@@ -2376,8 +2381,7 @@ export function createStudioStore(
       }, remaining);
     }
 
-    set((state) => ({
-      saveState: {
+    publish({
         ...state.saveState,
         // A visible failure remains until a confirmed successful retry. New
         // edits update the snapshot but must not make the error disappear.
@@ -2385,8 +2389,7 @@ export function createStudioStore(
         projectId: snapshot.id,
         revision,
         protectionFailed: state.saveState.protectionFailed,
-      },
-    }));
+    });
     if (crashProtectionAvailable) {
       void protectPendingSave(state.saveState.activationId);
     }
@@ -2681,7 +2684,7 @@ export function createStudioStore(
       operationId: number;
       expectedSnapshot: Project;
     }>,
-    automationAuthorization?: AutomationRecordingOwnership,
+    automationAuthorization?: AutomationRecordingOwnership & { prepare?: Parameters<AutomationRecordingCommit>[2] },
     automationReadScalarTarget?: AutomationTarget,
     committingMidiTake = false,
     transactionToken?: object,
@@ -2795,39 +2798,45 @@ export function createStudioStore(
     const past = inTransaction
       ? get().past
       : [...get().past, current].slice(-HISTORY_CAP);
-    if (!inTransaction && !scheduleSave(stamped, get().saveState.revision + 1)) {
-      return false;
-    }
-    automationCoordinator.adoptPreparedReadScalarRebase(
-      preparedReadScalarRebase?.ok
-        ? preparedReadScalarRebase.preparation
-        : null,
-    );
-    const topologyChanged = hasPlaybackTopologyChanged(current, stamped);
-    set((state) => ({
-      project: stamped,
-      past,
-      future: inTransaction ? state.future : [],
-      editor: reconcileEditorSelection(state.editor, stamped),
-      armedAudioTrackId: reconcileArmedAudioTrackId(state.armedAudioTrackId, stamped),
-      audioWarpAuditionClipId: hasAuditionableAudioWarp(
-        stamped,
-        state.audioWarpAuditionClipId,
-      )
-        ? state.audioWarpAuditionClipId
-        : null,
-      transport: automationAuthorization || automationReadScalarTarget
-        ? state.transport
-        : transportAfterProjectChange(state.transport, topologyChanged),
-      automationRecordingCommitRequestId:
-        automationAuthorization?.playbackRequestId ?? null,
-      automationReadScalarCommit: automationReadScalarTarget
-        ? {
-            playbackRequestId: state.transport.playbackRequestId,
-            targets: [Object.freeze({ ...automationReadScalarTarget })],
-          }
-        : null,
-    }));
+    const adopt = automationAuthorization?.prepare?.(stamped);
+    if (adopt === null) return false;
+    const publish = (saveState: ProjectSaveState) => {
+      adopt?.();
+      automationCoordinator.adoptPreparedReadScalarRebase(
+        preparedReadScalarRebase?.ok
+          ? preparedReadScalarRebase.preparation
+          : null,
+      );
+      const topologyChanged = hasPlaybackTopologyChanged(current, stamped);
+      set((state) => ({
+        project: stamped,
+        saveState,
+        ...(adopt && { automationRecording: automationCoordinator.snapshot() }),
+        past,
+        future: inTransaction ? state.future : [],
+        editor: reconcileEditorSelection(state.editor, stamped),
+        armedAudioTrackId: reconcileArmedAudioTrackId(state.armedAudioTrackId, stamped),
+        audioWarpAuditionClipId: hasAuditionableAudioWarp(
+          stamped,
+          state.audioWarpAuditionClipId,
+        )
+          ? state.audioWarpAuditionClipId
+          : null,
+        transport: automationAuthorization || automationReadScalarTarget
+          ? state.transport
+          : transportAfterProjectChange(state.transport, topologyChanged),
+        automationRecordingCommitRequestId:
+          automationAuthorization?.playbackRequestId ?? null,
+        automationReadScalarCommit: automationReadScalarTarget
+          ? {
+              playbackRequestId: state.transport.playbackRequestId,
+              targets: [Object.freeze({ ...automationReadScalarTarget })],
+            }
+          : null,
+      }));
+    };
+    if (inTransaction) publish(get().saveState);
+    else if (!scheduleSave(stamped, get().saveState.revision + 1, publish)) return false;
     if (stamped.key !== current.key || stamped.scale !== current.scale) {
       publishScaleSnapStateIfEnabled();
     }
@@ -2846,39 +2855,79 @@ export function createStudioStore(
     });
   };
 
+  const automationCommit: AutomationRecordingCommit = (expected, next, prepare) => {
+    const { ownership, passIndex } = automationCoordinator.snapshot();
+    const latest = get();
+    if (!ownership || latest.project !== expected || latest.project.id !== ownership.projectId
+      || latest.saveState.activationId !== ownership.activationId
+      || latest.transport.playbackRequestId !== ownership.playbackRequestId
+      || latest.automationRecording.passIndex !== passIndex) return false;
+    if (prepare && next === expected) {
+      const adopt = prepare(expected);
+      if (!adopt) return false;
+      adopt();
+      publishAutomationRuntime();
+      return true;
+    }
+    return commitProject(next, undefined, undefined, { ...ownership, prepare });
+  };
+
+  const advanceAutomationRecordingCycle = (requestId: number): boolean => {
+    const state = get();
+    if (requestId !== state.transport.playbackRequestId) return false;
+    if (!state.automationRecording.passActive) return true;
+    const ok = automationCoordinator.advanceCycle(state.project, automationCommit);
+    if (!ok || !automationCoordinator.hasActivePass()) publishAutomationRuntime();
+    return ok;
+  };
+
   const finalizeAutomationPass = (
-    boundary: AutomationRecordingBoundary,
+    _boundary: AutomationRecordingBoundary,
     explicitBeat?: number,
   ): boolean => {
-    void boundary;
     const state = get();
-    const ownership = state.automationRecording.ownership;
     const result = automationCoordinator.punchOutCurrent(
       state.project,
       state.saveState.activationId,
-      (expectedProject, nextProject) => {
-        const latest = get();
-        if (
-          ownership === null
-          || latest.project !== expectedProject
-          || latest.project.id !== ownership.projectId
-          || latest.saveState.activationId !== ownership.activationId
-          || latest.transport.playbackRequestId !== ownership.playbackRequestId
-        ) {
-          return false;
-        }
-        return commitProject(
-          nextProject,
-          undefined,
-          undefined,
-          ownership,
-        );
-      },
+      automationCommit,
       explicitBeat,
     );
     publishAutomationRuntime();
     return result.ok;
   };
+
+  function setMixerScalar(trackId: string, field: 'volume' | 'pan', value: number, token?: object) {
+    const state = get();
+    const { project } = state;
+    const track = project.tracks.find(t => t.id === trackId);
+    const target: AutomationTarget = { type: `track-${field}`, trackId };
+    const [min, max] = automationValueRange(target.type);
+    if (!track || !Number.isFinite(value) || value < min || value > max) return;
+    const live = state.transport.phase === 'playing' && isSupportedAutomationTarget(project, target);
+    if (live && automationCoordinator.modeForTrack(trackId) !== 'read') {
+      const touching = state.automationRecording.touchingTargetKeys.includes(`${trackId}:${target.type}`);
+      if (touching) state.updateAutomationGesture(target, value);
+      else state.beginAutomationGesture(target, value);
+      return;
+    }
+    if (track[field] === value) return;
+    const committed = commitProject(
+      mapTracks(project, t => t.id === trackId ? { ...t, [field]: value } : t),
+      undefined, undefined, undefined, live ? target : undefined, false, token,
+    );
+    if (committed && field === 'volume') {
+      const adoptedTrack = get().project.tracks.find((candidate) => candidate.id === trackId);
+      if (!adoptedTrack) return;
+      publishAppEvent({
+        type: 'track.volumeChanged',
+        payload: {
+          trackId: adoptedTrack.id,
+          trackName: adoptedTrack.name,
+          volume: adoptedTrack.volume,
+        },
+      });
+    }
+  }
 
   return {
     project: startingProject,
@@ -3212,113 +3261,8 @@ export function createStudioStore(
     },
 
     // --- mixer ---
-    setTrackVolume: (trackId, volume, transactionToken) => {
-      const state = get();
-      const project = state.project;
-      const track = project.tracks.find((t) => t.id === trackId);
-      if (
-        !track ||
-        !Number.isFinite(volume) ||
-        volume < 0 ||
-        volume > 2
-      ) {
-        return;
-      }
-      const volumeTarget: AutomationTarget = {
-        type: 'track-volume',
-        trackId,
-      };
-      const target: AutomationTarget | null = isSupportedAutomationTarget(
-        project,
-        volumeTarget,
-      )
-        ? volumeTarget
-        : null;
-      const automationMode = automationCoordinator.modeForTrack(trackId);
-      if (
-        state.transport.phase === 'playing'
-        && target !== null
-        && automationMode !== 'read'
-      ) {
-        const touching = state.automationRecording.touchingTargetKeys
-          .includes(`${trackId}:track-volume`);
-        if (touching) get().updateAutomationGesture(target, volume);
-        else get().beginAutomationGesture(target, volume);
-        return;
-      }
-      if (track.volume === volume) return;
-      const committed = commitProject(
-        mapTracks(project, (candidate) =>
-          candidate.id === trackId ? { ...candidate, volume } : candidate,
-        ),
-        undefined,
-        undefined,
-        undefined,
-        state.transport.phase === 'playing' && automationMode === 'read'
-          ? target ?? undefined
-          : undefined,
-        false,
-        transactionToken,
-      );
-      if (!committed) return;
-      const adoptedTrack = get().project.tracks.find((candidate) => candidate.id === trackId);
-      if (!adoptedTrack) return;
-      publishAppEvent({
-        type: 'track.volumeChanged',
-        payload: {
-          trackId: adoptedTrack.id,
-          trackName: adoptedTrack.name,
-          volume: adoptedTrack.volume,
-        },
-      });
-    },
-    setTrackPan: (trackId, pan, transactionToken) => {
-      const state = get();
-      const project = state.project;
-      const track = project.tracks.find((candidate) => candidate.id === trackId);
-      if (
-        !track
-        || !Number.isFinite(pan)
-        || pan < -1
-        || pan > 1
-      ) {
-        return;
-      }
-      const panTarget: AutomationTarget = {
-        type: 'track-pan',
-        trackId,
-      };
-      const target: AutomationTarget | null = isSupportedAutomationTarget(
-        project,
-        panTarget,
-      )
-        ? panTarget
-        : null;
-      const automationMode = automationCoordinator.modeForTrack(trackId);
-      if (
-        state.transport.phase === 'playing'
-        && target !== null
-        && automationMode !== 'read'
-      ) {
-        const touching = state.automationRecording.touchingTargetKeys
-          .includes(`${trackId}:track-pan`);
-        if (touching) get().updateAutomationGesture(target, pan);
-        else get().beginAutomationGesture(target, pan);
-        return;
-      }
-      if (track.pan === pan) return;
-      commitProject(
-        mapTracks(project, (t) => (t.id === trackId ? { ...t, pan } : t)),
-        undefined,
-        undefined,
-        undefined,
-        state.transport.phase === 'playing' && automationMode === 'read'
-          ? target ?? undefined
-          : undefined,
-        false,
-        transactionToken,
-      );
-    },
+    setTrackVolume: (id, value, token) => setMixerScalar(id, 'volume', value, token),
+    setTrackPan: (id, value, token) => setMixerScalar(id, 'pan', value, token),
     toggleMute: (trackId) => {
       const project = get().project;
       commitProject(mapTracks(project, (t) => (t.id === trackId ? { ...t, mute: !t.mute } : t)));
@@ -3329,6 +3273,17 @@ export function createStudioStore(
     },
 
     // --- automation recording (runtime only until one punch-out commit) ---
+    advanceAutomationRecordingCycle,
+    setAutomationCrossoverEnabled: enabled => {
+      automationCoordinator.crossoverEnabled = enabled;
+      publishAutomationRuntime();
+    },
+    setAutomationGroupSuspended: (group, suspended) => {
+      if (!advanceAutomationRecordingCycle(get().transport.playbackRequestId)
+        || !automationCoordinator.setSuspended(group, suspended)) return false;
+      publishAutomationRuntime();
+      return true;
+    },
     setTrackAutomationMode: (trackId, mode) => {
       const state = get();
       if (
@@ -3385,7 +3340,8 @@ export function createStudioStore(
               : { ...candidate, pan: value }
         )));
       }
-      const ownership = state.automationRecording.ownership;
+      if (!advanceAutomationRecordingCycle(state.transport.playbackRequestId)) return false;
+      const ownership = get().automationRecording.ownership;
       if (!ownership) return false;
       const result = automationCoordinator.gestureBegin(ownership, target, value);
       publishAutomationRuntime();
@@ -3396,7 +3352,8 @@ export function createStudioStore(
       if (state.transport.phase === 'stopped') {
         return get().beginAutomationGesture(target, value);
       }
-      const ownership = state.automationRecording.ownership;
+      if (!advanceAutomationRecordingCycle(state.transport.playbackRequestId)) return false;
+      const ownership = get().automationRecording.ownership;
       if (!ownership) return false;
       const result = automationCoordinator.gestureUpdate(ownership, target, value);
       publishAutomationRuntime();
@@ -3405,7 +3362,8 @@ export function createStudioStore(
     endAutomationGesture: (target) => {
       const state = get();
       if (state.transport.phase === 'stopped') return true;
-      const ownership = state.automationRecording.ownership;
+      if (!advanceAutomationRecordingCycle(state.transport.playbackRequestId)) return false;
+      const ownership = get().automationRecording.ownership;
       if (!ownership) return false;
       const result = automationCoordinator.gestureEnd(ownership, target);
       publishAutomationRuntime();
@@ -3450,6 +3408,8 @@ export function createStudioStore(
         activationId: state.saveState.activationId,
         playbackRequestId: requestId,
         currentBeat,
+        loop: state.transport.loopEnabled ? safeLoopBounds(state.transport.loopStartBeat,
+          state.transport.loopEndBeat, state.project.lengthBeats) : null,
         graph,
         audioRecordingActive: state.audioRecordingOperationId !== null || state.midiRecordingActive,
       });

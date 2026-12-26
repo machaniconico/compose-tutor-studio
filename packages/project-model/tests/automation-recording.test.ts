@@ -1061,3 +1061,66 @@ it('does not arm v14 Read targets', () => {
     expectFailure(touchAutomationPass(pass, { target, beat: 1, value: 0.5 }), 'invalid-target');
   }
 });
+
+import {
+  advanceAutomationCrossover, automationLoopPosition, automationTouchReturnBeat,
+  continueAutomationPass, suspendAutomationPassGroup,
+} from '../src/index';
+
+it('checks changed input against one moving reference in both directions', () => {
+  for (const epsilon of Object.values(AUTOMATION_RECORDING_EPSILON)) {
+    expect(advanceAutomationCrossover(0, 1, 0.6, epsilon)).toBe(true);
+    expect(advanceAutomationCrossover(1, 0, 0.6, epsilon)).toBe(true);
+    expect(advanceAutomationCrossover(1, epsilon, 0, epsilon)).toBe(true);
+    expect(advanceAutomationCrossover(epsilon, 1, 0, epsilon)).toBe(true);
+    expect(advanceAutomationCrossover(0.6, 0.6, 0.6, epsilon)).toBe(false);
+    expect(advanceAutomationCrossover(0.6, 0.59, 0.4, epsilon)).toBe(false);
+  }
+});
+
+it('clips returns at song and loop ends and classifies exact decimal locators', () => {
+  const { project } = fixture();
+  expect(automationTouchReturnBeat(project, 15.99, 18)).toBe(16);
+  expect(automationTouchReturnBeat(project, 3.99, 4)).toBe(4);
+  const loop = { startBeat: 0.1, endBeat: 0.3 };
+  expect(automationLoopPosition(0.299, loop)).toEqual({ passIndex: 0, beat: 0.299 });
+  for (let n = 0; n < 32; n++) {
+    const right = loop.endBeat + n * (loop.endBeat - loop.startBeat);
+    expect(automationLoopPosition(right, loop)).toEqual({ passIndex: n + 1, beat: 0.1 });
+    expect(automationLoopPosition(right - 1e-12, loop).passIndex).toBe(n);
+  }
+});
+
+it('suspends Write without backfill and continues only held controls as Touch', () => {
+  const { project, trackId } = fixture();
+  let pass = passSuccess(beginAutomationPass(project, { trackId, mode: 'write', startBeat: 0, suspendedGroups: ['pan'] }));
+  expect(pass.captures.map(c => c.target.type)).toEqual(['track-volume']);
+  const pan = { target: target(trackId, 'track-pan'), beat: 2, value: 0.3 };
+  expectFailure(touchAutomationPass(pass, pan), 'invalid-mode');
+  pass = passSuccess(suspendAutomationPassGroup(pass, 'pan', 1, false));
+  pass = passSuccess(touchAutomationPass(pass, pan));
+  pass = passSuccess(suspendAutomationPassGroup(pass, 'volume', 3));
+  const result = finalSuccess(punchOutAutomationPass(pass, { project, punchOutBeat: 4, idFactory: idFactory() }));
+  expect(result.recordedRanges.map(r => [r.startBeat, r.endBeat])).toEqual([[0, 3], [2, 4]]);
+  const next = passSuccess(continueAutomationPass(pass, result.project, 1));
+  expect(next.sourceProject).toBe(result.project);
+  expect(next.captures).toMatchObject([{ touching: true, mode: 'touch', samples: [{ beat: 1, value: 0.3 }] }]);
+});
+
+
+it('stitches a Touch return to the stored shaped curve even when bypassed', () => {
+  const { project, trackId } = fixture();
+  project.automationLanes.push({
+    id: 'curve', target: target(trackId), bypassed: true, points: [
+      { id: 'a', beat: 0, value: 0, interpolation: 'linear', curve: 1 },
+      { id: 'b', beat: 8, value: 1, interpolation: 'hold' },
+    ],
+  });
+  let pass = passSuccess(beginAutomationPass(project, { startBeat: 0, trackId, mode: 'touch' }));
+  pass = passSuccess(touchAutomationPass(pass, { target: target(trackId), beat: 1, value: 0.4 }));
+  pass = passSuccess(releaseAutomationPass(pass, { target: target(trackId), beat: 3.95, rightBeat: 4 }));
+  const final = finalSuccess(punchOutAutomationPass(pass, { project, punchOutBeat: 4, idFactory: idFactory() }));
+  const lane = final.project.automationLanes[0]!;
+  expect(lane.bypassed).toBe(true);
+  expect(lane.points.find(p => p.beat === 4)?.value).toBeCloseTo(1 - 0.5 ** 4);
+});

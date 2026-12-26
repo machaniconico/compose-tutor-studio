@@ -9,6 +9,7 @@ import type { TrackGraph } from '../src/audio/graph';
 // actually triggered and what is released/disposed.
 const rec = vi.hoisted(() => ({
   now: 10,
+  filters: [] as { cancelAndHoldAtTime: ReturnType<typeof vi.fn>; linearRampToValueAtTime: ReturnType<typeof vi.fn> }[],
   notes: [] as Array<{ pitch: number; start: number; duration: number }>,
   disposed: 0,
   released: 0,
@@ -85,7 +86,13 @@ vi.mock('../src/audio/graph', async (importOriginal) => {
 });
 vi.mock('../src/audio/synth', () => ({
   SynthVoiceManager: class {
-    noteOn = vi.fn((pitch: number, start: number, duration: number, velocity: number) => {
+    noteOn = vi.fn((pitch: number, start: number, duration: number, velocity: number, _options?: unknown,
+      cutoff?: (param: AudioParam, end: number) => void) => {
+      if (cutoff) {
+        const param = { cancelAndHoldAtTime: vi.fn(), setValueAtTime: vi.fn(), linearRampToValueAtTime: vi.fn() };
+        rec.filters.push(param);
+        cutoff(param as unknown as AudioParam, start + duration + 0.5);
+      }
       rec.notes.push({ pitch, start, duration });
       const handle = { pitch, start };
       rec.handleDurations.set(handle, duration);
@@ -194,6 +201,7 @@ beforeEach(() => {
   vi.useFakeTimers();
   rec.now = 10;
   rec.notes.length = 0;
+  rec.filters.length = 0;
   rec.disposed = 0;
   rec.released = 0;
   rec.releasedVoices.length = 0;
@@ -1091,4 +1099,29 @@ it('keeps the generation across VCA edits with automation, then stops on a trigg
   expect(store().transport.playbackRequestId).toBe(generation);
   editNotes(()=>[]);
   expect(store().transport.phase).toBe('stopped');
+});
+
+
+it('cancels queued cutoff commands and refills through the release tail of a sounding voice', async () => {
+  setClips([melody([[60, 0, 0.1], [63, 0.6, 1]])]);
+  const trackId = melodyId();
+  store().applyProjectChange(p => ({ ...p, automationLanes: [{
+    id: 'brightness', bypassed: false, target: { type: 'track-filter-cutoff', trackId },
+    points: [{ id: 'bright', beat: 0, value: 1, interpolation: 'hold' }],
+  }] }));
+  const request = await play();
+  await runFor(0.25);
+  expect(rec.filters).toHaveLength(2);
+  expect(rec.notes[1]!.start).toBeGreaterThan(rec.now);
+  expect(rec.notes[0]!.start + rec.notes[0]!.duration).toBeLessThan(rec.now);
+  store().setAutomationGroupSuspended('filter', true);
+  for (const param of rec.filters) {
+    expect(param.cancelAndHoldAtTime).toHaveBeenCalledWith(rec.now);
+    expect(param.linearRampToValueAtTime).toHaveBeenLastCalledWith(0, rec.now + 0.01);
+  }
+  store().setAutomationGroupSuspended('filter', false);
+  for (const param of rec.filters) {
+    expect(param.linearRampToValueAtTime).toHaveBeenLastCalledWith(1200, rec.now + 0.01);
+  }
+  expect(store().transport.playbackRequestId).toBe(request);
 });

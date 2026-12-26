@@ -486,6 +486,9 @@ describe('compiled bus routing mix', () => {
     graphs.get('source')!.automationWriter(target)!(3, 1, 'linear');
     const edge = gains.find(g => g.gain.linearRampToValueAtTime.mock.calls.length)!;
     expect(edge.gain.linearRampToValueAtTime).toHaveBeenCalledWith(2, 1);
+    graphs.get('source')!.automationWriter(target)!(0, 0.2, 0.01);
+    expect(edge.gain.cancelAndHoldAtTime).toHaveBeenCalledWith(0.2);
+    expect(edge.gain.linearRampToValueAtTime).toHaveBeenLastCalledWith(0, 0.2 + 0.01);
     applyRoutingMixState(graphs, p, 1, plan, mix);
     expect(edge.gain.setTargetAtTime).not.toHaveBeenCalled();
     p.vcaGroups = [{ id: 'v', name: 'v', memberTrackIds: ['bus'], mute: true, gain: 1 }];

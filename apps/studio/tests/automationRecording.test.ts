@@ -1324,3 +1324,189 @@ describe('Studio automation pass commit', () => {
     expect(store.getState().project.automationLanes).toHaveLength(2);
   });
 });
+
+describe('loop pass ownership', () => {
+  function setup(mode: 'touch' | 'latch' | 'write' = 'touch', crossover = false) {
+    const store = createStudioStore(new MemoryProjectRepository());
+    const state = store.getState;
+    const trackId = trackFixture(state().project).id;
+    const target = { type: 'track-volume', trackId } as const;
+    const pan = { type: 'track-pan', trackId } as const;
+    const graph = graphBridge();
+    let beat = 1;
+    let reference = 0.5;
+    state().setAutomationCrossoverEnabled(crossover);
+    state().setTrackAutomationMode(trackId, mode);
+    state().setLoopRange(1, 4);
+    state().play();
+    const id = state().transport.playbackRequestId;
+    expect(state().attachAutomationPlaybackRuntime(id, () => beat,
+      { ...graph, readReference: () => reference })).toBe(true);
+    state().confirmPlaybackStarted(id);
+    return { store, state, id, target, pan, graph, move: (b: number) => { beat = b; },
+      curve: (v: number) => { reference = v; },
+      tick: (b: number) => { beat = b; return state().advanceAutomationRecordingCycle(id); } };
+  }
+
+  it('publishes a rejected wrap over a previous gesture error', () => {
+    const { store, state, target, pan, tick } = setup();
+    expect(state().beginAutomationGesture(target, 0.3)).toBe(true);
+    expect(state().endAutomationGesture(pan)).toBe(false);
+    expect(state().automationRecording.status?.code).toBe('not-touching');
+    store.setState({ projectOperationBusy: true });
+    expect(tick(4)).toBe(false);
+    expect(state().automationRecording.status?.code).toBe('commit-rejected');
+  });
+
+  it('publishes three changed passes atomically and keeps the pointer override through Write fallback', () => {
+    const { store, state, id, target, graph, move } = setup('write');
+    const revision = state().saveState.revision;
+    const commits: number[][] = [];
+    store.subscribe((s, p) => {
+      if (s.saveState.revision !== p.saveState.revision || s.project !== p.project) {
+        commits.push([s.past.length, s.saveState.revision - revision, s.automationRecording.passIndex]);
+      }
+    });
+    expect(state().beginAutomationGesture(target, 0.25)).toBe(true);
+    for (const beat of [4, 7]) {
+      move(beat);
+      expect(state().updateAutomationGesture(target, beat / 10)).toBe(true);
+      expect(state().automationRecording.trackModes[target.trackId]).toBe('touch');
+      expect(state().automationRecordingCommitRequestId).toBeNull();
+      expect(state().advanceAutomationRecordingCycle(id)).toBe(true);
+    }
+    expect(graph.resumeOverride).toHaveBeenCalledTimes(1);
+    expect(graph.resumeOverride).toHaveBeenCalledWith({ ...target, type: 'track-pan' }, 1);
+    move(8);
+    expect(state().endAutomationGesture(target)).toBe(true);
+    move(9);
+    state().stop();
+    expect(commits).toEqual([[1, 1, 1], [2, 2, 2], [3, 3, 2]]);
+    expect(state().project.automationLanes[0]!.points[0]).toMatchObject({ beat: 1, value: 0.7 });
+    expect(graph.releaseTouchOverride).toHaveBeenCalledOnce();
+    state().undo();
+    expect(state().project.automationLanes[0]!.points[0]).toMatchObject({ beat: 1, value: 0.4 });
+  });
+
+  it('waits across an empty wrap, ignores stationary input and preserves the join on same-beat updates', () => {
+    const { state, target, graph, move, tick, curve } = setup('latch', true);
+    const before = state();
+    state().beginAutomationGesture(target, 0.1);
+    move(2);
+    state().updateAutomationGesture(target, 0.2);
+    curve(0.2);
+    state().updateAutomationGesture(target, 0.2);
+    expect(tick(4)).toBe(true);
+    expect(state().project).toBe(before.project);
+    expect(state().saveState).toBe(before.saveState);
+    expect(state().past).toBe(before.past);
+    expect(graph.beginOverride).not.toHaveBeenCalled();
+    curve(0.45);
+    move(5);
+    state().updateAutomationGesture(target, 0.6);
+    state().updateAutomationGesture(target, 0.8);
+    expect(graph.beginOverride).toHaveBeenCalledWith(target, 0.45);
+    expect(graph.updateOverride).not.toHaveBeenCalled();
+    state().endAutomationGesture(target);
+    move(6);
+    state().beginAutomationGesture(target, 0.9);
+    state().endAutomationGesture(target);
+    expect(graph.beginOverride).toHaveBeenLastCalledWith(target, 0.9);
+    expect(tick(7)).toBe(true);
+    expect(state().project.automationLanes[0]!.points[0]).toMatchObject({ beat: 2, value: 0.45 });
+    expect(state().automationRecording.writingTrackIds).toEqual([]);
+    expect(graph.resumeOverride).toHaveBeenCalledOnce();
+    state().stop();
+  });
+
+  it('drops waiting release and retires suspended contacts without interrupting another group', () => {
+    const { state, target, pan, graph, move } = setup('touch', true);
+    state().beginAutomationGesture(target, 0.1);
+    expect(state().endAutomationGesture(target)).toBe(true);
+    expect(graph.beginOverride).not.toHaveBeenCalled();
+    state().setAutomationCrossoverEnabled(false);
+    state().beginAutomationGesture(target, 0.3);
+    state().beginAutomationGesture(pan, -0.3);
+    move(2);
+    state().setAutomationGroupSuspended('volume', true);
+    expect(state().updateAutomationGesture(target, 0.1)).toBe(false);
+    expect(state().updateAutomationGesture(pan, 0.2)).toBe(true);
+    move(3);
+    state().setAutomationGroupSuspended('volume', false);
+    expect(state().updateAutomationGesture(target, 0.1)).toBe(false);
+    expect(state().beginAutomationGesture(target, 0.4)).toBe(true);
+    move(4);
+    state().stop();
+    expect(state().project.automationLanes[0]!.points.map(p => p.beat)).toEqual([1, 2, 3, 4]);
+    expect(state().past).toHaveLength(1);
+  });
+
+  it.each([false, true])('retains a rejected right edge and preserves prior passes on discard=%s', discard => {
+    const { store, state, target, tick, move } = setup();
+    state().beginAutomationGesture(target, 0.3);
+    expect(tick(4)).toBe(true);
+    const prior = state().project;
+    move(5);
+    state().updateAutomationGesture(target, 0.65);
+    store.setState({ projectOperationBusy: true });
+    expect(tick(7)).toBe(false);
+    store.setState({ projectOperationBusy: false });
+    move(12);
+    expect(state().updateAutomationGesture(target, 1)).toBe(false);
+    expect(state().project).toBe(prior);
+    expect(state().automationRecording.status?.code).toBe('commit-rejected');
+    if (discard) expect(state().cancelAutomationRecording()).toBe(true);
+    state().stop();
+    expect(state().past.length).toBe(discard ? 1 : 2);
+    if (discard) expect(state().project).toBe(prior);
+    else expect(state().project.automationLanes[0]!.points.at(-1)).toBe(prior.automationLanes[0]!.points.at(-1));
+  });
+
+  it('ends capture after a gap or 32 completed boundaries, leaving playback running', () => {
+    for (const gap of [true, false]) {
+      const { state, tick, target, id } = setup();
+      expect(state().advanceAutomationRecordingCycle(id + 1)).toBe(false);
+      if (gap) {
+        state().beginAutomationGesture(target, 0.4);
+        expect(tick(10)).toBe(true);
+        expect(state().past.length).toBe(1);
+      } else {
+        for (let i = 1; i <= 32; i++) expect(tick(1 + i * 3)).toBe(true);
+        expect(state().past).toHaveLength(0);
+      }
+      expect(state().automationRecording.passActive).toBe(false);
+      expect(state().transport.phase).toBe('playing');
+      state().stop();
+    }
+  });
+});
+
+
+it('resets settings on reactivation of the same project and falls back to Touch after an empty Write pass', () => {
+  const project = createDefaultProject();
+  const coordinator = new AutomationRecordingCoordinator();
+  const track = trackFixture(project);
+  coordinator.activate(project, 'first');
+  coordinator.crossoverEnabled = true;
+  coordinator.setSuspended('volume', true);
+  coordinator.setSuspended('pan', true);
+  coordinator.setTrackMode(project, 'first', track.id, 'write');
+  let beat = 1;
+  const graph = graphBridge();
+  coordinator.attachPlayback({
+    project, graph, currentBeat: () => beat, loop: { startBeat: 1, endBeat: 3 },
+    playbackRequestId: 1, activationId: 'first', audioRecordingActive: false,
+  });
+  expect(graph.beginOverride).not.toHaveBeenCalled();
+  beat = 3;
+  expect(coordinator.advanceCycle(project, (source, next, prepare) => {
+    expect(source).toBe(next);
+    prepare!(next)!();
+    return true;
+  })).toBe(true);
+  expect(coordinator.snapshot().trackModes[track.id]).toBe('touch');
+  coordinator.activate(project, 'second');
+  expect(coordinator.snapshot()).toMatchObject({
+    suspendedGroups: [], crossoverEnabled: false, passActive: false, trackModes: { [track.id]: 'read' },
+  });
+});

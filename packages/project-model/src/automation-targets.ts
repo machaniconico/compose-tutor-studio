@@ -154,3 +154,18 @@ export function automationTargetsForTrack(project: Project, trackId: string): re
   }
   return [...choices.values()];
 }
+
+export const AUTOMATION_PARAMETER_GROUPS = Object.freeze(['volume', 'pan', 'filter', 'send', 'insert'] as const);
+export type AutomationParameterGroup = typeof AUTOMATION_PARAMETER_GROUPS[number];
+
+export function automationParameterGroup(target: AutomationTarget): AutomationParameterGroup | undefined {
+  switch (target.type) {
+    case 'track-volume': return 'volume';
+    case 'track-pan':
+    case 'master-pan': return 'pan';
+    case 'track-filter-cutoff': return 'filter';
+    case 'track-send-level': return 'send';
+    case 'track-insert-param': return 'insert';
+    case 'tempo': return undefined;
+  }
+}

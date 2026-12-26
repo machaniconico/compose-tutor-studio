@@ -570,3 +570,32 @@ it('interrupts once per Master pan point, curve, trim and bypass change', () => 
     expect(useStore.getState().past.length).toBe(count + 1);
   }
 });
+
+it('fills once, rejects a competing transaction or automation pass and never punches out', () => {
+  const before = useStore.getState();
+  const trackId = firstEditableTrackId();
+  const fill = () => automationActions.fillStudioAutomationLane({
+    target: { trackId, type: 'track-pan' }, startBeat: 1.5, endBeat: 3.25, value: 0.45,
+  });
+  const token = {};
+  expect(before.beginProjectTransaction(token)).toBe(true);
+  expect(fill()).toEqual({ ok: false, code: 'commit-rejected' });
+  before.cancelProjectTransaction(token);
+  expect(fill()).toMatchObject({ ok: true, changed: true });
+  const changed = useStore.getState();
+  expect(changed.saveState.revision).toBe(before.saveState.revision + 1);
+  expect(changed.past).toEqual([before.project]);
+  expect(fill()).toMatchObject({ changed: false });
+  expectMutationStateUnchanged(changed);
+  changed.undo();
+  expectProjectRestoredAfterUndo(before.project);
+  changed.setTrackAutomationMode(trackId, 'write');
+  const request = startPlayback();
+  const graph = { beginOverride: vi.fn(), updateOverride: vi.fn(), releaseTouchOverride: vi.fn(), resumeOverride: vi.fn() };
+  expect(changed.attachAutomationPlaybackRuntime(request, () => 1, graph)).toBe(true);
+  const recording = useStore.getState();
+  expect(fill()).toEqual({ ok: false, code: 'commit-rejected' });
+  expectMutationStateUnchanged(recording);
+  expect(useStore.getState().automationRecording.passActive).toBe(true);
+  changed.stop();
+});

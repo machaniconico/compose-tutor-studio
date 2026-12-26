@@ -550,3 +550,73 @@ it('keeps rack instances separate and rejects stale targets and out-of-range poi
   }
   expect(addAutomationPoint(project, input(trackId, { target: fx('missing') })).ok).toBe(false);
 });
+
+import baseV14 from './fixtures/r3-2/base-v14.json';
+import { automationTargetsForTrack, decodeProjectJson, encodeProjectJson, fillAutomationLane } from '../src/index';
+
+describe('closed interval Fill', () => {
+  it('round trips all six editable kinds and refuses tempo and unknown controls', () => {
+    const decoded = decodeProjectJson(JSON.stringify(baseV14));
+    if (!decoded.ok) throw Error('Invalid v14 fixture');
+    const project = decoded.project;
+    const types = new Set<string>();
+    for (const id of ['track-inst-a', 'track-master']) {
+      for (const target of automationTargetsForTrack(project, id)) {
+        const result = fillAutomationLane(project, { target, startBeat: 0.125, endBeat: project.lengthBeats, value: 0.5 });
+        if (target.type === 'tempo') expectFailure(result, 'invalid-target');
+        else {
+          types.add(target.type);
+          const encoded = encodeProjectJson(expectSuccess(result).project);
+          expect(encoded.ok && decodeProjectJson(encoded.json).ok).toBe(true);
+        }
+      }
+    }
+    expect(types.size).toBe(6);
+    expectFailure(fillAutomationLane(project, {
+      target: { type: 'track-send-level', trackId: 'track-inst-a', sendId: 'missing' },
+      startBeat: 0, endBeat: 1, value: 0,
+    }), 'invalid-target');
+  });
+
+  it('keeps endpoint IDs, outgoing metadata, bypass and outside objects, including a single-beat upsert', () => {
+    const { project, trackId } = fixture();
+    const target = input(trackId).target;
+    const points = [0, 1, 2, 3, 4].map(beat => ({ beat, id: 'p' + beat, value: 1, interpolation: 'linear' as const, curve: 0.5 }));
+    project.automationLanes.push({ id: 'lane', bypassed: true, target, points });
+    const args = { target, startBeat: 1, endBeat: 3, value: 0.4 };
+    const next = expectSuccess(fillAutomationLane(project, args)).project;
+    const lane = next.automationLanes[0]!;
+    expect(lane).toMatchObject({ id: 'lane', bypassed: true });
+    expect(lane.points).toEqual([points[0], { id: 'p1', beat: 1, value: 0.4, interpolation: 'hold' },
+      { ...points[3], value: 0.4 }, points[4]]);
+    expect(lane.points[0]).toBe(points[0]);
+    expect(lane.points.at(-1)).toBe(points[4]);
+    let calls = 0;
+    expect(expectSuccess(fillAutomationLane(next, args, { idFactory: () => String(++calls) })).project).toBe(next);
+    expect(calls).toBe(0);
+    const one = expectSuccess(fillAutomationLane(project, { ...args, startBeat: 3 })).project;
+    expect(one.automationLanes[0]!.points[3]).toEqual({ ...points[3], value: 0.4 });
+  });
+
+  it('counts anchors before allocation, allowing exactly 20,000 and failing atomically', () => {
+    const { project, trackId } = fixture();
+    const args = { target: input(trackId).target, startBeat: 0, endBeat: 1, value: 1 };
+    for (const patch of [{ startBeat: -1 }, { startBeat: 2 }, { endBeat: 9 }, { endBeat: NaN }]) {
+      expectFailure(fillAutomationLane(project, { ...args, ...patch }), 'invalid-beat');
+    }
+    expectFailure(fillAutomationLane(project, { ...args, value: Infinity }), 'invalid-value');
+    expectFailure(fillAutomationLane(project, args, { idFactory: () => trackId }), 'duplicate-id');
+    expectFailure(fillAutomationLane(project, args, { idFactory: () => { throw Error(); } }), 'id-factory-failed');
+    expectFailure(fillAutomationLane({ ...project, bpm: NaN }, args), 'project-not-adoptable');
+    const points = Array.from({ length: 19998 }, (_, i) => ({
+      id: 'p' + i, beat: 2 + i / 5000, interpolation: 'hold' as const, value: 1,
+    }));
+    project.automationLanes.push({ id: 'l', target: args.target, bypassed: false, points });
+    const next = expectSuccess(fillAutomationLane(project, args)).project;
+    expect(next.automationLanes[0]!.points.length).toBe(20000);
+    let calls = 0;
+    expectFailure(fillAutomationLane(next, { ...args, startBeat: 0.5 }, { idFactory: () => String(++calls) }), 'point-limit');
+    expect(calls).toBe(0);
+    expect(points).toHaveLength(19998);
+  });
+});

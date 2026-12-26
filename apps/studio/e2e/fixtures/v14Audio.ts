@@ -2,7 +2,7 @@
 import { createEmptyProject, createTrack, type AutomationTarget } from '@cts/project-model';
 import { initAudioBridge } from '../../src/audio/playback';
 import { getAudioEngine } from '../../src/audio/engine';
-import { renderProjectToWav } from '../../src/audio/wav';
+import { renderProjectToWav, renderSelectedTrackToWav } from '../../src/audio/wav';
 import { getReservedHeavyAudioResourceBytes } from '../../src/audio/audioResourceReservation';
 import { useStore } from '../../src/state/store';
 
@@ -71,7 +71,9 @@ async function measure(sampleRate: 44100 | 48000) {
   await context.audioWorklet.addModule(URL.createObjectURL(new Blob([
     'registerProcessor("capture",class extends AudioWorkletProcessor{process(i){this.port.postMessage([currentFrame,i[0]]);return true}})'
   ], { type: 'application/javascript' })));
-  const tap = new AudioWorkletNode(context, 'capture', { outputChannelCount: [2] });
+  const tap = new AudioWorkletNode(context, 'capture', {
+    channelCount: 2, channelCountMode: 'explicit', outputChannelCount: [2],
+  });
   limiter.connect(tap);
   tap.connect(context.destination);
   const blocks = new Map<number, Float32Array[]>();
@@ -94,6 +96,9 @@ async function measure(sampleRate: 44100 | 48000) {
     }
     throw new Error(JSON.stringify([useStore.getState().transport, commands.slice(0, 5)]));
   };
+  // Start only after the live tap has delivered a complete stereo quantum.
+  await context.resume();
+  await wait(() => [...blocks.values()].some(block => block[1]?.length === 128));
   reject = true;
   useStore.getState().play();
   await wait(() => useStore.getState().transport.phase === 'stopped');
@@ -118,10 +123,44 @@ async function measure(sampleRate: 44100 | 48000) {
       energy[index] = energy[index]! + live * live;
     }
   }
+  const request = useStore.getState().transport.playbackRequestId;
+  const suspend = useStore.getState().setAutomationGroupSuspended;
+  const marker = commands.length;
+  for (const group of ['send', 'pan', 'insert'] as const) suspend(group, true);
+  if (!commands.slice(marker).some(([v]) => v === 0)) throw Error('No live pan reset');
+  suspend('pan', false);
+  if (!commands.slice(marker).some(([v]) => v !== 0)) throw Error('Pan did not resume');
+  if (useStore.getState().transport.playbackRequestId !== request) throw Error('Playback restarted');
   dispose();
   await engine.dispose();
+
+  // Compare encoded bytes for both scopes with seeded drum noise.
+  const song = createEmptyProject({ lengthBars: 1 });
+  const track = song.tracks.find(t => t.type === 'drum')!;
+  const clip = track.clips[0]!;
+  clip.drumGroove = { swing: 0, probability: 1, humanizeVelocity: 0, seed: 42 };
+  clip.drumEvents = [{ id: 'hat', lane: 'closedHat', stepIndex: 0, velocity: 72 }];
+  song.automationLanes = [{ id: 'vol', target: { type: 'track-volume', trackId: track.id },
+    bypassed: false, points: [{ id: 'p', beat: 0, value: 0.2, interpolation: 'hold' }] }];
+  useStore.setState({ project: song });
+  async function bytes(selected: boolean) {
+    const lease = await (selected ? renderSelectedTrackToWav(song, track.id, { sampleRate })
+      : renderProjectToWav(song, { sampleRate }));
+    try { return new Uint8Array(await lease.blob.arrayBuffer()); }
+    finally { lease.release(); }
+  }
+  for (const selected of [false, true]) {
+    suspend('volume', false);
+    const before = await bytes(selected);
+    suspend('volume', true);
+    const after = await bytes(selected);
+    if (!before.subarray(44).some(v => v) || before.length !== after.length || before.some((v, i) => after[i] !== v)) {
+      throw Error('WAV differs under live suspend, selected=' + selected);
+    }
+  }
   return {
     max, rangeError, energy, failed, rolledBack, rejectedStart, phase: frame % 128, count: ramps.length,
-    commandError: Math.max(...ramps.map(c => Math.abs(c[0]! - (2 * (c[1]! - start) - 1))))  };
+    commandError: Math.max(...ramps.map(c => Math.abs(c[0]! - (2 * (c[1]! - start) - 1))))
+  };
 }
 Object.assign(window, { measure });

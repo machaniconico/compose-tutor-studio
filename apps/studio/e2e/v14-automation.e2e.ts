@@ -25,6 +25,10 @@ test('keyboard opens the second insert, Master pan and the focused tempo editor'
   await page.getByRole('button', { name: 'マスター出力の左右バランス レーンを開く' }).press('Enter');
   await page.getByRole('button', { name: 'テンポ（曲の速さ）' }).press('Enter');
   await expect(page.getByLabel('Read設定')).toHaveCount(0);
+  const suspend = page.getByRole('group', { name: '再生中だけ変化を止める' });
+  await expect(suspend.getByRole('button')).toHaveCount(5);
+  await suspend.getByRole('button', { name: 'エフェクト' }).press('Enter');
+  await expect(suspend).toContainText('一時停止中');
   await page.getByRole('button', { name: 'テンポマップを開く' }).press('Enter');
   await expect(page.locator('#editor-tab-tempoMap')).toBeFocused();
   const panel = page.locator('#editor-tabpanel-tempoMap');

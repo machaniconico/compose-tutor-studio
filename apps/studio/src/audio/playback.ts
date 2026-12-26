@@ -17,7 +17,7 @@ import {
   MAX_RUNTIME_EVENTS_PER_DENSITY_WINDOW,
   RUNTIME_SCHEDULE_DENSITY_WINDOW_BEATS,
   ScheduleEventLimitError,
-  AUTOMATION_TOUCH_RETURN_SECONDS,
+  automationParameterGroup, automationTouchReturnBeat, automationLoopPosition,
   type AutomationTarget,
   type AudioRouting,
   type CompiledAudioRoutingPlan,
@@ -26,13 +26,13 @@ import {
   type Track,
 } from '@cts/project-model';
 import {
-  hasPlaybackTopologyChanged,
+  hasPlaybackTopologyChanged, safeLoopBounds,
   useStore,
   type AudioIssue,
 } from '../state/store';
 import {
   activeFilterCutoffLanes,
-  automationBaseValue,
+  automationBaseValue, automationLaneForTarget, automationCurveSteps,
   activeRead,
   automationLaneForTrack,
   automationValueAt,
@@ -78,11 +78,11 @@ import {
   configureSidechains,
   scheduleSidechains,
   disposeMasterMeter,
-  requireCompiledRouting, resolveAudioRoutingMix, scheduleMixWindow,
+  requireCompiledRouting, resolveAudioRoutingMix, scheduleMixWindow, mixWriter,
   type TrackGraph,
 } from './graph';
 import {
-  hasLiveMixChanged,
+  rampFromCurrent, hasLiveMixChanged,
   hasLiveRoutingMixChanged,
   resolveMasterMix,
 } from './mixState';
@@ -198,7 +198,7 @@ type RuntimeSession = PlaybackSession & {
   readonly everAudibleTrackIds: Set<string>;
   readonly everAudibleEdgeIds: Set<string>;
   positionTimer: ReturnType<typeof setInterval> | null;
-  automationCycleBoundaryHandled: boolean;
+
 };
 
 type PlannedTail = Readonly<{ tailSeconds: number; postLimiterTailSeconds: number }>;
@@ -220,6 +220,7 @@ type FiredVoice = {
   readonly trackId: string;
   readonly time: number;
   readonly endTime: number;
+  readonly detune?: AudioParam;
   /** Synth voice for a note; null for a drum hit, which cannot be cancelled. */
   readonly handle: SynthVoiceHandle | null;
 };
@@ -427,20 +428,6 @@ export function synchronizedRecordingCycleEndBeat(
 ): number {
   return cycle.loopStartBeat
     + (cycle.loopEndBeat - cycle.loopStartBeat) * cycle.passCount;
-}
-
-/**
- * Claim a loop's half-open right boundary only after its capture pass commits.
- * A rejected CAS stays unclaimed so the next scheduler tick can retry the same
- * recoverable runtime pass; a successful claim suppresses second-loop repeats.
- */
-export function finalizeAutomationCycleBoundaryOnce(
-  alreadyHandled: boolean,
-  boundaryCrossed: boolean,
-  finalize: () => boolean,
-): boolean {
-  if (alreadyHandled || !boundaryCrossed) return alreadyHandled;
-  return finalize();
 }
 
 function rejectSynchronizedIntent(
@@ -771,15 +758,7 @@ export function normalizeTransportLoop(
   if (!enabled || !Number.isFinite(projectLength) || projectLength <= 0) {
     return null;
   }
-  if (!Number.isFinite(startBeat) || !Number.isFinite(endBeat)) {
-    return { startBeat: 0, endBeat: projectLength };
-  }
-
-  const safeStart = Math.min(projectLength, Math.max(0, startBeat));
-  const safeEnd = Math.min(projectLength, Math.max(0, endBeat));
-  return safeEnd > safeStart
-    ? { startBeat: safeStart, endBeat: safeEnd }
-    : { startBeat: 0, endBeat: projectLength };
+  return safeLoopBounds(startBeat, endBeat, projectLength);
 }
 
 /**
@@ -994,7 +973,7 @@ function hasEnabledMasterVolumeLane(project: Project): boolean {
     'track-volume',
   );
   return lane !== null
-    && isAutomationReadEnabled(project.automationReadState, lane);
+    && isAutomationReadEnabled(project.automationReadState, lane, suspendedGroups());
 }
 
 function applyRuntimeReadScalarMixState(
@@ -1027,7 +1006,7 @@ function applyRuntimeReadScalarMixState(
     project,
     trackTargets,
     when,
-    session.routingPlan,
+    session.routingPlan, suspendedGroups(),
   )) {
     return false;
   }
@@ -1804,7 +1783,8 @@ async function createRuntimeSessionImpl(
   let sessionMasterGraph: SessionMasterGraph | null = null;
   const frozenSources = new Map<string, AudioBufferSourceNode>();
   const copies = new Map<string, { entry: ReturnType<typeof getFrozenEntry>; release: () => void }>();
-  const stillFrozen = (id: string) => copies.get(id)?.entry === getFrozenEntry(useStore.getState().project, id);
+  const cutoffLanes = activeFilterCutoffLanes(project);
+  const stillFrozen = (id: string) => !(cutoffLanes.has(id) && suspendedGroups().includes('filter')) && copies.get(id)?.entry === getFrozenEntry(useStore.getState().project, id);
   let unsubscribeFreeze = () => {};
   function stopFrozen(id: string, source: AudioBufferSourceNode) {
     try { source.stop(); } catch { /* Startup may have failed before start(). */ }
@@ -2247,7 +2227,7 @@ async function createRuntimeSessionImpl(
       tempo,
       transportTempo,
       tempoChangeBeats,
-      cutoffLanes: activeFilterCutoffLanes(project),
+      cutoffLanes,
       anchorBeat: startBeat,
       anchorTime,
       loop,
@@ -2268,7 +2248,7 @@ async function createRuntimeSessionImpl(
       everAudibleTrackIds,
       everAudibleEdgeIds,
       positionTimer: null,
-      automationCycleBoundaryHandled: false,
+
       ...(loop ? {} : { beginNaturalDrain }),
       isReady: () =>
         !disposed &&
@@ -2309,7 +2289,7 @@ async function createRuntimeSessionImpl(
       if (stillFrozen(id)) source.start(anchorTime, tempo.beatToSeconds(startBeat));
       else stopFrozen(id, source);
     }
-    unsubscribeFreeze = trackFreezeStore.subscribe(() => {
+    function handoffFrozen() {
       const released = new Set<string>();
       for (const [id, source] of frozenSources) {
         if (stillFrozen(id)) continue;
@@ -2332,7 +2312,31 @@ async function createRuntimeSessionImpl(
           event.time >= engine.now() && released.has((event.payload as SchedulePayload).trackId));
         if (pending.length) fireEvents(runtimeSession, pending);
       }
+    }
+    const unsubscribe = trackFreezeStore.subscribe(handoffFrozen);
+    const unsubscribeAutomation = useStore.subscribe((next, previous) => {
+      if (next.transport.playbackRequestId !== requestId || !scheduler.isRunning) return;
+      const before = previous.automationRecording;
+      const after = next.automationRecording;
+      const changed = next.project !== previous.project && next.automationRecordingCommitRequestId === requestId;
+      if (!changed && before.suspendedGroups === after.suspendedGroups) return;
+      try {
+        const lanes = next.project.automationLanes;
+        for (const lane of lanes) {
+          const { target } = lane;
+          const group = automationParameterGroup(target);
+          if (!group || !activeRead(next.project, lane)) continue;
+          const toggled = before.suspendedGroups.includes(group) !== after.suspendedGroups.includes(group);
+          if (!toggled && (!changed || previous.project.automationLanes.includes(lane)
+            || before.overrideValues[target.trackId + ':' + target.type] !== undefined)) continue;
+          resume(target);
+        }
+        if (after.suspendedGroups.includes('filter')) handoffFrozen();
+      } catch {
+        handlers.onInterrupted();
+      }
     });
+    unsubscribeFreeze = () => { unsubscribe(); unsubscribeAutomation(); };
     startupAnchorTime = anchorTime;
     try {
       scheduler.startIndexedAt(scheduleIndex, tempo, startBeat, endBeat, anchorTime);
@@ -2352,33 +2356,54 @@ async function createRuntimeSessionImpl(
         if (!graph) throw new CancelledPlaybackRequest();
         graph[method](target.type, value, engine.now(), startupRoutingMix.audibleChannelIds.has(target.trackId));
       };
-    function resume(target: AutomationTarget, beat: number, duration: number, touch = false) {
-      const value = frozenAutomationValueAt(project, target, beat);
-      if (isEffectiveMasterVolumeTarget(project, target)) {
-        runtimeMasterAutomation.releaseAutomationOverride(value, engine.now(), duration);
-      } else {
-        const graph = graphs.get(target.trackId);
-        if (!graph) {
-          if (touch) throw new CancelledPlaybackRequest();
-          return;
+    function readReference(target: AutomationTarget, beat: number) {
+      const current = runtimeSession.topologyBaseline;
+      const lane = automationLaneForTarget(current.automationLanes, target);
+      if (!lane?.points.length || !isAutomationReadEnabled(current.automationReadState, lane, suspendedGroups())) return null;
+      return automationValueAt(lane, base(target), beat, automationCurveSteps(lane.points, tempoChangeBeats.length));
+    }
+    function base(target: AutomationTarget) {
+      const current = runtimeSession.topologyBaseline;
+      return automationBaseValue(current.tracks.find(t => t.id === target.trackId)!, target, current.audioRouting);
+    }
+    function resume(target: AutomationTarget, release?: number) {
+      const now = engine.now();
+      const right = loop?.endBeat ?? lengthBeats;
+      const duration = release === undefined ? 0.01 : Math.max(0,
+        tempo.beatToSeconds(automationTouchReturnBeat(project, release, right)) - tempo.beatToSeconds(release));
+      const end = now + duration;
+      const start = timeToBeat(end, transportTempo, startBeat, anchorTime);
+      const beat = loop ? automationLoopPosition(start, loop).beat : start;
+      const value = readReference(target, beat) ?? base(target);
+      const current = runtimeSession.topologyBaseline;
+      if (target.type === 'track-filter-cutoff') {
+        const lane = cutoffLanes.get(target.trackId);
+        if (!lane) return;
+        for (const voice of runtimeSession.firedVoices) {
+          if (!voice.detune || voice.trackId !== target.trackId || voice.endTime <= now) continue;
+          rampFromCurrent(voice.detune, value * 1200, now, duration);
+          if (!suspendedGroups().includes('filter')) scheduleFilterCutoff(voice.detune, lane, start, end,
+            voice.endTime, transportTempo, lengthBeats, loop, tempoChangeBeats);
         }
-        graph.releaseAutomationOverride(target.type, value, engine.now(), duration,
-          startupRoutingMix.audibleChannelIds.has(target.trackId));
+        return;
       }
-      scheduleAutomationForWindow(runtimeSession, beat, timeToBeat(engine.now() + duration + LOOKAHEAD_S,
-        runtimeSession.transportTempo, runtimeSession.anchorBeat, runtimeSession.anchorTime), target);
+      const heard = resolveAudioRoutingMix(current, routingPlan).audibleChannelIds.has(target.trackId);
+      const write = mixWriter(graphs, runtimeMasterAutomation, target, effectiveMasterTrackId(current) === target.trackId, heard);
+      if (!write) return;
+      write(value, now, duration);
+      scheduleAutomationForWindow(runtimeSession, start, timeToBeat(end + LOOKAHEAD_S,
+        transportTempo, startBeat, anchorTime), target);
     }
     const automationGraphBridge = {
+      readReference,
       beginOverride: override('beginAutomationOverride'),
       updateOverride: override('updateAutomationOverride'),
-      releaseTouchOverride: (target: AutomationTarget, beat: number) =>
-        resume(target, tempo.secondsToBeat(tempo.beatToSeconds(beat) + AUTOMATION_TOUCH_RETURN_SECONDS),
-          AUTOMATION_TOUCH_RETURN_SECONDS, true),
-      resumeOverride: (target: AutomationTarget, beat: number) => resume(target, beat, 0.010),
+      releaseTouchOverride: resume,
+      resumeOverride: (target: AutomationTarget) => resume(target),
     };
     if (!useStore.getState().attachAutomationPlaybackRuntime(
       requestId,
-      () => scheduler.currentBeat(),
+      () => scheduler.currentUnwrappedBeat(),
       automationGraphBridge,
     )) {
       throw new CancelledPlaybackRequest();
@@ -2499,16 +2524,22 @@ function fireEvents(session: RuntimeSession, due: DueEvent[]): void {
             },
           }
         : undefined;
+      let endTime = event.time + durationSeconds;
+      let voiceDetune: AudioParam | undefined;
       const handle = synth.noteOn(
         payload.pitch,
         event.time,
         durationSeconds,
         payload.velocity,
         noteOptions,
-        cutoff ? (detune, stopTime) => scheduleFilterCutoff(
+        cutoff ? (detune, stopTime) => {
+          voiceDetune = detune;
+          endTime = stopTime;
+          if (!suspendedGroups().includes('filter')) scheduleFilterCutoff(
             detune, cutoff, startBeat, event.time, stopTime, transportTempo,
             session.projectSnapshot.lengthBeats, loop, tempoChangeBeats,
-          ) : undefined,
+          );
+        } : undefined,
       );
       session.firedVoices.push({
         key,
@@ -2516,7 +2547,7 @@ function fireEvents(session: RuntimeSession, due: DueEvent[]): void {
         kind: 'note',
         trackId: payload.trackId,
         time: event.time,
-        endTime: event.time + durationSeconds,
+        endTime, detune: voiceDetune,
         handle: handle ?? null,
       });
     } else {
@@ -2802,36 +2833,18 @@ export function applyRuntimeScheduleContentEdit(
   if (added.length > 0) fireEvents(session, added);
 }
 
-function frozenAutomationValueAt(
-  project: Project,
-  target: AutomationTarget,
-  beat: number,
-): number {
-  const track = project.tracks.find((candidate) => candidate.id === target.trackId);
-  if (!track) return target.type === 'track-volume' ? 1 : 0;
-  const baseValue = automationBaseValue(track, target);
-  const lane = automationLaneForTrack(
-    project.automationLanes,
-    target.trackId,
-    target.type,
-  );
-  return lane && isAutomationReadEnabled(project.automationReadState, lane)
-    ? automationValueAt(lane, baseValue, beat)
-    : baseValue;
+function suspendedGroups() {
+  return useStore.getState().automationRecording.suspendedGroups;
 }
 
-/** Rebuild only one target's cancelled lookahead after manual ownership ends. */
 function scheduleAutomationForWindow(session: RuntimeSession, startBeat: number, endBeat: number, only?: AutomationTarget) {
-  const snapshot = session.projectSnapshot;
-  const latest = useStore.getState().project;
-  const mix = latest.id === snapshot.id ? latest : snapshot;
-  const project = only ? snapshot : { ...snapshot, tracks: mix.tracks, audioRouting: mix.audioRouting };
+  const project = session.topologyBaseline;
   const { loop, tempoChangeBeats, transportTempo, anchorBeat, anchorTime } = session;
   scheduleMixWindow(project, session.graphs, session.masterAutomation,
-    resolveAudioRoutingMix(mix, session.routingPlan).audibleChannelIds, {
+    resolveAudioRoutingMix(project, session.routingPlan).audibleChannelIds, {
       startBeat, endBeat, loop, tempoChangeBeats, sourceTempo: session.tempo, transportTempo, anchorBeat, anchorTime,
-      includeEnd: !only && !loop && endBeat >= snapshot.lengthBeats,
-    }, only);
+      includeEnd: !only && !loop && endBeat >= project.lengthBeats,
+    }, only, false, suspendedGroups());
 }
 
 function scheduleMetronomeForWindow(
@@ -2872,7 +2885,7 @@ function startPositionLoop(session: RuntimeSession): void {
     const {
       transport,
       updatePlaybackPosition,
-      finalizeAutomationRecording,
+      advanceAutomationRecordingCycle,
     } = useStore.getState();
     if (
       transport.phase !== 'playing' ||
@@ -2883,25 +2896,7 @@ function startPositionLoop(session: RuntimeSession): void {
     }
     const beat = session.scheduler.currentBeat();
     if (Number.isFinite(beat) && beat >= 0) {
-      if (session.loop && !session.automationCycleBoundaryHandled) {
-        const unwrappedBeat = timeToBeat(
-          getAudioEngine().now(),
-          session.transportTempo,
-          session.anchorBeat,
-          session.anchorTime,
-        );
-        if (unwrappedBeat >= session.loop.endBeat) {
-          session.automationCycleBoundaryHandled =
-            finalizeAutomationCycleBoundaryOnce(
-              session.automationCycleBoundaryHandled,
-              true,
-              () => finalizeAutomationRecording(
-                'cycle-right-locator',
-                session.loop!.endBeat,
-              ),
-            );
-        }
-      }
+      if (session.loop) advanceAutomationRecordingCycle(session.requestId);
       updatePlaybackPosition(session.requestId, beat);
     }
   }, POSITION_TICK_MS);

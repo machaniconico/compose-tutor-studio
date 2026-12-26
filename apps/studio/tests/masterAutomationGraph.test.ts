@@ -134,6 +134,9 @@ it('meters after pan and rolls back a failing panner connection', () => {
   expect(session.meterSource).toBe(pan);
   session.automation.schedulePan(-1, 1, 'linear');
   expect(pan.pan.linearRampToValueAtTime).toHaveBeenCalledWith(-1, 1);
+  session.automation.schedulePan(0, 0.5, 0.01);
+  expect(pan.pan.cancelAndHoldAtTime).toHaveBeenCalledWith(0.5);
+  expect(pan.pan.linearRampToValueAtTime).toHaveBeenLastCalledWith(0, 0.51);
   session.dispose();
   expect(pan.disconnect).toHaveBeenCalledWith(sink);
   pan.connect.mockImplementationOnce(() => { throw new Error('failed'); });

@@ -257,7 +257,13 @@ test('keeps 44px focusable controls and internal timeline scroll at 320px', asyn
   const trackRead = panel.getByRole('button', { name: 'Track Read: オン' });
   const write = panel.getByRole('radio', { name: 'Write', exact: true });
 
-  for (const control of [globalRead, trackRead, write]) {
+  const fill = panel.getByRole('button', { name: '一定値で塗る', exact: true });
+  await fill.click();
+  const groups = panel.getByRole('group', { name: '再生中だけ変化を止める' });
+  await expect(groups.getByRole('button')).toHaveCount(5);
+  for (const control of [globalRead, trackRead, write, fill, ...await groups.getByRole('button').all(),
+    panel.getByRole('button', { name: 'カーブに合わせて記録' }),
+    panel.getByRole('button', { name: '指定範囲を一定値で塗る' })]) {
     const box = await control.boundingBox();
     expect(box?.height ?? 0).toBeGreaterThanOrEqual(44);
     await control.focus();
@@ -298,4 +304,96 @@ test('keeps 44px focusable controls and internal timeline scroll at 320px', asyn
   expect(layout.documentWidth).toBeLessThanOrEqual(layout.viewportWidth + 1);
   expect(layout.trackTop).toBeGreaterThan(layout.globalTop);
   expect(layout.timelineScrollWidth).toBeGreaterThan(layout.timelineClientWidth);
+});
+
+
+async function shortLoop(page: Page) {
+  await page.getByRole('button', { name: /ループとパンチの設定を開く/ }).click();
+  await page.getByRole('button', { name: /ループ範囲を編集/ }).click();
+  const dialog = page.getByRole('dialog', { name: 'ループ範囲' });
+  await dialog.getByLabel('開始拍').fill('0');
+  await dialog.getByLabel('終了拍').fill('2');
+  await dialog.getByRole('button', { name: '範囲を設定' }).click();
+}
+
+test('fills fractional, loop and remaining ranges with notices, focus and Undo', async ({ page }) => {
+  await openAutomation(page);
+  const panel = page.getByRole('tabpanel', { name: 'オートメーション' });
+  const button = (name: string) => panel.getByRole('button', { name, exact: true });
+  await button('一定値で塗る').press('Enter');
+  await button('ループ範囲を一定値で塗る').click();
+  await expect(panel.getByRole('alert')).toContainText('ループ');
+  await panel.getByLabel('塗る値', { exact: false }).fill('33');
+  await panel.getByLabel('開始（拍）').fill('0.25');
+  await panel.getByLabel('終了（拍）').fill('1.5');
+  await button('指定範囲を一定値で塗る').press('Enter');
+  const points = panel.locator('[data-automation-point-id]');
+  await expect(points).toHaveCount(2);
+  await expect(points.first()).toBeFocused();
+  await expect(points.first()).toHaveAttribute('aria-label', /拍 0.25、値 33%/);
+  await expect(panel.locator('.automation-lane__notice')).toContainText('一定値で塗りました');
+  await page.keyboard.press('Control+z');
+  await expect(points).toHaveCount(0);
+  await expect(panel.locator('.automation-lane__notice')).toContainText('元に戻しました');
+  await shortLoop(page);
+  await button('ループ範囲を一定値で塗る').click();
+  await expect(points.last()).toHaveAttribute('aria-label', /拍 2、値 33%/);
+  await panel.getByLabel('塗る値', { exact: false }).fill('');
+  await button('末尾まで一定値で塗る').click();
+  await expect(points.first()).toHaveAttribute('aria-label', /拍 0、値 33%/);
+  await expect(panel.locator('[data-automation-total-points]')).toHaveAttribute('data-automation-total-points', '2');
+  await points.first().press('PageDown');
+  await expect(points.last()).toHaveAttribute('aria-label', /2点目、拍 32、値 33%/);
+  await expect(points.last()).toBeFocused();
+});
+
+test('waits for pickup, keeps physical key and pointer ownership across wraps and releases both', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await openAutomation(page);
+  await shortLoop(page);
+  const panel = page.getByRole('tabpanel', { name: 'オートメーション' });
+  const pickup = panel.getByRole('button', { name: 'カーブに合わせて記録' });
+  const volume = page.getByRole('region', { name: 'ミキサー', exact: true }).getByRole('slider', { name: 'Chords 音量', exact: true });
+  await panel.getByRole('button', { name: '一定値で塗る', exact: true }).click();
+  await panel.getByLabel('塗る値', { exact: false }).fill('150');
+  await panel.getByRole('button', { name: 'ループ範囲を一定値で塗る' }).click();
+  await pickup.click();
+  await panel.getByRole('radio', { name: 'Touch' }).click();
+  await page.getByRole('button', { name: '再生', exact: true }).click();
+  const pause = page.getByRole('button', { name: '一時停止', exact: true });
+  await expect(pause).toBeVisible();
+  const status = panel.locator('[data-automation-write-status]');
+  const firstId = async () => (await automationPointIds(page))[0];
+  const before = await firstId();
+  await volume.focus();
+  await page.keyboard.down('ArrowDown');
+  await expect(status).toHaveAttribute('data-automation-write-status', 'armed');
+  await page.keyboard.down('End');
+  await expect(status).toHaveAttribute('data-automation-write-status', 'writing');
+  await expect.poll(firstId).not.toBe(before);
+  await expect(status).toHaveAttribute('data-automation-write-status', 'writing');
+  await page.keyboard.up('End');
+  await page.keyboard.up('ArrowDown');
+  await expect(status).toHaveAttribute('data-automation-write-status', 'armed');
+  await pickup.click();
+  await volume.scrollIntoViewIfNeeded();
+  const box = (await volume.boundingBox())!;
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.down();
+  await expect(status).toHaveAttribute('data-automation-write-status', 'writing');
+  const previous = await firstId();
+  await expect.poll(firstId).not.toBe(previous);
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 4);
+  await page.mouse.up();
+  await expect(status).toHaveAttribute('data-automation-write-status', 'armed');
+  await pause.click();
+  const group = panel.getByRole('group', { name: '再生中だけ変化を止める' });
+  await group.getByRole('button', { name: '音量' }).press('Enter');
+  await expect(group).toContainText('一時停止中');
+  await pickup.click();
+  await saveProject(page);
+  await page.reload();
+  await openAutomation(page);
+  await expect(group).not.toContainText('一時停止中');
+  await expect(pickup).toHaveAttribute('aria-pressed', 'false');
 });

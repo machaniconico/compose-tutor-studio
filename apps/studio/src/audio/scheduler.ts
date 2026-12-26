@@ -961,16 +961,19 @@ export class Scheduler {
    * the playback layer to drive the on-screen playhead. Loop-wrapped.
    */
   currentBeat(): number {
+    const raw = this.currentUnwrappedBeat();
+    return this.loop ? wrapBeat(raw, this.loop) : raw;
+  }
+
+  currentUnwrappedBeat(): number {
     const now = this.clock();
     if (now < this.anchorTime) return this.anchorBeat;
-    const raw = timeToBeat(
+    return timeToBeat(
       now,
       this.transportTempo,
       this.anchorBeat,
       this.anchorTime,
     );
-    if (this.loop) return wrapBeat(raw, this.loop);
-    return raw;
   }
 
   private tick(rethrow: boolean): void {

@@ -27,7 +27,6 @@ import {
   AUDIO_RENDER_QUANTUM_FRAMES,
   acquireRuntimeProjectAudioBuffers,
   classifyPlaybackStartFailure,
-  finalizeAutomationCycleBoundaryOnce,
   normalizeTransportLoop,
   planSynchronizedRecordingStartFrame,
   shouldRefreshAudioAssetIssuesAfterFailure,
@@ -36,7 +35,8 @@ import {
   synchronizedRecordingCycleEndBeat,
 } from '../src/audio/playback';
 import { AudioRoutingGraphError } from '../src/audio/graph';
-import { useStore } from '../src/state/store';
+import { MemoryProjectRepository, ProjectSaveCoordinator } from '@cts/project-persistence';
+import { createStudioStore, useStore } from '../src/state/store';
 
 vi.mock('../src/audio/audioWarpThread', () => ({
   createLocalAudioWarpThread: () => Reflect.construct(
@@ -221,19 +221,39 @@ describe('normalizeTransportLoop', () => {
 
 describe('automation loop right locator', () => {
   it('retries a rejected finalization and handles the half-open boundary once after success', () => {
-    const finalize = vi.fn()
-      .mockReturnValueOnce(false)
-      .mockReturnValueOnce(true);
-    let handled = false;
-
-    handled = finalizeAutomationCycleBoundaryOnce(handled, true, finalize);
-    expect(handled).toBe(false);
-    handled = finalizeAutomationCycleBoundaryOnce(handled, true, finalize);
-    expect(handled).toBe(true);
-    handled = finalizeAutomationCycleBoundaryOnce(handled, true, finalize);
-
-    expect(handled).toBe(true);
-    expect(finalize).toHaveBeenCalledTimes(2);
+    const state = createStudioStore(new MemoryProjectRepository()).getState;
+    const trackId = state().project.tracks[0]!.id;
+    state().setLoopRange(1, 4);
+    state().setTrackAutomationMode(trackId, 'write');
+    state().play();
+    const request = state().transport.playbackRequestId;
+    let beat = 2;
+    expect(state().attachAutomationPlaybackRuntime(request, () => beat, {
+      beginOverride: vi.fn(), updateOverride: vi.fn(), releaseTouchOverride: vi.fn(), resumeOverride: vi.fn(),
+    })).toBe(true);
+    state().confirmPlaybackStarted(request);
+    const before = state();
+    const finalize = vi.spyOn(ProjectSaveCoordinator.prototype, 'markDirty').mockReturnValueOnce(false);
+    try {
+      beat = 4;
+      expect(state().advanceAutomationRecordingCycle(request)).toBe(false);
+      expect(state().project).toBe(before.project);
+      expect(state().past).toBe(before.past);
+      expect(state().saveState.revision).toBe(before.saveState.revision);
+      expect(state().automationRecording.status?.code).toBe('commit-rejected');
+      beat = 6;
+      expect(state().advanceAutomationRecordingCycle(request)).toBe(false);
+      expect(finalize).toHaveBeenCalledTimes(1);
+      state().stop();
+      expect(state().finalizeAutomationRecording('stop')).toBe(true);
+      expect(state().finalizeAutomationRecording('stop')).toBe(true);
+      expect(state().automationRecording.passActive).toBe(false);
+      expect(state().project.automationLanes[0]?.points.at(-1)?.beat).toBe(4);
+      expect(state().saveState.revision).toBe(before.saveState.revision + 1);
+      expect(finalize).toHaveBeenCalledTimes(2);
+    } finally {
+      finalize.mockRestore();
+    }
   });
 });
 
@@ -660,4 +680,19 @@ describe('live heavy-audio reservation', () => {
       releaseResolver();
     }
   });
+});
+
+
+it('exposes the unwrapped scheduling clock independently from display position', async () => {
+  const { Scheduler } = await import('../src/audio/scheduler');
+  let now = 10;
+  const scheduler = new Scheduler({ clock: () => now, fire: vi.fn() });
+  scheduler.startAt([], 120, 1, { startBeat: 1, endBeat: 4 }, 10, now);
+  try {
+    now += 3;
+    expect(scheduler.currentUnwrappedBeat()).toBe(7);
+    expect(scheduler.currentBeat()).toBe(1);
+  } finally {
+    scheduler.stop();
+  }
 });

@@ -69,6 +69,7 @@
 }
 
 .automation-lane__target button,
+.automation-lane__automation-controls > button,
 .automation-lane__toolbar button {
   min-height: 44px;
 }
@@ -87,6 +88,11 @@
   color: var(--text-dim);
   font-size: 11px;
   font-weight: 650;
+}
+
+.automation-lane__toolbar input {
+  width: 7em;
+  min-height: 44px;
 }
 
 .automation-lane__toolbar select {

@@ -638,9 +638,10 @@ export class TrackGraph {
     target: AutomationTarget['type'],
     value: number,
     when: number,
-    interpolation: 'hold' | 'linear',
+    interpolation: 'hold' | 'linear' | number,
     audible: boolean,
   ): void {
+    if (typeof interpolation === 'number') this.automationOverrides.delete(target);
     const activeOverride = this.automationOverrides.get(target);
     if (activeOverride) {
       if (when <= activeOverride.until) return;
@@ -1038,6 +1039,7 @@ export function applyReadScalarMixState(
   targets: readonly AutomationTarget[],
   when: number,
   suppliedPlan?: CompiledAudioRoutingPlan,
+  suspended?: Parameters<typeof isAutomationReadEnabled>[2],
 ): boolean {
   const plan = suppliedPlan ?? requireCompiledRouting(project);
   const audible = resolveAudioRoutingMix(project, plan).audibleChannelIds;
@@ -1059,7 +1061,7 @@ export function applyReadScalarMixState(
       target.trackId,
       target.type,
     );
-    if (lane && isAutomationReadEnabled(project.automationReadState, lane)) {
+    if (lane && isAutomationReadEnabled(project.automationReadState, lane, suspended)) {
       // The Track scalar is the lane's value before its first point (and on a
       // later loop pass). The accepted session still owns the old Project
       // snapshot, so preserving it would silently play the stale base value.
@@ -1134,27 +1136,28 @@ export function scheduleSidechains(
 
 /** Shared live lookahead, gesture return and one-pass offline dispatch. */
 export function scheduleMixWindow(project: Project, graphs: Map<string, TrackGraph>, master: MasterAutomationGraph,
-  audible: ReadonlySet<string>, window: AutomationScheduleWindow, only?: AutomationTarget, offline = false) {
+  audible: ReadonlySet<string>, window: AutomationScheduleWindow, only?: AutomationTarget, offline = false,
+  suspended?: Parameters<typeof isAutomationReadEnabled>[2]) {
   const masterId = effectiveMasterTrackId(project);
   const tracks = new Map(project.tracks.map(t => [t.id, t]));
   for (const lane of project.automationLanes) {
     const { target } = lane;
-    if (target.type === 'track-filter-cutoff' || !isAutomationReadEnabled(project.automationReadState, lane)
+    if (target.type === 'track-filter-cutoff' || !isAutomationReadEnabled(project.automationReadState, lane, suspended)
       || (only && automationTargetKey(only) !== automationTargetKey(target))) continue;
     const track = tracks.get(target.trackId);
     if (!track) continue;
-    const graph = graphs.get(track.id);
-    const heard = audible.has(track.id);
-    const output = track.id === masterId;
-    if (!output && (!graph || (offline && !heard))) continue;
-    let write: AutomationParamWriter | null;
-    if (isV14ReadTarget(target)) {
-      if (!lane.points.length) continue;
-      write = output ? master.automationWriter(target) : graph!.automationWriter(target);
-    } else {
-      write = output ? master.scheduleAutomation.bind(master)
-        : (v, t, i) => graph!.scheduleAutomation(target.type, v, t, i, heard);
-    }
+    if (offline && track.id !== masterId && !audible.has(track.id)) continue;
+    if (isV14ReadTarget(target) && !lane.points.length) continue;
+    const write = mixWriter(graphs, master, target, track.id === masterId, audible.has(track.id));
     if (write) scheduleAutomationWindow(lane, automationBaseValue(track, target, project.audioRouting), window, write);
   }
+}
+
+export function mixWriter(graphs: Map<string, TrackGraph>, master: MasterAutomationGraph,
+  target: AutomationTarget, output: boolean, heard: boolean): AutomationParamWriter | null {
+  const graph = graphs.get(target.trackId);
+  if (!output && !graph) return null;
+  if (isV14ReadTarget(target)) return (output ? master : graph!).automationWriter(target);
+  return output ? master.scheduleAutomation.bind(master)
+    : (v, t, i) => graph!.scheduleAutomation(target.type, v, t, i, heard);
 }
