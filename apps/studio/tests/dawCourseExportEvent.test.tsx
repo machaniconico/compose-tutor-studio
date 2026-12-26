@@ -6,6 +6,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 import type { AppEvent } from '@cts/tutorial-engine';
 import { installLocalStorage } from './localStorageStub';
 import { subscribeAppEvents } from '../src/state/appEvents';
+import { createTrack } from '@cts/project-model';
 
 const mocks = vi.hoisted(() => ({
   render: vi.fn(async () => ({ lease: true })),
@@ -107,6 +108,50 @@ describe('export.wav event', () => {
 });
 
 describe('export menu sharing controls', () => {
+  it('updates the reconstruction guidance when Bus files are toggled', async () => {
+    const user = userEvent.setup();
+    const project = useStore.getState().project;
+    const bus = createTrack('Bus', 'bus');
+    useStore.setState({ project: {
+      ...project,
+      tracks: [...project.tracks, bus],
+      audioRouting: {
+        ...project.audioRouting,
+        outputs: [
+          ...project.audioRouting.outputs.slice(1),
+          { sourceTrackId: project.audioRouting.outputs[0]!.sourceTrackId, destination: { type: 'bus', trackId: bus.id } },
+          { sourceTrackId: bus.id, destination: { type: 'master' } },
+        ],
+      },
+    } });
+    renderExportMenu();
+
+    const guidance = screen.getByRole('status');
+    const buses = screen.getByRole('checkbox', { name: 'Bus トラックを含める' });
+    expect(guidance.textContent).toContain('元のミックスを再現できます');
+    expect(guidance.textContent).toContain('リミッター');
+    await user.click(buses);
+    expect(guidance.textContent).toContain('違って聞こえる');
+    expect(guidance.textContent).toContain('二重に鳴らないよう');
+    await user.keyboard('[Space]');
+    expect(guidance.textContent).toContain('元のミックスを再現できます');
+    expect(guidance.textContent).not.toContain('二重に鳴らないよう');
+  });
+
+  it('shows the compressor caution independently of the Bus option', () => {
+    const project = useStore.getState().project;
+    useStore.setState({ project: {
+      ...project,
+      tracks: project.tracks.map((track) => track.type === 'master'
+        ? { ...track, effects: [{ id: 'compressor', type: 'compressor', enabled: true, params: {} }] }
+        : track),
+    } });
+    renderExportMenu();
+    const guidance = screen.getByRole('status');
+    expect(guidance.textContent).toContain('違って聞こえる');
+    expect(guidance.textContent).toContain('Master のコンプレッサー');
+  });
+
   it('applies both presets to the controls and subsequent WAV exports', async () => {
     const user = userEvent.setup();
     renderExportMenu();

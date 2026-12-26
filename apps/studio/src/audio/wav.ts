@@ -607,6 +607,8 @@ export type WavRenderOptions = WavFormatOptions & Readonly<{
   signal?: AbortSignal;
   /** Pad the output with silence to at least this many frames (stem alignment). */
   minFrames?: number;
+  /** When isolating a source stem, preserve the mix's mute, solo and route gates. */
+  respectMixRouting?: boolean;
   /** Measure integrated loudness after rendering (read-only; bytes are unchanged). */
   measureLoudness?: boolean;
   /** Apply one gain toward −14 LUFS, capped at −1 dBTP, before encoding. Default off. */
@@ -737,10 +739,12 @@ export function resolveSelectedTrackRoutingMix(
   project: Project,
   trackId: string,
   plan: CompiledAudioRoutingPlan,
+  mix?: ResolvedAudioRoutingMix,
 ): ResolvedAudioRoutingMix {
   const sends = resolveRoutingSendLevels(project);
   const groups = resolveVcaByTrack(project.vcaGroups);
-  const audibleChannelIds = new Set<string>(groups.get(trackId)?.mute ? [] : [trackId]);
+  const audible = mix ? mix.audibleChannelIds.has(trackId) : !groups.get(trackId)?.mute;
+  const audibleChannelIds = new Set<string>(audible ? [trackId] : []);
   const activeEdgeIds = new Set<string>();
   const edgeGains = new Map<string, number>();
   const pending = [...audibleChannelIds];
@@ -749,11 +753,13 @@ export function resolveSelectedTrackRoutingMix(
     if (!sourceId) continue;
     for (const edge of plan.edges) {
       if (edge.sourceTrackId !== sourceId) continue;
+      const key = audioRoutingEdgeKey(edge);
+      if (mix && !mix.activeEdgeIds.has(key)) continue;
+      if (mix && edge.destination.type === 'bus' && !mix.audibleChannelIds.has(edge.destination.trackId)) continue;
       if (edge.destination.type === 'bus' && groups.get(edge.destination.trackId)?.mute) continue;
       const send = edge.kind === 'send' ? sends.get(edge.sendId) : null;
       if (edge.kind === 'send' && !send?.canOpen) continue;
       const gain = send?.gain ?? 1;
-      const key = audioRoutingEdgeKey(edge);
       activeEdgeIds.add(key);
       edgeGains.set(key, gain);
       if (
@@ -806,10 +812,10 @@ export async function renderSelectedTrackToWav(
   trackId: string | null,
   options: WavRenderOptions = {},
 ): Promise<WavRenderLease> {
-  return renderWavWithRouting(...selectedTrackInputs(project, trackId), options);
+  return renderWavWithRouting(...selectedTrackInputs(project, trackId, options.respectMixRouting), options);
 }
 
-function selectedTrackInputs(project: Project, trackId: string | null) {
+function selectedTrackInputs(project: Project, trackId: string | null, respectMixRouting = false) {
   const sourceProject = resolveWavRenderProject(project, {
     kind: 'selected-track',
     trackId,
@@ -819,6 +825,7 @@ function selectedTrackInputs(project: Project, trackId: string | null) {
     project,
     trackId as string,
     compiledRouting,
+    respectMixRouting ? resolveAudioRoutingMix(project, compiledRouting) : undefined,
   );
   return [project, sourceProject, compiledRouting, routingMix] as const;
 }
@@ -830,7 +837,7 @@ export function planSelectedTrackWavRender(
   options: WavRenderOptions = {},
   minFrames = options.minFrames,
 ): WavRenderPlan {
-  return prepareWavRender(...selectedTrackInputs(project, trackId), {
+  return prepareWavRender(...selectedTrackInputs(project, trackId, options.respectMixRouting), {
     ...options,
     minFrames,
   }).plan;

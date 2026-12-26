@@ -13,7 +13,7 @@
 //   relative levels.
 // - Memory: one stem render at a time (one Float32 offline buffer alive at
 //   once); only the encoded WAV bytes accumulate in the ZIP.
-import { compileAudioRouting, type Project, type Track } from '@cts/project-model';
+import { canTriggerSidechain, compileAudioRouting, type Project, type Track } from '@cts/project-model';
 import {
   planBusTrackWavRender,
   planSelectedTrackWavRender,
@@ -99,12 +99,10 @@ export type StemExportOptions = Readonly<{
   range?: WavRenderRange;
 }>;
 
-/** Source Tracks and optional fed Buses on active paths to Master. */
-export function stemTracks(project: Project, options: StemExportOptions = {}): Track[] {
+/** Source Tracks and fed Buses on active paths to Master. */
+function resolveStemTracks(project: Project) {
   const compiled = compileAudioRouting(project);
-  if (!compiled.ok) {
-    throw new StemExportError('ルーティングに問題があるため、ステムを書き出せません。');
-  }
+  if (!compiled.ok) return null;
   const mix = resolveAudioRoutingMix(project, compiled.plan);
   const outgoing = new Map<string, typeof compiled.plan.edges[number][]>();
   for (const edge of compiled.plan.edges) {
@@ -128,8 +126,6 @@ export function stemTracks(project: Project, options: StemExportOptions = {}): T
       mix.audibleChannelIds.has(track.id) &&
       reachesMaster.has(track.id),
   );
-  if (!options.includeBuses) return sources;
-
   const fedChannels = new Set(sources.map((track) => track.id));
   for (const trackId of compiled.plan.topologicalTrackIds) {
     if (!fedChannels.has(trackId)) continue;
@@ -139,9 +135,78 @@ export function stemTracks(project: Project, options: StemExportOptions = {}): T
       }
     }
   }
-  return project.tracks.filter(
-    (track) => fedChannels.has(track.id),
-  );
+  const tracks = project.tracks.filter((track) => fedChannels.has(track.id));
+  return { sources, tracks, fedChannels };
+}
+
+const INVALID_ROUTING_MESSAGE = '音の送り先に問題があるため、ステムを書き出せません。';
+
+export function stemTracks(project: Project, options: StemExportOptions = {}): Track[] {
+  const scope = resolveStemTracks(project);
+  if (!scope) throw new StemExportError(INVALID_ROUTING_MESSAGE);
+  return options.includeBuses ? scope.tracks : scope.sources;
+}
+
+const reconstructionNotes = {
+  'bus-overlap': 'Bus の WAV には、そこに送ったトラックの音も入っています。同じ音が二重に鳴らないよう、元のトラックか Bus のどちらか一方を使ってください。',
+  sidechain: '別のトラックに合わせて音量を下げる設定（サイドチェイン）により、個別に書き出すと音量の下がり方が変わることがあります。',
+  'bus-compressor': 'Bus のコンプレッサーは、1 トラックだけを鳴らすときと複数の音が重なるときで、音量の抑え方が変わることがあります。',
+  'master-compressor': 'Master のコンプレッサーは、1 トラックだけを鳴らすときと複数の音が重なるときで、音量の抑え方が変わることがあります。',
+  'master-limiter-headroom': '音が重なって大きくなると、Master のリミッターが音量を抑え、足し合わせた音と元のミックスに差が出ることがあります。',
+  'invalid-master-volume': 'Master の音量設定を確認してください。',
+  'invalid-routing': INVALID_ROUTING_MESSAGE,
+  'no-source-stems': 'ミュートやソロの設定を確認してください。',
+};
+
+export type StemReconstructionReason = keyof typeof reconstructionNotes;
+
+export function analyzeStemReconstruction(
+  project: Project,
+  options: StemExportOptions = {},
+): { linearSumExpected: boolean; reasons: StemReconstructionReason[]; summary: string; notes: string[] } {
+  const scope = resolveStemTracks(project);
+  if (!scope) {
+    return { linearSumExpected: false, reasons: ['invalid-routing'], summary: INVALID_ROUTING_MESSAGE, notes: [] };
+  }
+  if (scope.sources.length === 0) {
+    return {
+      linearSumExpected: false,
+      reasons: ['no-source-stems'],
+      summary: '足し合わせに使えるトラックがありません。',
+      notes: [reconstructionNotes['no-source-stems']],
+    };
+  }
+
+  const reasons: StemReconstructionReason[] = [];
+  const buses = scope.tracks.filter((track) => track.type === 'bus');
+  const master = project.tracks.find((track) => track.type === 'master');
+  const hasCompressor = (track: Track) => track.effects.some((effect) => effect.enabled && effect.type === 'compressor');
+  if (options.includeBuses && buses.length > 0) reasons.push('bus-overlap');
+
+  const triggerIds = new Set(project.tracks.filter(canTriggerSidechain).map((track) => track.id));
+  // Trigger events can duck an audible target even when the trigger track is muted.
+  if (project.sidechains.some((route) => route.enabled && route.amount > 0
+    && scope.fedChannels.has(route.targetTrackId) && triggerIds.has(route.sourceTrackId))) {
+    reasons.push('sidechain');
+  }
+  if (buses.some(hasCompressor)) reasons.push('bus-compressor');
+  if (master && hasCompressor(master)) reasons.push('master-compressor');
+  if (master && (!Number.isFinite(master.volume) || master.volume < 0 || master.volume > 2)) {
+    reasons.push('invalid-master-volume');
+  }
+
+  const linearSumExpected = reasons.length === 0;
+  const notes = reasons.map((reason) => reconstructionNotes[reason]);
+  if (options.includeMaster) notes.push('Master の WAV は完成したミックスです。聴き比べに使えます。');
+  if (scope.sources.length > 1) notes.push(reconstructionNotes['master-limiter-headroom']);
+  return {
+    linearSumExpected,
+    reasons,
+    summary: linearSumExpected
+      ? '各トラックの WAV を同じ位置に重ね、音量を変えずに再生すると、元のミックスを再現できます。'
+      : 'WAV をそのまま足すと、元のミックスと違って聞こえることがあります。',
+    notes,
+  };
 }
 
 /** Exact STORE archive size: local entries, central directory and end record. */
@@ -185,7 +250,7 @@ function prepareStemZip(project: Project, format: WavFormatOptions, options: Ste
   if (tracks.length === 0 && !options.includeMaster) {
     throw new StemExportError('書き出せるトラックがありません。ミュートやソロの設定を確認してください。');
   }
-  const renderOptions = options.range ? { ...format, range: options.range } : format;
+  const renderOptions = { ...format, ...(options.range ? { range: options.range } : {}), respectMixRouting: true };
   const plans = tracks.map((track) => track.type === 'bus'
     ? planBusTrackWavRender(project, track.id, renderOptions)
     : planSelectedTrackWavRender(project, track.id, renderOptions));

@@ -35,7 +35,13 @@ import {
 } from './download';
 import { ZipStoreLimitError } from './zipStore';
 import { saveWavRenderLease } from './wavExport';
-import { buildStemZip, StemExportError, stemZipFileName, type StemExportOptions } from './exportStems';
+import {
+  analyzeStemReconstruction,
+  buildStemZip,
+  StemExportError,
+  stemZipFileName,
+  type StemExportOptions,
+} from './exportStems';
 import {
   selectedTrackWavAvailability,
   selectedTrackWavFileName,
@@ -308,39 +314,48 @@ function ExportRangeControl({
 type StemExtras = Required<Pick<StemExportOptions, 'includeBuses' | 'includeMaster'>>;
 
 function StemZipControls({
+  project,
   optionsRef,
   disabled,
 }: {
+  project: Project;
   optionsRef: MutableRefObject<StemExtras>;
   disabled: boolean;
 }) {
   const [options, setOptions] = useState(optionsRef.current);
+  const { summary, notes } = useMemo(() => analyzeStemReconstruction(project, options), [project, options]);
   const update = (key: keyof StemExtras, checked: boolean) => {
     const next = { ...options, [key]: checked };
     optionsRef.current = next;
     setOptions(next);
   };
   return (
-    <div className="export-menu__row export-menu__wav-format" role="group" aria-label="ステムZIPの追加ファイル">
-      <label>
-        <input
-          type="checkbox"
-          checked={options.includeBuses}
-          disabled={disabled}
-          onChange={(e) => update('includeBuses', e.target.checked)}
-        />
-        Bus トラックを含める
-      </label>
-      <label>
-        <input
-          type="checkbox"
-          checked={options.includeMaster}
-          disabled={disabled}
-          onChange={(e) => update('includeMaster', e.target.checked)}
-        />
-        Master ミックスを含める
-      </label>
-    </div>
+    <>
+      <div className="export-menu__row export-menu__wav-format" role="group" aria-label="ステムZIPの追加ファイル">
+        <label>
+          <input
+            type="checkbox"
+            checked={options.includeBuses}
+            disabled={disabled}
+            onChange={(e) => update('includeBuses', e.target.checked)}
+          />
+          Bus トラックを含める
+        </label>
+        <label>
+          <input
+            type="checkbox"
+            checked={options.includeMaster}
+            disabled={disabled}
+            onChange={(e) => update('includeMaster', e.target.checked)}
+          />
+          Master ミックスを含める
+        </label>
+      </div>
+      <div className="export-menu__group" role="status">
+        <p className="export-menu__hint">{summary}</p>
+        {notes.map((note) => <p className="export-menu__hint" key={note}>{note}</p>)}
+      </div>
+    </>
   );
 }
 
@@ -840,7 +855,7 @@ export function ExportMenuContent({
                   {renderingStems ? 'ステムを書き出し中…' : 'ステムZIP'}
                 </button>
               </div>
-              <StemZipControls optionsRef={stemOptionsRef} disabled={operationBusy} />
+              <StemZipControls project={project} optionsRef={stemOptionsRef} disabled={operationBusy} />
               <ExportRangeControl
                 scopeRef={rangeScopeRef}
                 publishScopeRef={publishRangeScopeRef}
@@ -859,9 +874,11 @@ export function ExportMenuContent({
               <p className="export-menu__hint">
                 選択中: {selectedWav.track?.name ?? 'なし'}。楽器・ドラム・オーディオに対応します。
                 保存済みのミュート／ソロは無視し、下流Bus、センド、エフェクト、オートメーション込みで書き出します。
-                個別WAVを加算しても元のミックスを再現するものではありません。
-                ステムZIPにも「書き出す範囲」の選択が適用されます。ミキサーで鳴らないトラックは省き、音量をそろえる設定は使わず、全ファイルを同じ長さにそろえます。
+                選択トラックの個別WAVを加算しても元のミックスを再現するものではありません。
                 {selectedWav.reason ? ` ${selectedWav.reason}` : ''}
+              </p>
+              <p className="export-menu__hint">
+                ステムZIPにも「書き出す範囲」の選択が適用されます。ミキサーで鳴らないトラックは省き、音量をそろえる設定は使わず、全ファイルを同じ長さにそろえます。
               </p>
             </section>
 

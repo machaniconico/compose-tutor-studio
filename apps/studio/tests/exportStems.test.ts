@@ -2,6 +2,7 @@ import { type Project } from '@cts/project-model';
 import { describe, expect, it, vi } from 'vitest';
 import { createDefaultProject } from '../src/state/defaultProject';
 import {
+  analyzeStemReconstruction,
   assertStemZipFits,
   buildStemZip,
   MAX_STEM_ZIP_BYTES,
@@ -155,6 +156,100 @@ function routed(patch: Record<string, Partial<Project['tracks'][number]>> = {}):
 }
 const names = (project: Project) => stemTracks(project).map((t) => t.name);
 
+describe('stem reconstruction', () => {
+  const compressor = { id: 'comp', type: 'compressor' as const, enabled: true, params: {} };
+  const sidechain = (project: Project, targetTrackId: string) => ({
+    id: 'duck', sourceTrackId: project.tracks[1]!.id, targetTrackId,
+    enabled: true, amount: 0.5, attackSeconds: 0.01, releaseSeconds: 0.1,
+  });
+
+  it('expects a linear sum through linear buses and with an optional Master reference', () => {
+    const analysis = analyzeStemReconstruction(routed(), { includeMaster: true });
+    expect(analysis).toMatchObject({ linearSumExpected: true, reasons: [] });
+    expect(analysis.notes).toEqual([
+      expect.stringContaining('聴き比べ'),
+      expect.stringContaining('リミッター'),
+    ]);
+  });
+
+  it('warns about double-counting only when a Bus is actually included', () => {
+    const options = { includeBuses: true };
+    expect(analyzeStemReconstruction(routed(), options)).toMatchObject({
+      linearSumExpected: false, reasons: ['bus-overlap'], notes: expect.arrayContaining([expect.stringContaining('二重')]),
+    });
+    expect(analyzeStemReconstruction(base, options).linearSumExpected).toBe(true);
+    expect(analyzeStemReconstruction(routed({ Bus: { mute: true }, Return: { mute: true } }), options)
+      .linearSumExpected).toBe(true);
+  });
+
+  it.each(['source', 'bus'])('warns about ducking on an audible %s', (target) => {
+    const project = routed({ Bass: { mute: true } });
+    project.sidechains = [sidechain(project, target === 'source' ? project.tracks[0]!.id : 'bus')];
+    expect(analyzeStemReconstruction(project)).toMatchObject({ linearSumExpected: false, reasons: ['sidechain'] });
+  });
+
+  it.each(['disabled', 'zero amount', 'muted target', 'blocked target', 'missing trigger'])(
+    'ignores ducking with %s', (condition) => {
+      const project = routed(condition === 'muted target' ? { Chords: { mute: true } }
+        : condition === 'blocked target' ? { Bus: { mute: true } } : {});
+      const route = sidechain(project, project.tracks[0]!.id);
+      if (condition === 'disabled') route.enabled = false;
+      if (condition === 'zero amount') route.amount = 0;
+      if (condition === 'missing trigger') route.sourceTrackId = 'missing';
+      project.sidechains = [route];
+      expect(analyzeStemReconstruction(project)).toMatchObject({ linearSumExpected: true, reasons: [] });
+    },
+  );
+
+  it.each([
+    ['Bus', 'bus-compressor'],
+    ['Return', 'bus-compressor'],
+    ['Master', 'master-compressor'],
+  ])('warns about an active compressor on %s', (name, reason) => {
+    expect(analyzeStemReconstruction(routed({ [name]: { effects: [compressor] } })))
+      .toMatchObject({ linearSumExpected: false, reasons: [reason] });
+  });
+
+  it('collects multiple independent cautions', () => {
+    const project = routed({ Bus: { effects: [compressor] }, Master: { effects: [{ ...compressor, id: 'master-comp' }] } });
+    project.sidechains = [sidechain(project, 'bus')];
+    expect(analyzeStemReconstruction(project, { includeBuses: true }).reasons)
+      .toEqual(['bus-overlap', 'sidechain', 'bus-compressor', 'master-compressor']);
+  });
+
+  it('ignores disabled effects, source inserts, and buses outside active paths', () => {
+    const project = routed({
+      Chords: { effects: [{ ...compressor, id: 'source-comp' }] },
+      Bus: { effects: [{ ...compressor, id: 'bus-comp' }], mute: true },
+      Return: { effects: [{ ...compressor, id: 'return-comp' }] },
+      Master: { effects: [{ ...compressor, enabled: false }] },
+    });
+    project.audioRouting.sends[0]!.gain = 0;
+    expect(analyzeStemReconstruction(project, { includeBuses: true }))
+      .toMatchObject({ linearSumExpected: true, reasons: [] });
+  });
+
+  it('excludes paths closed by solo from warnings', () => {
+    const project = routed({ Bass: { solo: true }, Bus: { effects: [compressor] } });
+    project.sidechains = [sidechain(project, project.tracks[0]!.id)];
+    expect(analyzeStemReconstruction(project, { includeBuses: true }))
+      .toMatchObject({ linearSumExpected: true, reasons: [], notes: [] });
+  });
+
+  it.each([Number.NaN, Infinity, -0.1, 2.1])('rejects invalid Master volume %s', (volume) => {
+    expect(analyzeStemReconstruction(routed({ Master: { volume } })))
+      .toMatchObject({ linearSumExpected: false, reasons: ['invalid-master-volume'] });
+  });
+
+  it('reports when no sources can be exported or the routing is invalid', () => {
+    expect(analyzeStemReconstruction(withTracks(() => ({ mute: true }))))
+      .toMatchObject({ linearSumExpected: false, reasons: ['no-source-stems'] });
+    const project = routed();
+    project.audioRouting.outputs[0]!.destination = { type: 'bus', trackId: 'missing' };
+    expect(analyzeStemReconstruction(project)).toMatchObject({ linearSumExpected: false, reasons: ['invalid-routing'] });
+  });
+});
+
 describe('stem audibility follows the mixer routing', () => {
   it('keeps every source when nothing is soloed or muted', () => {
     expect(names(routed())).toEqual(['Chords', 'Bass', 'Melody', 'Drums']);
@@ -294,6 +389,7 @@ describe('optional Bus and Master stems', () => {
       },
       renderSelectedTrackToWav: (_p: Project, id: string, renderOptions: unknown) => {
         expect(['bus', 'ret']).not.toContain(id);
+        expect(renderOptions).toMatchObject({ respectMixRouting: true });
         return acquire(id, renderOptions);
       },
     }));
