@@ -1,3 +1,4 @@
+import { encodePcmToM4a, estimateM4aEncodingBytes } from './m4aEncoder';
 import { prepareAutomatedReverb } from './effects';
 import { hasInsertAutomation, masterControls } from './automation';
 // Offline render to 16-bit PCM WAV.
@@ -779,7 +780,7 @@ export function resolveSelectedTrackRoutingMix(
 }
 
 /**
- * A rendered WAV and its process-wide memory reservation.
+ * Rendered audio and its process-wide memory reservation.
  *
  * The caller must release the lease only after the browser download handoff or
  * native file gateway has settled. Release is idempotent.
@@ -805,6 +806,21 @@ export async function renderProjectToWav(
   const routingPlan = requireCompiledRouting(project);
   const routingMix = resolveAudioRoutingMix(project, routingPlan);
   return renderWavWithRouting(project, project, routingPlan, routingMix, options);
+}
+
+export type M4aRenderOptions = Omit<WavRenderOptions, 'bitDepth' | 'dither'> & Readonly<{
+  bitrate?: number;
+}>;
+
+/** Render the same mix as WAV, then encode its Float32 samples as AAC. */
+export async function renderProjectToM4a(
+  project: Project,
+  options: M4aRenderOptions = {},
+): Promise<WavRenderLease> {
+  options.signal?.throwIfAborted();
+  const routingPlan = requireCompiledRouting(project);
+  const routingMix = resolveAudioRoutingMix(project, routingPlan);
+  return renderWavWithRouting(project, project, routingPlan, routingMix, options, { bitrate: options.bitrate });
 }
 
 export async function renderSelectedTrackToWav(
@@ -956,6 +972,7 @@ async function renderWavWithRouting(
   routingPlan: CompiledAudioRoutingPlan,
   routingMix: ResolvedAudioRoutingMix,
   options: WavRenderOptions,
+  m4a?: { bitrate: number | undefined },
 ): Promise<WavRenderLease>;
 async function renderWavWithRouting(
   fullProject: Project,
@@ -971,13 +988,22 @@ async function renderWavWithRouting(
   routingPlan: CompiledAudioRoutingPlan,
   routingMix: ResolvedAudioRoutingMix,
   options: WavRenderOptions,
-  dryTrackId?: string,
+  output?: string | { bitrate: number | undefined },
 ): Promise<WavRenderLease | DryLease> {
+  const dryTrackId = typeof output === 'string' ? output : undefined;
+  const m4a = typeof output === 'object' ? output : undefined;
   const sidechains = activeSidechains(fullProject);
 
-  const { project, sourceProject, events, audioClipPlans, plan } = prepareWavRender(
+  const { project, sourceProject, events, audioClipPlans, plan: wavPlan } = prepareWavRender(
     fullProject, fullSourceProject, routingPlan, routingMix, options,
   );
+  const pcmBytes = (wavPlan.frames + (options.range?.startTick ? wavPlan.outputFrames : 0))
+    * RENDER_CHANNELS * Float32Array.BYTES_PER_ELEMENT;
+  const plan = m4a ? {
+    ...wavPlan,
+    exportEstimatedBytes: Math.max(wavPlan.exportEstimatedBytes,
+      pcmBytes + estimateM4aEncodingBytes(wavPlan.outputFrames)),
+  } : wavPlan;
   const range = options.range;
   assertRoutingGraphNodeBudget(project, routingPlan, 'disabled');
   const { index: musicalTime, tempo } = createProjectMusicalTime(project);
@@ -1052,6 +1078,7 @@ async function renderWavWithRouting(
     const audioVoices = new Map<string, AudioClipVoiceManager>();
     let audioBuffers: AudioClipPlaybackBufferLease | null = null;
     let renderOutput: GainNode | null = null;
+    let lease: WavRenderLease;
     try {
       const sourceBuffers = await acquireProjectAudioBuffers(preparedAudio, ctx, {
         cache: audioAssetCache,
@@ -1212,6 +1239,7 @@ async function renderWavWithRouting(
 
       const rendered = await ctx.startRendering();
       if (failed) throw new Error('リバーブの処理に失敗しました。');
+      if (m4a) options.signal?.throwIfAborted();
       if (dryTrackId) {
         const left = rendered.getChannelData(0);
         const claim = resourceReservation.claim(left.byteLength * dryChannels);
@@ -1249,23 +1277,27 @@ async function renderWavWithRouting(
             let limitedByPeak = first.limitedByPeak;
             scaleInPlace(channels, gainDb);
             source = channels;
-            const encodeOptions = { bitDepth: plan.bitDepth, dither: options.dither === true };
-            normalizedWav = encodeWav(channels, plan.sampleRate, encodeOptions);
-            let outputPeak = await encodedPeakDbtp(normalizedWav, options.signal);
-            // PCM rounding or dither can still cross the ceiling: lower by the excess, at most twice.
-            for (let retry = 0; retry < 2 && outputPeak > NORMALIZE_TRUE_PEAK_CEILING_DBTP; retry += 1) {
-              const drop = outputPeak - NORMALIZE_TRUE_PEAK_CEILING_DBTP + 0.005;
-              scaleInPlace(channels, -drop);
-              gainDb -= drop;
-              limitedByPeak = true;
+            let outputPeak: number | undefined;
+            if (!m4a) {
+              const encodeOptions = { bitDepth: plan.bitDepth, dither: options.dither === true };
               normalizedWav = encodeWav(channels, plan.sampleRate, encodeOptions);
               outputPeak = await encodedPeakDbtp(normalizedWav, options.signal);
+              // PCM rounding or dither can still cross the ceiling: lower by the excess, at most twice.
+              for (let retry = 0; retry < 2 && outputPeak > NORMALIZE_TRUE_PEAK_CEILING_DBTP; retry += 1) {
+                const drop = outputPeak - NORMALIZE_TRUE_PEAK_CEILING_DBTP + 0.005;
+                scaleInPlace(channels, -drop);
+                gainDb -= drop;
+                limitedByPeak = true;
+                normalizedWav = encodeWav(channels, plan.sampleRate, encodeOptions);
+                outputPeak = await encodedPeakDbtp(normalizedWav, options.signal);
+              }
             }
             const outputLoudness = await measureIntegratedLoudness(channels, plan.sampleRate, {
               signal: options.signal,
             });
             levels = {
-              loudness: measured.loudness, outputLoudness, outputPeak,
+              loudness: measured.loudness, outputLoudness,
+              ...(outputPeak !== undefined ? { outputPeak } : {}),
               appliedGainDb: gainDb, limitedByPeak, normalized: true,
             };
           }
@@ -1276,13 +1308,22 @@ async function renderWavWithRouting(
           levels = { loudness, outputLoudness: loudness, appliedGainDb: 0, limitedByPeak: false, normalized: false };
         }
       }
-      // Dither runs inside the encoder, after any gain above.
-      const wav = normalizedWav ?? encodeWav(source, plan.sampleRate, {
-        bitDepth: plan.bitDepth,
-        dither: options.dither === true,
-      });
-      const blob = new Blob([wav], { type: 'audio/wav' });
-      const lease: WavRenderLease = {
+      let blob: Blob;
+      if (m4a) {
+        const [left, right] = Array.isArray(source) ? source : collectChannels(source);
+        blob = await encodePcmToM4a(left!, right!, plan.sampleRate, {
+          ...(m4a.bitrate !== undefined ? { bitrate: m4a.bitrate } : {}),
+          ...(options.signal ? { signal: options.signal } : {}),
+        });
+      } else {
+        // Dither runs inside the WAV encoder, after any gain above.
+        const wav = normalizedWav ?? encodeWav(source, plan.sampleRate, {
+          bitDepth: plan.bitDepth,
+          dither: options.dither === true,
+        });
+        blob = new Blob([wav], { type: 'audio/wav' });
+      }
+      lease = {
         blob,
         ...(levels ? { levels } : {}),
         get released() {
@@ -1290,8 +1331,6 @@ async function renderWavWithRouting(
         },
         release: () => resourceReservation.release(),
       };
-      reservationTransferred = true;
-      return lease;
     } finally {
       for (const synth of synths.values()) synth.dispose();
       for (const drum of drums.values()) drum.dispose();
@@ -1316,12 +1355,17 @@ async function renderWavWithRouting(
         // The offline graph may already have been torn down after a render error.
       }
     }
+    reservationTransferred = true;
+    return lease;
   } finally {
     // Inner cleanup releases this export's decoded lease. Drop its now-unused
     // LRU entry before either relinquishing the reservation on failure or
     // transferring it to the successful WavRenderLease.
     try {
       audioAssetCache.clearUnused();
+    } catch (error) {
+      reservationTransferred = false;
+      throw error;
     } finally {
       if (!reservationTransferred) resourceReservation.release();
     }

@@ -1,7 +1,7 @@
 // Export menu in the top bar: MIDI / WAV / project-file export, and project-file
 // import. Surfaces progress + errors as toasts and emits export app events.
 
-import { useEffect, useMemo, useRef, useState, type MutableRefObject, type ReactNode } from 'react';
+import { useEffect, useId, useMemo, useRef, useState, type MutableRefObject, type ReactNode } from 'react';
 import { exportProjectToMusicXml } from './exportMusicXml';
 import { MidiExportError, parseVocalLyrics, projectToMidi, projectToVocalMidi } from '@cts/midi-io';
 import {
@@ -18,12 +18,14 @@ import { publishAppEvent } from '../../state/appEvents';
 import { pushToast } from '../../state/tutorialBridgeStore';
 import {
   renderProjectToWav,
+  renderProjectToM4a,
   renderSelectedTrackToWav,
   WavRenderLimitError,
   DEFAULT_WAV_FORMAT,
   type WavFormatOptions,
   type WavRenderLevels,
 } from '../../audio/wav';
+import { isM4aExportSupported } from '../../audio/m4aEncoder';
 import { AudioAssetPlaybackError } from '../../audio/audioAssetResolver';
 import { AudioClipPlanLimitError } from '../../audio/audioClipPlanner';
 import { AudioWarpDspError } from '../../audio/audioWarpDsp';
@@ -185,23 +187,21 @@ const WAV_PRESETS = [
   { label: '制作・仕上げ用', sampleRate: 48000, bitDepth: 24, normalize: false },
 ] as const;
 
-/** Keep the visible WAV controls and the export handlers in sync. */
+/** Sample rate and loudness settings also apply to the M4A mix. */
 function WavFormatControls({
-  formatRef,
-  normalizeRef,
+  format,
+  setFormat,
+  normalize,
+  setNormalize,
   disabled,
 }: {
-  formatRef: MutableRefObject<Required<WavFormatOptions>>;
-  normalizeRef: MutableRefObject<boolean>;
+  format: Required<WavFormatOptions>;
+  setFormat: (format: Required<WavFormatOptions>) => void;
+  normalize: boolean;
+  setNormalize: (normalize: boolean) => void;
   disabled: boolean;
 }) {
-  const [format, setFormat] = useState({ ...formatRef.current });
-  const [normalize, setNormalize] = useState(normalizeRef.current);
-  const update = (patch: Partial<Required<WavFormatOptions>>) => {
-    const next = { ...format, ...patch };
-    formatRef.current = next;
-    setFormat(next);
-  };
+  const update = (patch: Partial<Required<WavFormatOptions>>) => setFormat({ ...format, ...patch });
   return (
     <>
       <div className="export-menu__row" role="group" aria-label="WAVプリセット">
@@ -214,7 +214,6 @@ function WavFormatControls({
             disabled={disabled}
             onClick={() => {
               update({ sampleRate: preset.sampleRate, bitDepth: preset.bitDepth });
-              normalizeRef.current = preset.normalize;
               setNormalize(preset.normalize);
             }}
           >
@@ -259,10 +258,7 @@ function WavFormatControls({
             type="checkbox"
             checked={normalize}
             disabled={disabled}
-            onChange={(e) => {
-              normalizeRef.current = e.target.checked;
-              setNormalize(e.target.checked);
-            }}
+            onChange={(e) => setNormalize(e.target.checked)}
           />
           音量をそろえる(−14 LUFS)
         </label>
@@ -372,10 +368,10 @@ export function ExportMenuContent({
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const portableFileInputRef = useRef<HTMLInputElement | null>(null);
 
-  // Export format is dialog-local UI state, not project data. The ref is the
-  // single source for export handlers; WavFormatControls owns the visible state.
-  const wavFormatRef = useRef<Required<WavFormatOptions>>({ ...DEFAULT_WAV_FORMAT });
-  const normalizeRef = useRef(false);
+  const [wavFormat, setWavFormat] = useState<Required<WavFormatOptions>>({ ...DEFAULT_WAV_FORMAT });
+  const [normalize, setNormalize] = useState(false);
+  const [m4aSupport, setM4aSupport] = useState<{ sampleRate: number; supported: boolean }>();
+  const m4aHintId = useId();
   const stemOptionsRef = useRef({ includeBuses: false, includeMaster: false });
   const publishLevelsRef = useRef<((message: string | null) => void) | null>(null);
 
@@ -397,8 +393,25 @@ export function ExportMenuContent({
 
   const stem = safeFileStem(project.title);
   const isNative = studioRuntime.kind === 'native';
+  const { sampleRate } = wavFormat;
+  useEffect(() => {
+    if (isNative) return;
+    let current = true;
+    void isM4aExportSupported(sampleRate).then((supported) => {
+      if (current) setM4aSupport({ sampleRate, supported });
+    });
+    return () => { current = false; };
+  }, [isNative, sampleRate]);
+  const m4aSupported = m4aSupport?.sampleRate === sampleRate ? m4aSupport.supported : undefined;
+  const m4aHint = isNative
+    ? 'デスクトップ版では M4A を書き出せません。WAV をお使いください。'
+    : m4aSupported === undefined
+      ? 'M4A を書き出せるか確認しています。'
+      : m4aSupported ? null : 'このブラウザでは現在の設定で M4A を書き出せません。WAV をお使いください。';
+
   const operationBusy = activeOperation !== null;
   const renderingMix = activeOperation === 'wav-export';
+  const renderingM4a = activeOperation === 'm4a-export';
   const renderingTrack = activeOperation === 'track-wav-export';
   const renderingStems = activeOperation === 'stem-zip-export';
   const selectedWav = selectedTrackWavAvailability(project, selectedTrackId);
@@ -461,13 +474,13 @@ export function ExportMenuContent({
     const operation = 'wav-export' satisfies ExportOperation;
     if (!beginOperation(operation)) return;
     try {
-      const format = { ...wavFormatRef.current };
+      const format = { ...wavFormat };
       const exportRange = currentRange();
       const rendered = await renderProjectToWav(project, {
         ...format,
         ...(exportRange ? { range: exportRange } : {}),
         measureLoudness: true,
-        normalize: normalizeRef.current,
+        normalize,
       });
       const fileName = `${stem}.wav`;
       const levelsText = rendered.levels ? wavLevelsMessage(rendered.levels) : null;
@@ -492,7 +505,7 @@ export function ExportMenuContent({
           bitDepth: format.bitDepth,
           dither: format.dither,
           range: exportRange ? 'loop' : 'full',
-          normalize: normalizeRef.current,
+          normalize,
           stems: false,
         }),
       );
@@ -504,18 +517,49 @@ export function ExportMenuContent({
     }
   };
 
+  const exportM4a = async () => {
+    const operation = 'm4a-export' satisfies ExportOperation;
+    if (m4aHint || !beginOperation(operation)) return;
+    try {
+      const exportRange = currentRange();
+      const rendered = await renderProjectToM4a(project, {
+        sampleRate,
+        ...(exportRange ? { range: exportRange } : {}),
+        measureLoudness: true,
+        normalize,
+      });
+      const fileName = `${stem}.m4a`;
+      try {
+        await downloadBlobAndWaitForHandoff(rendered.blob, fileName);
+      } finally {
+        rendered.release();
+      }
+      const levelsText = rendered.levels ? wavLevelsMessage(rendered.levels) : null;
+      publishLevelsRef.current?.(levelsText);
+      pushExportHistory(recordExportHistory({
+        kind: 'm4a', fileName, projectId: project.id, sampleRate, normalize,
+        range: exportRange ? 'loop' : 'full',
+      }));
+      pushToast(`M4Aファイルを書き出しました。${levelsText ?? ''}`, 'success');
+    } catch {
+      pushToast('M4Aを書き出せませんでした。もう一度試すか、WAV をお使いください。', 'error');
+    } finally {
+      finishOperation(operation);
+    }
+  };
+
   const exportSelectedTrackWav = async () => {
     if (!selectedWav.enabled || !selectedWav.track) return;
     const operation = 'track-wav-export' satisfies ExportOperation;
     if (!beginOperation(operation)) return;
     try {
-      const format = { ...wavFormatRef.current };
+      const format = { ...wavFormat };
       const exportRange = currentRange();
       const rendered = await renderSelectedTrackToWav(project, selectedWav.track.id, {
         ...format,
         ...(exportRange ? { range: exportRange } : {}),
         measureLoudness: true,
-        normalize: normalizeRef.current,
+        normalize,
       });
       const fileName = selectedTrackWavFileName(project.title, selectedWav.track.name);
       const levelsText = rendered.levels ? wavLevelsMessage(rendered.levels) : null;
@@ -540,7 +584,7 @@ export function ExportMenuContent({
           bitDepth: format.bitDepth,
           dither: format.dither,
           range: exportRange ? 'loop' : 'full',
-          normalize: normalizeRef.current,
+          normalize,
           stems: false,
         }),
       );
@@ -560,7 +604,7 @@ export function ExportMenuContent({
     if (!beginOperation(operation)) return;
     try {
       const exportRange = currentRange();
-      const zip = await buildStemZip(project, { ...wavFormatRef.current }, {
+      const zip = await buildStemZip(project, { ...wavFormat }, {
         ...stemOptionsRef.current,
         ...(exportRange ? { range: exportRange } : {}),
       });
@@ -579,9 +623,9 @@ export function ExportMenuContent({
           kind: 'wav',
           fileName,
           projectId: project.id,
-          sampleRate: wavFormatRef.current.sampleRate,
-          bitDepth: wavFormatRef.current.bitDepth,
-          dither: wavFormatRef.current.dither,
+          sampleRate: wavFormat.sampleRate,
+          bitDepth: wavFormat.bitDepth,
+          dither: wavFormat.dither,
           range: exportRange ? 'loop' : 'full',
           normalize: false,
           stems: true,
@@ -840,6 +884,14 @@ export function ExportMenuContent({
                 </button>
                 <button
                   type="button"
+                  onClick={() => void exportM4a()}
+                  disabled={operationBusy || m4aHint !== null}
+                  aria-describedby={m4aHint ? m4aHintId : undefined}
+                >
+                  {renderingM4a ? 'M4Aを書き出し中…' : 'M4A (AAC)'}
+                </button>
+                <button
+                  type="button"
                   onClick={() => void exportSelectedTrackWav()}
                   disabled={operationBusy || !selectedWav.enabled}
                   title={selectedWav.reason ?? undefined}
@@ -855,6 +907,7 @@ export function ExportMenuContent({
                   {renderingStems ? 'ステムを書き出し中…' : 'ステムZIP'}
                 </button>
               </div>
+              {m4aHint ? <p className="export-menu__hint" id={m4aHintId} aria-live="polite">{m4aHint}</p> : null}
               <StemZipControls project={project} optionsRef={stemOptionsRef} disabled={operationBusy} />
               <ExportRangeControl
                 scopeRef={rangeScopeRef}
@@ -863,8 +916,10 @@ export function ExportMenuContent({
                 disabled={operationBusy}
               />
               <WavFormatControls
-                formatRef={wavFormatRef}
-                normalizeRef={normalizeRef}
+                format={wavFormat}
+                setFormat={setWavFormat}
+                normalize={normalize}
+                setNormalize={setNormalize}
                 disabled={operationBusy}
               />
               <WavLevelsStatus publishRef={publishLevelsRef} />

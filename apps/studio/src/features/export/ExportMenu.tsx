@@ -12,6 +12,7 @@ export type ExportOperation =
   | 'midi-export'
   | 'musicxml-export'
   | 'wav-export'
+  | 'm4a-export'
   | 'track-wav-export'
   | 'stem-zip-export'
   | 'project-export'

@@ -5,7 +5,7 @@ import { DEFAULT_WAV_FORMAT, type WavFormatOptions } from '../../audio/wav';
 export const EXPORT_HISTORY_STORAGE_KEY = 'cts.exportHistory';
 export const EXPORT_HISTORY_LIMIT = 50;
 
-export type ExportHistoryKind = 'midi' | 'musicxml' | 'wav' | 'project' | 'portable';
+export type ExportHistoryKind = 'midi' | 'musicxml' | 'wav' | 'm4a' | 'project' | 'portable';
 export type ExportHistoryRange = 'full' | 'loop';
 
 export type ExportHistoryEntry = {
@@ -29,6 +29,7 @@ const KIND_LABELS: Record<ExportHistoryKind, string> = {
   midi: 'MIDI',
   musicxml: 'MusicXML',
   wav: 'WAV',
+  m4a: 'M4A (AAC)',
   project: 'プロジェクト',
   portable: 'ポータブル',
 };
@@ -37,6 +38,7 @@ const KIND_ICONS: Record<ExportHistoryKind, string> = {
   midi: '♪',
   musicxml: '♫',
   wav: '波',
+  m4a: '波',
   project: '箱',
   portable: '鞄',
 };
@@ -52,12 +54,14 @@ export function addExportHistoryEntry(
     fileName: input.fileName,
     projectId: input.projectId,
     exportedAt: input.exportedAt ?? new Date().toISOString(),
-    ...(input.kind === 'wav' && {
+    ...((input.kind === 'wav' || input.kind === 'm4a') && {
       sampleRate: input.sampleRate ?? DEFAULT_WAV_FORMAT.sampleRate,
       range: input.range ?? 'full',
+      normalize: input.normalize ?? false,
+    }),
+    ...(input.kind === 'wav' && {
       bitDepth: input.bitDepth ?? DEFAULT_WAV_FORMAT.bitDepth,
       dither: input.bitDepth !== 24 && (input.dither ?? DEFAULT_WAV_FORMAT.dither),
-      normalize: input.normalize ?? false,
       stems: input.stems ?? false,
     }),
   };
@@ -176,6 +180,7 @@ function isExportHistoryEntry(value: unknown): value is ExportHistoryEntry {
     (candidate.kind === 'midi'
       || candidate.kind === 'musicxml'
       || candidate.kind === 'wav'
+      || candidate.kind === 'm4a'
       || candidate.kind === 'project'
       || candidate.kind === 'portable')
     && typeof candidate.fileName === 'string'

@@ -35,13 +35,6 @@ const mocks = vi.hoisted(() => ({
   },
 }));
 
-vi.mock('react', async (importOriginal) => {
-  const react = await importOriginal<typeof import('react')>();
-  return {
-    ...react,
-    useRef: vi.fn((initial: unknown) => ({ current: initial })),
-  };
-});
 vi.mock('../src/state/store', () => ({
   useStore: Object.assign(
     (selector: (state: typeof mocks.state) => unknown) => selector(mocks.state),
@@ -203,12 +196,20 @@ function menu(
   beginOperation = vi.fn(() => true),
   onDone = vi.fn(),
 ): ReactNode {
-  return ExportMenuContent({
-    onDone,
-    activeOperation: null,
-    beginOperation,
-    finishOperation: vi.fn(),
-  });
+  let tree: ReactNode;
+  renderToStaticMarkup(
+    <ExportMenuContent
+      onDone={onDone}
+      activeOperation={null}
+      beginOperation={beginOperation}
+      finishOperation={vi.fn()}
+      renderMenu={(content) => {
+        tree = content;
+        return null;
+      }}
+    />,
+  );
+  return tree;
 }
 
 describe('portable bundle web controls', () => {

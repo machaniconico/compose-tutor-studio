@@ -62,7 +62,14 @@ vi.mock('../src/audio/graph', async (importOriginal) => {
   };
 });
 
-import { encodeWav, renderProjectToWav } from '../src/audio/wav';
+vi.mock('../src/audio/m4aEncoder', async (original) => ({
+  ...(await original<typeof import('../src/audio/m4aEncoder')>()),
+  encodePcmToM4a: vi.fn<typeof import('../src/audio/m4aEncoder').encodePcmToM4a>(),
+}));
+
+import { encodePcmToM4a } from '../src/audio/m4aEncoder';
+import { getReservedHeavyAudioResourceBytes } from '../src/audio/audioResourceReservation';
+import { encodeWav, renderProjectToM4a, renderProjectToWav } from '../src/audio/wav';
 import { sha256Hex } from '../src/audio/audioAssetResolver';
 
 const RATE = 44_100;
@@ -279,5 +286,40 @@ describe('shared export range rule', () => {
     expect(resolveExportRange(enabled(40, 50), 32)).toMatchObject({ ok: false, reason: 'empty' });
     expect(resolveExportRange(enabled(Number.NaN, 8), 32)).toMatchObject({ ok: false, reason: 'empty' });
     expect(resolveExportRange(enabled(1.0001, 1.0002), 32)).toMatchObject({ ok: false, reason: 'empty' });
+  });
+});
+
+describe('loop-range M4A render', () => {
+  it('passes trimmed, normalized Float32 PCM to AAC while holding the shared reservation', async () => {
+    const originalBytes = getReservedHeavyAudioResourceBytes();
+    const tailFrames = 1000;
+    const pcmFrames = 8 * RATE + tailFrames;
+    installContext(() => pcmFrames, (i) => 0.03 * Math.sin(2 * Math.PI * 1000 * i / RATE));
+    const blob = new Blob(['aac'], { type: 'audio/mp4' });
+    vi.mocked(encodePcmToM4a).mockImplementationOnce(async (left, right, rate) => {
+      expect(getReservedHeavyAudioResourceBytes()).toBeGreaterThan(originalBytes);
+      expect([left.length, right.length, rate]).toEqual([6 * RATE + tailFrames, 6 * RATE + tailFrames, RATE]);
+      expect(Math.abs(left[0]!)).toBe(0);
+      expect(Math.max(...left.subarray(1000, 1200))).toBeGreaterThan(0.03);
+      return blob;
+    });
+    const lease = await renderProjectToM4a(songProject(), { range, normalize: true });
+    try {
+      expect(lease.blob).toBe(blob);
+      expect(lease.levels?.outputLoudness).toBeCloseTo(-14, 1);
+      expect(getReservedHeavyAudioResourceBytes()).toBeGreaterThan(originalBytes);
+    } finally {
+      lease.release();
+    }
+    expect(getReservedHeavyAudioResourceBytes()).toBe(originalBytes);
+  });
+
+  it('releases the shared reservation if AAC encoding rejects', async () => {
+    const originalBytes = getReservedHeavyAudioResourceBytes();
+    installContext(() => 1024);
+    const error = new Error('AAC failed');
+    vi.mocked(encodePcmToM4a).mockRejectedValueOnce(error);
+    await expect(renderProjectToM4a(songProject())).rejects.toBe(error);
+    expect(getReservedHeavyAudioResourceBytes()).toBe(originalBytes);
   });
 });
