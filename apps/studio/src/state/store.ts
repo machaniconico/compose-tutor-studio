@@ -2621,7 +2621,11 @@ export function createStudioStore(
     if (!matches) return false;
     const state = get();
     const current = state.project;
-    if (current === transaction.base) return true;
+    if (current === transaction.base) {
+      // The lock changed even though the project did not.
+      set({});
+      return true;
+    }
     if (mode === 'commit') {
       if (scheduleSave(current, state.saveState.revision + 1)) {
         set({
@@ -4304,6 +4308,8 @@ export function createStudioStore(
         interruptible: mode === 'interruptible',
         readScalarTargets: [],
       };
+      // Notify subscribers to isProjectTransactionOpen before the first edit.
+      set({});
       return true;
     },
     commitProjectTransaction: (token) => {

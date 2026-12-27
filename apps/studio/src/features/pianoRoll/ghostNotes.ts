@@ -1,4 +1,4 @@
-// ピアノロールのゴーストノート(表示専用)。ほかのクリップ・トラックのノートを
+// ピアノロールのゴーストノート(表示専用)。比較対象のクリップのノートを
 // 編集中クリップの座標(クリップ先頭からの拍)に直して返す。純粋関数で、store にも React にも依存しない。
 // ループ・リンクは再生と同じ解決(resolveClipContent / visitMidiClipNoteOccurrences)を使う。
 // 描画数は MAX_GHOST_NOTES で打ち切る(巨大な曲でもピアノロールが重くならない)。
@@ -28,12 +28,14 @@ export function collectGhostNotes(
   lowMidi: number,
   highMidi: number,
   cap: number = MAX_GHOST_NOTES,
+  filterTrackId?: string | null,
 ): GhostNote[] {
   const out: GhostNote[] = [];
   if (!(viewedLengthBeats > 0) || !Number.isFinite(viewedStartBeat)) return out;
   const clipIndex = buildClipIndex(project);
   for (const track of project.tracks) {
     if (track.type === 'master') continue;
+    if (filterTrackId != null && track.id !== filterTrackId) continue;
     for (const clip of track.clips) {
       if (clip.id === viewedClipId || out.length >= cap) continue;
       const effective = resolveClipContent(project, clip, clipIndex);

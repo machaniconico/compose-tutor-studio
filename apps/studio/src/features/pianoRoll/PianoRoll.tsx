@@ -451,11 +451,15 @@ export function PianoRoll() {
   const editor = useStore((s) => s.editor);
   const transportPhase = useStore((s) => s.transport.phase);
   const positionBeat = useStore((s) => s.transport.positionBeat);
+  const selectClip = useStore((s) => s.selectClip);
+  const selectTrack = useStore((s) => s.selectTrack);
   const selectNotes = useStore((s) => s.selectNotes);
   const addNote = useStore((s) => s.addNote);
   const isRecording = useStore(
     (s) => s.audioRecordingOperationId !== null || s.midiRecordingActive,
   );
+  const partSwitchLocked = useStore((s) => s.projectOperationBusy || s.isProjectTransactionOpen());
+  const activationId = useStore((s) => s.saveState.activationId);
   const setZoomX = useStore((s) => s.setZoomX);
   const toggleGhostNotes = useStore((s) => s.toggleGhostNotes);
   const toggleNoteRoleColors = useStore((s) => s.toggleNoteRoleColors);
@@ -472,6 +476,7 @@ export function PianoRoll() {
   const setTool = useStore((s) => s.setPianoRollTool);
   const [followPlayhead, setFollowPlayhead] = useState(true);
   const [gridSnap, setGridSnap] = useState(1);
+  const [ghostTrack, setGhostTrack] = useState<{ trackId: string; projectId: string; activationId: string } | null>(null);
   const [marquee, setMarquee] = useState<{ x: number; y: number; w: number; h: number } | null>(
     null,
   );
@@ -513,6 +518,23 @@ export function PianoRoll() {
     }),
     [project.lengthBeats, project.tempoMap, project.timeSignatureMap],
   );
+  const midiParts = useMemo(() => project.tracks.flatMap((track) =>
+    track.clips.flatMap((part, index) => part.type === 'midi'
+      ? [{
+          clip: part,
+          track,
+          label: `${track.name} / Clip ${index + 1} (${beatToBarPosition(musicalTime, part.startBeat).bar + 1}小節〜)`,
+        }]
+      : []),
+  ), [project.tracks, musicalTime]);
+  const comparisonTracks = useMemo(() => project.tracks.filter((track) =>
+    track.type !== 'master' && track.clips.some((part) => part.type === 'midi' && part.id !== clip?.id),
+  ), [project.tracks, clip?.id]);
+  const filterTrackId = ghostTrack?.projectId === project.id && ghostTrack.activationId === activationId
+    && comparisonTracks.some((track) => track.id === ghostTrack.trackId) ? ghostTrack.trackId : null;
+  useEffect(() => {
+    if (ghostTrack && filterTrackId === null) setGhostTrack(null);
+  }, [ghostTrack, filterTrackId]);
   const lengthBeats = clip?.lengthBeats ?? project.lengthBeats;
   const clipStartBeat = clip?.startBeat ?? 0;
   const barGuideBeats = useMemo(
@@ -539,9 +561,11 @@ export function PianoRoll() {
             clip.lengthBeats,
             PIANO_LOW_MIDI,
             PIANO_HIGH_MIDI,
+            undefined,
+            filterTrackId,
           )
         : [],
-    [editor.ghostNotes, project, clip?.id, clip?.startBeat, clip?.lengthBeats],
+    [editor.ghostNotes, project, clip?.id, clip?.startBeat, clip?.lengthBeats, filterTrackId],
   );
   const visibleNoteIds = useMemo(
     () => new Set(visibleNotes.map((note) => note.id)),
@@ -724,7 +748,6 @@ export function PianoRoll() {
   // --- step input (P43): Enter = rest, Backspace = step back; only while step input is on ---
   const stepActive = useStepInput((s) => s.active && clip !== null && s.clipId === clip.id);
   const stepCursorTicks = useStepInput((s) => s.cursorTicks);
-  const activationId = useStore((s) => s.saveState.activationId);
   useEffect(() => {
     // A project switch or another clip ends the session; it is never saved.
     const { clipId } = useStepInput.getState();
@@ -1618,10 +1641,41 @@ export function PianoRoll() {
     setKeyboardAnnouncement(moved + skipped || '選択したノートの位置は変わりませんでした。');
   }, [clip, gridSnap, liveSelectedNoteIds]);
 
+  const currentPart = midiParts.find((part) => part.clip.id === clip?.id);
+  const partPicker = (
+    <label className="pr__field pr__part-picker">
+      <span>編集パート</span>
+      <select
+        aria-label="編集する MIDI パート"
+        title={currentPart?.label}
+        value={currentPart?.clip.id ?? ''}
+        disabled={isRecording || partSwitchLocked || midiParts.length === 0 || (midiParts.length === 1 && !!currentPart)}
+        onChange={(event) => {
+          const state = useStore.getState();
+          if (state.audioRecordingOperationId !== null || state.midiRecordingActive
+            || state.projectOperationBusy || state.isProjectTransactionOpen()) return;
+          const next = midiParts.find((part) => part.clip.id === event.currentTarget.value);
+          if (!next || next === currentPart) return;
+          selectNotes([]);
+          selectTrack(next.track.id);
+          selectClip(next.clip.id);
+        }}
+      >
+        {!currentPart && (
+          <option value="" disabled>{midiParts.length === 0 ? 'MIDI クリップなし' : 'MIDI クリップを選ぶ'}</option>
+        )}
+        {midiParts.map(({ clip: part, label }) => <option key={part.id} value={part.id}>{label}</option>)}
+      </select>
+    </label>
+  );
+
   if (!clip || clip.type !== 'midi') {
     return (
-      <div className="empty-hint">
-        トラック一覧からMIDIクリップを選ぶと、ここでノートを編集できます。
+      <div className="pr">
+        <div className="pr__toolbar">{partPicker}</div>
+        <div className="empty-hint">
+          {midiParts.length > 0 ? '編集パートを選ぶと、ここでノートを編集できます。' : 'MIDIクリップを作ると、ここでノートを編集できます。'}
+        </div>
       </div>
     );
   }
@@ -1640,6 +1694,7 @@ export function PianoRoll() {
         {keyboardAnnouncement}
       </span>
       <div className="pr__toolbar">
+        {partPicker}
         <label className="pr__field">
           <span>グリッド</span>
           <select
@@ -1908,8 +1963,25 @@ export function PianoRoll() {
               checked={editor.ghostNotes}
               onChange={() => toggleGhostNotes()}
             />
-            <span title="ほかのクリップ・トラックのノートを薄く重ねて表示します(編集はできません)">ゴースト</span>
+            <span title="ほかのクリップのノートを薄く重ねて表示します">ゴースト</span>
           </label>
+          {editor.ghostNotes && comparisonTracks.length > 0 && (
+            <label className="pr__field pr__part-picker">
+              <span>比較パート</span>
+              <select
+                aria-label="ゴースト表示パート"
+                title={comparisonTracks.find((track) => track.id === filterTrackId)?.name ?? 'すべての比較パート'}
+                value={filterTrackId ?? ''}
+                onChange={(event) => {
+                  const trackId = event.currentTarget.value;
+                  setGhostTrack(trackId ? { trackId, projectId: project.id, activationId } : null);
+                }}
+              >
+                <option value="">すべての比較パート</option>
+                {comparisonTracks.map((track) => <option key={track.id} value={track.id}>{track.name}</option>)}
+              </select>
+            </label>
+          )}
           <label className="pr__field">
             <input
               type="checkbox"

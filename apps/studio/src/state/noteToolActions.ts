@@ -1,5 +1,5 @@
 // ピアノロールのノート操作(移植 P34 / wave5 US-015):
-// レガート、スタッカート、連結、再生ヘッドでの分割、グリッド単位の移動、ベロシティランプ。
+// レガート、スタッカート、連結、分割、移動、強さの変化、固定長、時間倍率、反転、ストラム。
 //
 // 決めた規則(P33 の規則 D1〜D3 をそのまま使う。noteEditActions.ts の先頭を参照):
 // - どの操作も、選んだ音だけが対象で、Undo 1 段。理由つきで断るときは一部だけ反映しない。
@@ -60,6 +60,7 @@ export const MAX_NUDGE_STEPS = 64;
 const BUSY_REASON = 'ほかの操作が終わってから試してください。';
 const OFF_GRID =
   '1/480 拍の目盛りに乗っていない音があるため、この操作はできません。先に「ゆらぎ…」のクオンタイズで位置をそろえてください。';
+const TICK_EPSILON = 1e-9;
 const LOOP_PERIOD_CHANGED = 'ループしているクリップでは、ループの長さ(最後の音の終わり)が変わる操作はできません。';
 
 /** 元の音 id → 置き換え後の音(空 = 消す、1 つ = 変更、2 つ = 分割)。 */
@@ -136,11 +137,12 @@ function resultProblem(project: Project, target: EditTarget, original: NoteEvent
   if (start === null || duration === null) return OFF_GRID;
   if (start < 0) return 'クリップの先頭より前に出る音があるため、取りやめました。どの音も動かしていません。';
   if (duration < 1) return '長さが 1 ティック未満になる音があるため、取りやめました。どの音も変えていません。';
+  const endTick = start + duration;
   for (const placement of target.placements) {
-    if (start + duration > beatTick(placement.lengthBeats)) {
+    if (endTick > Math.floor(placement.lengthBeats * PPQ + TICK_EPSILON)) {
       return 'クリップの終わりを超える音があるため、取りやめました(クリップの長さは変わりません)。';
     }
-    if (beatTick(placement.startBeat) + start + duration > beatTick(project.lengthBeats)) {
+    if (placement.startBeat * PPQ + endTick > project.lengthBeats * PPQ + TICK_EPSILON) {
       return '曲の終わりを超える音があるため、取りやめました。先に曲を長くしてください。';
     }
   }
@@ -182,9 +184,11 @@ function runTool(
   }
   const notes = (target.owner.notes ?? []).flatMap((note) => plan.replace.get(note.id) ?? [note]);
   if (notes.length > MAX_EVENTS_PER_CLIP) return refuse('このクリップの音の数が上限を超えるため、取りやめました。');
-  if (target.placements.some((placement) => placement.loop)
-    && beatTick(midiClipNaturalPatternLength(target.owner.notes ?? [])) !== beatTick(midiClipNaturalPatternLength(notes))) {
-    return refuse(LOOP_PERIOD_CHANGED);
+  if (target.placements.some((placement) => placement.loop)) {
+    const before = midiClipNaturalPatternLength(target.owner.notes ?? []);
+    const after = midiClipNaturalPatternLength(notes);
+    // 周期のわずかな差でもクリップ末尾の繰り返し回数が変わり得る。
+    if (before !== after) return refuse(LOOP_PERIOD_CHANGED);
   }
   const next = withOwnerNotes(project, target.owner.id, notes);
   const problem = scheduleProblem(project, next, target, new Set(plan.replace.keys()), addedIds, (pitch) =>
@@ -393,6 +397,131 @@ export function rampVelocityInProject(
   });
 }
 
+export function setFixedLengthInProject(
+  project: Project, clipId: string, noteIds: readonly string[], lengthTicks: number,
+): NoteEditOutcome {
+  if (!Number.isSafeInteger(lengthTicks) || lengthTicks < 1) {
+    return refuse('長さは 1 ティック以上の整数で指定してください。');
+  }
+  return runTool(project, clipId, noteIds, (ordered) => {
+    const durationBeats = lengthTicks / PPQ;
+    const replace = new Map<string, readonly NoteEvent[]>();
+    for (const note of ordered) {
+      if (note.durationBeats !== durationBeats) replace.set(note.id, [{ ...note, durationBeats }]);
+    }
+    return {
+      replace,
+      message: (count) => `${count}個の音を指定した長さにそろえました。`,
+      unchanged: '選んだ音はすでに指定した長さです。',
+    };
+  });
+}
+
+export function scaleNoteTimeInProject(
+  project: Project, clipId: string, noteIds: readonly string[], factor: 0.5 | 2,
+): NoteEditOutcome {
+  if (factor !== 0.5 && factor !== 2) return refuse('倍速か半速を選んでください。');
+  return runTool(project, clipId, noteIds, (ordered) => {
+    const info = ordered.map((note) => ({ note, ticks: ticksOf(note) }));
+    if (info.some(({ ticks }) => ticks === null)) return OFF_GRID;
+    const first = Math.min(...info.map(({ ticks }) => ticks!.start));
+    const replace = new Map<string, readonly NoteEvent[]>();
+    for (const { note, ticks } of info) {
+      const start = first + (ticks!.start - first) * factor;
+      const duration = ticks!.duration * factor;
+      if (duration < 1) return '長さが 1 ティック未満になる音があるため、取りやめました。';
+      if (!Number.isSafeInteger(start) || !Number.isSafeInteger(duration)) {
+        return '音の位置や長さがティックの目盛りに合わなくなるため、取りやめました。';
+      }
+      replace.set(note.id, [{ ...note, startBeat: start / PPQ, durationBeats: duration / PPQ }]);
+    }
+    return {
+      replace,
+      message: (count) => `${count}個の音を${factor === 0.5 ? '倍速' : '半速'}にしました。`,
+      unchanged: '',
+    };
+  });
+}
+
+export function reverseNotesInProject(project: Project, clipId: string, noteIds: readonly string[]): NoteEditOutcome {
+  return runTool(project, clipId, noteIds, (ordered) => {
+    const replace = new Map<string, readonly NoteEvent[]>();
+    if (ordered.length > 1) {
+      const info = ordered.map((note) => ({ note, ticks: ticksOf(note) }));
+      if (info.some(({ ticks }) => ticks === null)) return OFF_GRID;
+      const first = Math.min(...info.map(({ ticks }) => ticks!.start));
+      const lastEnd = Math.max(...info.map(({ ticks }) => ticks!.start + ticks!.duration));
+      for (const { note, ticks } of info) {
+        const startBeat = (first + (lastEnd - (ticks!.start + ticks!.duration))) / PPQ;
+        if (startBeat !== note.startBeat) replace.set(note.id, [{ ...note, startBeat }]);
+      }
+    }
+    return {
+      replace,
+      message: (count) => `${count}個の音の並びを反転しました。`,
+      unchanged: '並びは変わりませんでした。始まりや終わりが異なる音を選んでください。',
+    };
+  });
+}
+
+export function invertNotesPitchInProject(project: Project, clipId: string, noteIds: readonly string[]): NoteEditOutcome {
+  return runTool(project, clipId, noteIds, (ordered) => {
+    const pitches = ordered.map((note) => note.pitch);
+    const pitchSum = Math.min(...pitches) + Math.max(...pitches);
+    const replace = new Map<string, readonly NoteEvent[]>();
+    for (const note of ordered) {
+      const pitch = pitchSum - note.pitch;
+      if (pitch !== note.pitch) replace.set(note.id, [{ ...note, pitch }]);
+    }
+    return {
+      replace,
+      message: (count) => `${count}個の音の高さを反転しました。`,
+      unchanged: '選んだ音はすべて同じ高さです。高さの異なる音を選んでください。',
+    };
+  });
+}
+
+export function strumNotesInProject(
+  project: Project, clipId: string, noteIds: readonly string[], stepTicks: number, direction: 'up' | 'down',
+): NoteEditOutcome {
+  if (!Number.isInteger(stepTicks) || stepTicks < 1 || stepTicks > 120) {
+    return refuse('ずれ幅は 1〜120 ティックの整数で指定してください。');
+  }
+  if (direction !== 'up' && direction !== 'down') return refuse('ずらす方向を選んでください。');
+  return runTool(project, clipId, noteIds, (ordered) => {
+    const groups = new Map<number, NoteEvent[]>();
+    for (const note of ordered) {
+      const start = exactTicks(note.startBeat);
+      if (start === null) return OFF_GRID;
+      const group = groups.get(start);
+      if (group) group.push(note);
+      else groups.set(start, [note]);
+    }
+    const replace = new Map<string, readonly NoteEvent[]>();
+    const order = direction === 'up' ? 1 : -1;
+    for (const [start, group] of groups) {
+      if (group.length < 2) continue;
+      group.sort((a, b) => order * (a.pitch - b.pitch));
+      for (const [index, note] of group.entries()) {
+        const duration = exactTicks(note.durationBeats);
+        if (duration === null) return OFF_GRID;
+        const offset = index * stepTicks;
+        if (duration - offset < 1) return 'ずらすと短すぎる音があります。ずれ幅を小さくしてください。';
+        if (offset === 0) continue;
+        replace.set(note.id, [{
+          ...note, startBeat: (start + offset) / PPQ, durationBeats: (duration - offset) / PPQ,
+        }]);
+      }
+    }
+    if (replace.size === 0) return '同じ位置から始まる音を 2 つ以上選んでください。';
+    return {
+      replace,
+      message: (count) => `${count}個の音の始まりをずらしました。`,
+      unchanged: '',
+    };
+  });
+}
+
 // ---------------------------------------------------------------------------
 // 店(store)への反映。どれも Undo 1 段。録音中は断る。
 // ---------------------------------------------------------------------------
@@ -457,4 +586,27 @@ export function nudgeSelectedNotes(
 
 export function rampSelectedVelocity(clipId: string, noteIds: readonly string[], from: number, to: number): NoteEditResult {
   return run('強さの編集', (project) => rampVelocityInProject(project, clipId, noteIds, from, to));
+}
+
+export function setSelectedNotesFixedLength(clipId: string, noteIds: readonly string[], lengthBeats: number): NoteEditResult {
+  return run('長さの変更', (project) =>
+    setFixedLengthInProject(project, clipId, noteIds, exactTicks(lengthBeats) ?? 0));
+}
+
+export function scaleSelectedNotesTime(clipId: string, noteIds: readonly string[], factor: 0.5 | 2): NoteEditResult {
+  return run('倍速・半速への変更', (project) => scaleNoteTimeInProject(project, clipId, noteIds, factor));
+}
+
+export function reverseSelectedNotes(clipId: string, noteIds: readonly string[]): NoteEditResult {
+  return run('並びの反転', (project) => reverseNotesInProject(project, clipId, noteIds));
+}
+
+export function invertSelectedNotesPitch(clipId: string, noteIds: readonly string[]): NoteEditResult {
+  return run('高さの反転', (project) => invertNotesPitchInProject(project, clipId, noteIds));
+}
+
+export function strumSelectedNotes(
+  clipId: string, noteIds: readonly string[], stepTicks: number, direction: 'up' | 'down',
+): NoteEditResult {
+  return run('ストラム', (project) => strumNotesInProject(project, clipId, noteIds, stepTicks, direction));
 }

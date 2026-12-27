@@ -13,8 +13,8 @@
 //   ループの全回)を MIDI 書き出しと同じ丸め(開始・終わりを別々に tick へ丸め、
 //   長さは最低 1 tick)で絶対 tick に直し、同じトラック・同じ高さで区間が交わったら断る。
 //   端が接するだけなら認める(MIDI 書き出しと同じ)。
-// - D3: 編集後の予定イベントは「編集前 − 消した音の全配置・全回 + 足した音の全配置・
-//   全回」と多重集合として完全に一致しなければ取りやめる(許容誤差なし)。
+// - D3: 編集対象を全配置・全回から除いた予定が編集前後で一致することを確かめる。
+//   開始拍と長さだけはループ計算の丸め誤差を許す。
 // - 位置と長さは整数 tick(PPQ 480)で扱う。コピーは tick の目盛りに乗った音だけ。
 // - 度数移調: スケール内の音はスケールに沿って n 段動く。スケール外の音は、
 //   動かす向きでいちばん近いスケール音までを 1 段と数え、残りをスケールに沿って動かす
@@ -180,35 +180,52 @@ export function withOwnerNotes(project: Project, ownerId: string, notes: NoteEve
 // buildScheduleEvents による事後確認
 // ---------------------------------------------------------------------------
 
-/** `cut: false` は、スウィングの重なり切り詰めの前(「選んでいない音は変わらない」の比較用)。 */
-function scheduleOf(project: Project, cut = true): ScheduledEvent[] | null {
-  try {
-    return buildScheduleEvents(project, { skipSwingCut: !cut });
-  } catch {
-    return null;
+type Timing = { beat: number; durationBeats: number };
+type ScheduleGroups = Map<string, Timing[]>;
+
+function unselectedSchedule(project: Project, ownerId: string, ids: ReadonlySet<string>): ScheduleGroups | null {
+  // 同じ予定内の payload 参照で編集対象を除き、同時に鳴る同じ音も個別に数える。
+  const selected = new Set<SchedulePayload>();
+  const events = buildScheduleEvents(project, {
+    skipSwingCut: true,
+    onClipNote: (payload, source) => {
+      if (ids.has(source.noteId) && clipContentOwnerId(project, source.clipId) === ownerId) selected.add(payload);
+    },
+  });
+  if (!sane(events)) return null;
+
+  const groups: ScheduleGroups = new Map();
+  for (const { beat, payload: raw } of events) {
+    const payload = raw as SchedulePayload;
+    if (selected.has(payload)) continue;
+    const key = payload.kind === 'note'
+      ? JSON.stringify(['note', payload.trackId, payload.preset, payload.pitch, payload.velocity])
+      : JSON.stringify(payload);
+    const timings = groups.get(key) ?? [];
+    timings.push({ beat, durationBeats: payload.kind === 'note' ? payload.durationBeats : 0 });
+    groups.set(key, timings);
   }
+  for (const timings of groups.values()) {
+    timings.sort((a, b) => a.beat - b.beat || a.durationBeats - b.durationBeats);
+  }
+  return groups;
 }
 
-function eventKey(event: ScheduledEvent): string {
-  const payload = event.payload as SchedulePayload;
-  if (payload.kind === 'note') {
-    return JSON.stringify([event.beat, 'note', payload.trackId, payload.preset, payload.pitch, payload.durationBeats, payload.velocity]);
-  }
-  return JSON.stringify([event.beat, payload]);
+function sameBeat(a: number, b: number): boolean {
+  return Math.abs(a - b) <= Math.max(1e-13, 4 * Number.EPSILON * Math.max(Math.abs(a), Math.abs(b)));
 }
 
-function countKeys(events: readonly ScheduledEvent[]): Map<string, number> {
-  const counts = new Map<string, number>();
-  for (const event of events) {
-    const key = eventKey(event);
-    counts.set(key, (counts.get(key) ?? 0) + 1);
-  }
-  return counts;
-}
-
-function sameCounts(a: Map<string, number>, b: Map<string, number>): boolean {
+function sameSchedule(a: ScheduleGroups, b: ScheduleGroups): boolean {
   if (a.size !== b.size) return false;
-  for (const [key, count] of a) if (b.get(key) !== count) return false;
+  for (const [key, before] of a) {
+    const after = b.get(key);
+    if (!after || before.length !== after.length) return false;
+    for (const [index, left] of before.entries()) {
+      const right = after[index]!;
+      if (!sameBeat(left.beat, right.beat)
+        || !sameBeat(left.beat + left.durationBeats, right.beat + right.durationBeats)) return false;
+    }
+  }
   return true;
 }
 
@@ -236,42 +253,6 @@ export function clipDomainProblem(target: EditTarget): string | null {
 function loopProblem(target: EditTarget, before: readonly NoteEvent[], after: readonly NoteEvent[]): string | null {
   if (!target.placements.some((placement) => placement.loop)) return null;
   return midiClipNaturalPatternLength(before) === midiClipNaturalPatternLength(after) ? null : LOOP_LENGTH_CHANGED;
-}
-
-/**
- * `ownerId` を鳴らす全配置・全回のうち、`ids` の音の予定イベントのキー
- * (buildScheduleEvents と同じ組み立て)。数えきれなければ null。
- */
-function occurrenceKeys(project: Project, ownerId: string, ids: ReadonlySet<string>): string[] | null {
-  const keys: string[] = [];
-  if (ids.size === 0) return keys;
-  try {
-    // buildScheduleEvents そのもの(スウィング後の onset / 長さ、同じ高さの重なりの切り詰め込み)から、
-    // この音の予定だけを拾う。
-    const sources = new Map<object, { clipId: string; noteId: string }>();
-    const events = buildScheduleEvents(project, {
-      skipSwingCut: true,
-      onClipNote: (payload, source) => sources.set(payload, source),
-    });
-    for (const event of events) {
-      const payload = event.payload as SchedulePayload;
-      const source = sources.get(payload);
-      if (!source || payload.kind !== 'note' || !ids.has(source.noteId)) continue;
-      if (clipContentOwnerId(project, source.clipId) !== ownerId) continue;
-      keys.push(JSON.stringify([
-        event.beat,
-        'note',
-        payload.trackId,
-        payload.preset,
-        payload.pitch,
-        payload.durationBeats,
-        payload.velocity,
-      ]));
-    }
-  } catch {
-    return null;
-  }
-  return keys;
 }
 
 export function roundedNoteTickSpan(beat: number, durationBeats: number): readonly [number, number] {
@@ -324,29 +305,25 @@ export function scheduleProblem(
 ): string | null {
   // 重なりの確認は切り詰めた後の予定(実際に鳴る形)で、「選んでいない音は変わらない」の比較は
   // 切り詰める前の予定で行う(隣の音を編集しただけで、選んでいない音の長さが変わって見えるため)。
-  const a = scheduleOf(before, false);
-  const b = scheduleOf(after, false);
-  const bCut = scheduleOf(after);
-  if (a === null || b === null || bCut === null || !sane(b)) return SOUND_CHANGED;
+  let a: ScheduleGroups | null;
+  let b: ScheduleGroups | null;
+  let bCut: ScheduledEvent[];
+  try {
+    a = unselectedSchedule(before, target.owner.id, removedIds);
+    b = unselectedSchedule(after, target.owner.id, addedIds);
+    bCut = buildScheduleEvents(after);
+  } catch {
+    return SOUND_CHANGED;
+  }
+  if (!a || !b) return SOUND_CHANGED;
   const pitch = scheduleOverlapPitch(bCut, target.trackIds);
   if (pitch !== null) return overlapReason(pitch);
-  const removed = occurrenceKeys(before, target.owner.id, removedIds);
-  const added = occurrenceKeys(after, target.owner.id, addedIds);
-  if (removed === null || added === null) return SOUND_CHANGED;
-  const expected = countKeys(a);
-  for (const key of removed) {
-    const count = expected.get(key) ?? 0;
-    if (count === 0) return SOUND_CHANGED;
-    if (count === 1) expected.delete(key);
-    else expected.set(key, count - 1);
-  }
-  for (const key of added) expected.set(key, (expected.get(key) ?? 0) + 1);
-  return sameCounts(expected, countKeys(b)) ? null : SOUND_CHANGED;
+  return sameSchedule(a, b) ? null : SOUND_CHANGED;
 }
 
 /**
  * 新しい MIDI クリップを足した後の事後確認(P38 伴奏)。D2・D3 と同じ検査で、
- * 「編集前の予定 + 新しい音の全配置」と編集後の予定が多重集合として完全に一致し、
+ * 新しい音の全配置を除いた予定が編集前と一致し、
  * 同じトラック・同じ高さの重なりがないことを確かめる。問題がなければ null。
  */
 export function newClipScheduleProblem(before: Project, after: Project, clipId: string): string | null {

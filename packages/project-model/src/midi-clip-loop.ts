@@ -1,3 +1,4 @@
+import { PPQ, wholeBeatTick } from './ticks';
 import type { NoteEvent } from './types';
 
 /** The placement fields needed to project one MIDI clip's note payload. */
@@ -40,6 +41,22 @@ function saturatingAdd(left: number, right: number): number {
 export function midiClipNaturalPatternLength(
   notes: readonly NoteEvent[],
 ): number {
+  let endBeat = 0;
+  for (const note of notes) {
+    // Split and strum must preserve identical tick endpoints without rounding fractional ticks.
+    const startTick = wholeBeatTick(note.startBeat);
+    const durationTick = wholeBeatTick(note.durationBeats);
+    const noteEnd = startTick !== null && durationTick !== null && Number.isSafeInteger(startTick + durationTick)
+      ? (startTick + durationTick) / PPQ
+      : note.startBeat + note.durationBeats;
+    endBeat = Math.max(endBeat, noteEnd);
+  }
+  return endBeat;
+}
+
+// Counting and projecting occurrences must preserve the exact beat arithmetic
+// used by legacy playback and WAV schedules, including floating-point rounding.
+function projectionPatternLength(notes: readonly NoteEvent[]): number {
   let endBeat = 0;
   for (const note of notes) {
     endBeat = Math.max(endBeat, note.startBeat + note.durationBeats);
@@ -128,7 +145,7 @@ export function countMidiClipNoteOccurrences(
     return SATURATED_OCCURRENCE_COUNT;
   }
 
-  const patternLengthBeats = midiClipNaturalPatternLength(notes);
+  const patternLengthBeats = projectionPatternLength(notes);
   if (!Number.isFinite(patternLengthBeats) || patternLengthBeats <= 0) {
     return SATURATED_OCCURRENCE_COUNT;
   }
@@ -182,7 +199,7 @@ export function visitMidiClipNoteOccurrences(
   }
 
   if (occurrenceCount === 0) return 0;
-  const patternLengthBeats = midiClipNaturalPatternLength(notes);
+  const patternLengthBeats = projectionPatternLength(notes);
   for (const note of notes) {
     const noteOccurrenceCount = loopedNoteOccurrenceCount(
       clip.lengthBeats,

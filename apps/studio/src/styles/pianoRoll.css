@@ -40,6 +40,7 @@
 .pr__view-opts {
   display: inline-flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: var(--sp-2);
 }
 
@@ -53,11 +54,26 @@
   margin: 0;
 }
 
+.pr__part-picker {
+  max-width: 100%;
+  min-width: 0;
+}
+
+.pr__part-picker > span {
+  flex-shrink: 0;
+}
+
+.pr__part-picker select {
+  min-width: 0;
+  max-width: 13ch;
+  text-overflow: ellipsis;
+}
+
 /* 選んだ音の編集ツール(P33)。最小ウィンドウでも行を増やしすぎないよう小さく保つ。 */
 .pr__toolbar {
   position: relative;
   row-gap: var(--sp-1);
-  column-gap: var(--sp-2);
+  column-gap: var(--sp-1);
 }
 
 .pr__icon-btn {
@@ -114,6 +130,11 @@
 
 .pr__note-tools-ramp input {
   width: 4.5em;
+}
+
+.pr__note-tools-advanced {
+  border-top: 1px solid var(--border);
+  padding-top: var(--sp-2);
 }
 
 .pr__chord-suggestions {
