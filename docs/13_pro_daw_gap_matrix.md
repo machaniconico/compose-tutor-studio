@@ -252,6 +252,7 @@ flowchart LR
 
 - **Phase 7A 完了** — Section Chain 展開 UI と MIDI Learn の CC 割当を追加した。
 - **Phase 7B 完了（`267c32f`）** — Section Chain の非線形試聴再生（展開前の順番・繰り返し再生、再生中ステップのリアルタイム強調表示、通常再生/録音/編集/unmount/teardown での安全停止と AudioAsset リース解放、プロジェクト・Undo・保存リビジョン不変）を接続した。
+- **Phase 7C 完了（`13825ef`）** — ピアノロールに高度 MIDI 変換 5 種（固定長・倍速/半速・並び反転・高さ反転・和音ストラム、すべて 1 Undo・整数 tick・範囲/重複/ループ周期保護）とマルチパート編集（編集パート直接切替・ゴースト表示トラック絞り込み）を接続した。
 - **対象機能** — MPE / Note Expression / Articulation（Expression Map）、MIDI Take Folder による MIDI テイクコンピング、高度 transform・複数 part 編集、コード追従オーディオ、Live Loops 相当の非線形セル / シーン即興グリッドと Arrangement へのパフォーマンス記録。Section Chain の非線形再生を扱う。
 - **依存関係** — Phase 1 のコントローラーレーン / SMF、Chord Track、Phase 4 の Section Chain、MIDI Learn、トランジェント / warp 解析。コード追従の高度な時間・音程処理には Phase 8 の品質ゲートを適用する。
 - **技術・スキーマ境界 / リスク等級** — マッピングと編集 UI は R2。ノート単位の永続データ、MIDI Take Folder、セル / シーン参照、演奏の確定と時間変換は R3。演奏中の起動キューは runtime に置き、Project は Arrangement 確定時に更新する。SMF で保持できる情報と変換時の損失を明記する。
@@ -264,6 +265,7 @@ flowchart LR
 - **Phase 8C 完了** — Mixer に Sidechain Ducking と Track Freeze の操作を追加した。ダッキングは入力元の循環を拒否し、再生と WAV に反映する。楽器・ドラムのフリーズは再生時にドライ音声を使い、手動解除と編集による自動解除に対応する。いずれもセッション内の設定で、プロジェクト切替時に解除する。WAV ではフリーズ音声を使わず元のトラックをレンダーする。
 - **Phase 8D 完了** — AudioClipEditor の「クロマチックサンプラーで試奏」で、選択した ready 素材のトリム範囲を C4〜C5 の 13 鍵で鳴らせる。基準音、ループ、アタック、リリースを調整できる。素材に問題がある場合、録音中、プロジェクト処理中は試奏を無効にする。試奏設定は保存せず、曲の再生や書き出しには反映しない。Phase 8C〜8D は schema v13 を維持する。
 - **Phase 8E 完了（`dce5d1b`）** — Take Folder Flatten（全区間・1 frame 許容検証、1 Undo、フォーカス復帰）、自動入力モニター（オフ／自動／常に聴く、ドライ録音維持）、Quick Punch（再生維持のまま録音、停止/終了時に 1 Undo 採用）、最大10分モノラルチャンク録音（60秒単位の分割保存、最大窓数 preflight、384 MiB 共有予約、1 Undo 一括採用）を制作画面へ接続した。
+- **Phase 8F 完了（`249ca13`）** — ミキサーの遅延読み込みメーターへ専用マスタリングメーター（Short-term / Integrated LUFS、Peak Hold、クレストファクター、配信/クラブ/放送ターゲット比較、計測リセット）を追加し、TrackInspector に検索・カテゴリ絞り込み・C4 試聴・1 Undo 適用対応の音源/FX プリセットブラウザ（14 シンセ＋7 音づくり FX）を接続した（schema v14 不変）。
 - **対象機能** — Multi-Input、Auto Punch と Cycle の併用、任意オーバーラップ配置、入力デバイスホットスイッチ、Named Comps、長時間ディスクストリーミング。最大10分チャンク録音、Quick Punch、自動入力モニター、Take Folder Flatten の制作導線を完成させる。Elastic Audio の手動フォルマント / ビブラート編集、和音 Polyphonic ピッチ補正、マルチトラック位相整合、Take Folder / Loop への適用、loop 内の左 trim / split、groove 抽出・Smart Tempo Lite からの継続的なテンポ追従を扱う。Chromatic Sampler の音源割当と設定保存、マルチサンプル・ベロシティレイヤー、音源 / preset browser、multi-output、コンボリューションリバーブ、専用マスタリングメーターを追加する。
 - **依存関係** — Batch 5 / 6 / 9 の Audio Asset、shared-clock 音声捕捉、Comp planner、非破壊 Elastic Audio、Phase 3 の Sampler、Phase 4 の録音・解析モジュール。拡張ミックスを使う書き出しは Phase 6 のレンダーと統合する。Web Audio で成立する範囲から検証し、ネイティブ固有 I/O は Phase 10 のゲートを通す。
 - **技術・スキーマ境界 / リスク等級** — 対応範囲の表示、メーター UI は R2。入力単位の同期・デバイス切替、asset-first 採用、Comp / Warp / Sampler 参照の永続化、DSP の実時間負荷は R3。音源とインパルス応答の利用許諾、cache / memory / disk の上限と異常終了時の回収を検証する。
