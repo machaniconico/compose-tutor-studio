@@ -211,10 +211,16 @@ function failureMessage(error: unknown): string {
     return '対応するWAV / MP3 / M4A（AAC-LC）/ AACを選んでください。';
   }
   if (error instanceof HummingTranscriptionError) {
+    if (error.code === 'multiple-pitches') {
+      return '同時に鳴っている音が見つかりました。伴奏を入れず、一人で鼻歌を録音してください。';
+    }
     if (error.code === 'non-finite-sample') {
       return '音源に解析できないサンプル値が含まれています。別の音源へ書き出してお試しください。';
     }
     if (error.code === 'cancelled') return '';
+  }
+  if (error instanceof HummingNoteMappingError && error.code === 'event-limit-exceeded') {
+    return '音符の数が多すぎて反映できません。短い鼻歌に分けてから、もう一度お試しください。';
   }
   if (
     error instanceof HummingNoteMappingError ||

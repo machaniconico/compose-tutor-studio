@@ -6,6 +6,7 @@ import {
   reserveHeavyAudioResources,
 } from './audioResourceReservation';
 import {
+  HummingTranscriptionError,
   transcribeHummingToMelodyResult,
   type HummingPitchFrame,
   type HummingTranscriptionOptions,
@@ -185,6 +186,9 @@ export async function analyzeAudioClipPitch(
       throw new AudioClipAnalysisError('resource-limit');
     }
     if (options.signal?.aborted) throw new AudioClipAnalysisError('cancelled');
+    if (error instanceof HummingTranscriptionError && error.code === 'multiple-pitches') {
+      throw new AudioClipAnalysisError('no-monophonic-pitch');
+    }
     throw new AudioClipAnalysisError('analysis-failed');
   } finally {
     reservation?.release();

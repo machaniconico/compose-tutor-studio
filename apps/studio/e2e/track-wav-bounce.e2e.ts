@@ -1,5 +1,5 @@
 import { expect, test, type Download, type Page } from '@playwright/test';
-import { CURRENT_SCHEMA_VERSION, type Project } from '@cts/project-model';
+import { createEmptyProject, CURRENT_SCHEMA_VERSION, type Project } from '@cts/project-model';
 
 const SELECTED_ID = 'track-selected';
 const OTHER_ID = 'track-other';
@@ -383,4 +383,34 @@ test('exports identical wet WAV bytes before and after reopening frozen metadata
   await expect(page.getByRole('button',{name:SELECTED_NAME+' 再フリーズ',exact:true})).toHaveCount(1);
   const cold = await exportFromDialog(page,'WAVエクスポート');
   expect(cold.bytes.equals(warm.bytes)).toBe(true);
+});
+
+test('renders each canonical synth preset to distinct, repeatable, non-silent PCM', async ({ page }) => {
+  const project = createEmptyProject({ title: 'Canonical synth WAV', lengthBars: 1 });
+  const melody = project.tracks.find((track) => track.role === 'learning.melody')!;
+  melody.clips[0]!.notes = [
+    { id: 'preset-wav-note', pitch: 60, startBeat: 0, durationBeats: 2, velocity: 90 },
+  ];
+
+  await page.goto('/');
+  await dismissOnboarding(page);
+  await importProject(page, project);
+  await page.getByRole('button', { name: 'Melody トラックを選択', exact: true }).click();
+  const selector = page.getByRole('combobox', { name: 'Melody 音色', exact: true });
+  const priorAttacks: Int16Array[] = [];
+  for (const preset of ['softPad', 'brightPluck', 'warmBass', 'brightLead']) {
+    await test.step(preset, async () => {
+      await selector.selectOption(preset);
+      const first = await exportFromDialog(page, 'WAVエクスポート');
+      const second = await exportFromDialog(page, 'WAVエクスポート');
+      const pcm = pcmSamples(first.bytes);
+      expect(pcm.some((sample) => sample !== 0)).toBe(true);
+      expect(second.bytes.equals(first.bytes)).toBe(true);
+      const attack = pcm.slice(0, 8_192);
+      for (const prior of priorAttacks) {
+        expect(attack.some((sample, index) => sample !== prior[index])).toBe(true);
+      }
+      priorAttacks.push(attack);
+    });
+  }
 });

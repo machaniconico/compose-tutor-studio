@@ -525,6 +525,52 @@ describe('Compose Tutor Studio native shell', () => {
     await expect(await $('input[aria-label="プロジェクト名"]')).toHaveValue(PROJECT_TITLE);
   });
 
+  const canonicalPresets = [
+    { track: 'Chords', preset: 'warmBass' },
+    { track: 'Bass', preset: 'brightLead' },
+    { track: 'Melody', preset: 'softPad' },
+    { track: 'Batch 3 Pluck', preset: 'brightPluck' },
+  ] as const;
+
+  async function openPresetSelector(track: string) {
+    await (await $(`button[aria-label="${track} トラックを選択"]`)).click();
+    return $(`select[aria-label="${track} 音色"]`);
+  }
+
+  if (E2E_PHASE === 'write') it('commits all four canonical presets to SQLite', async () => {
+    await (await $('button=＋ 追加')).click();
+    const dialog = await $('.dialog--track-add');
+    await (await dialog.$('input[type="text"]')).setValue('Batch 3 Pluck');
+    await (await dialog.$('button=追加')).click();
+
+    for (const { track, preset } of canonicalPresets) {
+      const selector = await openPresetSelector(track);
+      // Send the selection events through the WebView, including on WebKitGTK.
+      await browser.execute((trackName, value) => {
+        const select = document.querySelector<HTMLSelectElement>(
+          `select[aria-label="${trackName} 音色"]`,
+        );
+        if (!select) throw new Error('Preset selector missing');
+        select.value = value;
+        if (select.value !== value) throw new Error('Canonical preset option missing');
+        select.dispatchEvent(new Event('input', { bubbles: true }));
+        select.dispatchEvent(new Event('change', { bubbles: true }));
+      }, track, preset);
+      await expect(selector).toHaveValue(preset);
+    }
+    await (await $('button=保存')).click();
+    await browser.waitUntil(
+      async () => (await (await $('#project-save-status')).getText()).includes('保存済み'),
+      { timeout: 10_000, timeoutMsg: 'Canonical presets did not reach the saved state' },
+    );
+  });
+
+  if (E2E_PHASE === 'restore') it('reads all four canonical presets back from SQLite after restart', async () => {
+    for (const { track, preset } of canonicalPresets) {
+      await expect(await openPresetSelector(track)).toHaveValue(preset);
+    }
+  });
+
   if (E2E_PHASE === 'normal-close') it('flushes the latest edit through an authorized real window close', async () => {
     await expect(await $('input[aria-label="プロジェクト名"]')).toHaveValue(PROJECT_TITLE);
     const latestTitle = requireNormalCloseProjectTitle();

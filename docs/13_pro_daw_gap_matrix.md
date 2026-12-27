@@ -317,9 +317,9 @@ flowchart LR
 
 - [x] Batch 1: 対応する通常音源、exact 5分、上限超過、cancel/reopen を含む unit/E2E/実ブラウザ検証が通る。
 - [x] Batch 2: 単音 fixture で pitch/onset/休符/quantize が許容誤差内となり、preview から MIDI 確定を Undo 1回で戻せる。
-- [ ] Batch 2: 無音、雑音、和音、多すぎるノート、上限超過を Project 無変更で説明付き拒否できる。
+- [x] Batch 2: 無音、雑音、和音、多すぎるノート、上限超過を日本語の案内付きで拒否し、Project と Undo / Redo 履歴を保持することを `batch2HummingRejectionGate.test.ts` で検証する（C4+G4+C5 のように各音の周波数が欠落した基音の整数倍に重なるパワーコードは、単音判定での和音検出の対象外）。
 - [x] Batch 3 production導線（部分実装）: instrument / drum / Audio / Bus追加、non-master duplicate/reorder、一般Track delete/rename、schema v4の学習role Track改名・削除保護、canonical synth selectorを提供した。Folder / Stackは未提供として区別する。
-- [ ] Batch 3検証gate: 127→128と追加/複製上限、候補だけがcodec拒否されるevent/string fixture、全構造commandのactive playback停止差、canonical 4 presetのlive/WAV/Undo/`.ctsproj.json`/SQLite一致、drum browser E2Eを完了する。
+- [x] Batch 3 検証ゲート: `batch3VerificationGate.test.ts` で追加・複製の 127→128 許可と 129 拒否、無効なイベント・文字列候補の拒否、再生中の 6 操作の停止差、4 音色の live / WAV スケジュール・Undo・`.ctsproj.json` 往復を検証する。ブラウザー E2E で各音色の非無音・WAV バイト一致とドラム操作・出力を、ネイティブ E2E で SQLite 保存・再起動後の音色復元を検証する。
 - [ ] Track CRUD後続境界: Folder / Stackが完了するまで全Track CRUDと表現しない。
 - [x] Batch 4 metadata foundation: v2→v3 migration、Track role、AudioAsset / Automation metadata、Tempo/Signature Mapのexact roundtrip、壊れた入力拒否、native metadata境界を実装する。
 - [x] Batch 4 consumer integration: variable tempo / 拍子でもlive / WAV / MIDI / timeline / metronome /主要editorが共通mapを使う。

@@ -45,6 +45,7 @@ export type HummingTranscriptionErrorCode =
   | 'duration-limit-exceeded'
   | 'resource-limit-exceeded'
   | 'non-finite-sample'
+  | 'multiple-pitches'
   | 'cancelled';
 
 export class HummingTranscriptionError extends Error {
@@ -462,6 +463,100 @@ function sinusoidMagnitude(
   return Math.hypot(sine, cosine);
 }
 
+/**
+ * Check the steady middle of a detected note for strong, independent tones.
+ * A longer window resolves close tones, while short notes use their available PCM.
+ */
+function hasIndependentTones(
+  samples: Float64Array,
+  note: HummingMelodyNote,
+  pitchFrames: readonly PitchFrame[],
+): boolean {
+  const frames = Math.round(Math.min(0.24, note.durationSeconds) * ANALYSIS_SAMPLE_RATE);
+  const centerSeconds = note.startSeconds + note.durationSeconds / 2;
+  const start = Math.round(centerSeconds * ANALYSIS_SAMPLE_RATE - frames / 2);
+  // A sine taper has a narrower main lobe than Hann, resolving close
+  // tones when a short note gives us fewer than two beat cycles.
+  const window = Float64Array.from({ length: frames }, (_, index) => {
+    const taper = Math.sin(Math.PI * index / (frames - 1));
+    return (samples[start + index] ?? 0) * (frames < 0.16 * ANALYSIS_SAMPLE_RATE ? taper : taper ** 2);
+  });
+
+  // Goertzel evaluates one frequency at a time using the same window for every bin.
+  const firstBinHz = 40;
+  const resolutionHz = 2;
+  const magnitudes: number[] = [];
+  for (let hz = firstBinHz; hz <= MAX_HUMMING_FREQUENCY_HZ + 2 * resolutionHz; hz += resolutionHz) {
+    const coefficient = 2 * Math.cos(2 * Math.PI * hz / ANALYSIS_SAMPLE_RATE);
+    let previous = 0;
+    let older = 0;
+    for (const sample of window) {
+      const current = sample + coefficient * previous - older;
+      older = previous;
+      previous = current;
+    }
+    magnitudes.push(Math.sqrt(Math.max(0, previous ** 2 + older ** 2 - coefficient * previous * older)));
+  }
+  const strongest = Math.max(...magnitudes);
+  const peaks = magnitudes.flatMap((magnitude, index) => {
+    const left = magnitudes[index - 1] ?? Infinity;
+    const right = magnitudes[index + 1] ?? Infinity;
+    if (magnitude < strongest * 0.02 || magnitude <= left || magnitude < right) return [];
+    const offset = 0.5 * (left - right) / (left - 2 * magnitude + right);
+    return [{ hz: firstBinHz + resolutionHz * (index + offset), magnitude }];
+  });
+  const strongPeaks = peaks.filter((peak) => peak.magnitude >= strongest * 0.35).map((peak) => peak.hz);
+  const lowest = strongPeaks[0];
+  if (lowest === undefined || strongPeaks.length === 1) return false;
+  const fitsHarmonics = (fundamental: number, relativeTolerance: number): boolean =>
+    strongPeaks.every((hz) => {
+      const harmonic = Math.round(hz / fundamental);
+      return Math.abs(hz - harmonic * fundamental) <= Math.min(hz * relativeTolerance, fundamental * 0.15);
+    });
+  if (fitsHarmonics(lowest, 0.025)) return false;
+  // The first strong peak can be a higher harmonic when the fundamental is weak
+  // or missing. Require a close fit at low harmonic orders to avoid treating a
+  // tempered chord as an approximate harmonic series.
+  for (let order = 2; order <= 4; order += 1) {
+    const fundamental = lowest / order;
+    if (fundamental < MIN_HUMMING_FREQUENCY_HZ) break;
+    if (!fitsHarmonics(fundamental, 0.003)) continue;
+    // Two peaks alone can be a perfect fifth. Require a local peak at
+    // the inferred root unless a third strong harmonic corroborates it.
+    if (strongPeaks.length >= 3 || peaks.some(({ hz }) => Math.abs(hz - fundamental) <= resolutionHz)) {
+      return false;
+    }
+  }
+
+  // Vibrato spreads one voice into side peaks. Check whether the pitch actually
+  // moved over this range in the same window. A close, steady dyad can instead
+  // produce a nearly stationary autocorrelation pitch between its two tones.
+  const windowStart = start / ANALYSIS_SAMPLE_RATE;
+  const windowEnd = (start + frames) / ANALYSIS_SAMPLE_RATE;
+  const localPitches = pitchFrames.flatMap((frame) => {
+    const center = (frame.startSeconds + frame.endSeconds) / 2;
+    return frame.midiFloat !== null && center >= windowStart && center < windowEnd
+      ? [frame.midiFloat]
+      : [];
+  }).sort((left, right) => left - right);
+  const trim = Math.floor(localPitches.length / 10);
+  const lowMidi = localPitches[trim];
+  const highMidi = localPitches[localPitches.length - 1 - trim];
+  if (lowMidi === undefined || highMidi === undefined) return true;
+  const excursion = highMidi - lowMidi;
+  if (excursion < 0.25 || excursion > 2) return true;
+  const lowHz = 440 * 2 ** ((lowMidi - 69) / 12);
+  const highHz = 440 * 2 ** ((highMidi - 69) / 12);
+  const centerHz = Math.sqrt(lowHz * highHz);
+  // FM sidebands can extend one modulation rate beyond the measured
+  // pitch swing. Allow up to 7 Hz only for a sustained moving contour.
+  const marginHz = localPitches.length >= 8 ? 7 : resolutionHz;
+  return strongPeaks.some((hz) => {
+    const harmonic = Math.max(1, Math.round(hz / centerHz));
+    return hz < harmonic * lowHz - marginHz || hz > harmonic * highHz + marginHz;
+  });
+}
+
 function estimatePitch(
   samples: Float64Array,
   start: number,
@@ -474,8 +569,6 @@ function estimatePitch(
   const scoreEndLag = maximumLag + 1;
   const correlationFrames = windowFrames - scoreEndLag;
   if (correlationFrames <= 0) return null;
-  let bestLag = minimumLag;
-  let bestScore = -1;
   for (let lag = scoreStartLag; lag <= scoreEndLag; lag += 1) {
     let cross = 0;
     let firstPower = 0;
@@ -490,24 +583,23 @@ function estimatePitch(
     const denominator = firstPower + secondPower;
     const score = denominator > Number.EPSILON ? (2 * cross) / denominator : 0;
     scores[lag] = score;
-    if (lag >= minimumLag && lag <= maximumLag && score > bestScore) {
-      bestScore = score;
-      bestLag = lag;
-    }
   }
-  if (bestScore < MIN_PERIODICITY) return null;
-
-  const acceptableScore = Math.max(MIN_PERIODICITY, bestScore * 0.9);
-  let selectedLag = bestLag;
+  // A smooth noise waveform can have a high score at the shortest lag.
+  // A repeating waveform must also have a local correlation peak.
+  const peaks: number[] = [];
+  let bestScore = MIN_PERIODICITY;
   for (let lag = minimumLag; lag <= maximumLag; lag += 1) {
     const score = scores[lag] ?? -1;
     const left = scores[lag - 1] ?? -1;
     const right = scores[lag + 1] ?? -1;
-    if (score >= acceptableScore && score >= left && score >= right) {
-      selectedLag = lag;
-      break;
+    if (score >= MIN_PERIODICITY && score >= left && score >= right && (score > left || score > right)) {
+      peaks.push(lag);
+      bestScore = Math.max(bestScore, score);
     }
   }
+  const selectedPeak = peaks.find((lag) => (scores[lag] ?? -1) >= bestScore * 0.9);
+  if (selectedPeak === undefined) return null;
+  let selectedLag = selectedPeak;
 
   // A breathy voice can carry a much stronger second harmonic than its
   // fundamental. Prefer the octave-lower period only when that fundamental is
@@ -633,6 +725,20 @@ async function analyzePitchFrames(
       }
     }
   }
+  // Boundary frames cover extra time. Require enough consecutive pitch
+  // estimates to support a minimum-length note even at a recording edge.
+  const required = Math.min(frameCount, Math.ceil(MIN_NOTE_SECONDS / ANALYSIS_HOP_SECONDS));
+  let runStart = 0;
+  for (let index = 0; index <= frames.length; index += 1) {
+    if (frames[index]?.midiFloat != null) continue;
+    if (index - runStart < required) {
+      for (let position = runStart; position < index; position += 1) {
+        const frame = frames[position];
+        if (frame) frames[position] = { ...frame, midiFloat: null, confidence: 0 };
+      }
+    }
+    runStart = index + 1;
+  }
   return frames;
 }
 
@@ -692,9 +798,8 @@ function smoothVoicedMidi(frames: readonly PitchFrame[]): readonly (number | nul
   });
 }
 
-function quantizeWithHysteresis(
-  smoothedMidi: readonly (number | null)[],
-): readonly (number | null)[] {
+function quantizeWithHysteresis(frames: readonly PitchFrame[]): readonly (number | null)[] {
+  const smoothedMidi = smoothVoicedMidi(frames);
   const quantized: (number | null)[] = Array.from(
     { length: smoothedMidi.length },
     () => null,
@@ -711,7 +816,15 @@ function quantizeWithHysteresis(
       continue;
     }
     if (stableMidi === null) {
-      stableMidi = Math.round(midiFloat);
+      // Center the initial pitch across the confirmation interval so
+      // starting on a vibrato crest does not trigger a spurious change.
+      const onset = [midiFloat];
+      for (let step = 1; step <= NOTE_CHANGE_CONFIRMATION_FRAMES; step += 1) {
+        const next = smoothedMidi[index + step];
+        if (next == null || Math.abs(next - midiFloat) > 2 * NOTE_HYSTERESIS_SEMITONES) break;
+        onset.push(next);
+      }
+      stableMidi = Math.round((Math.min(...onset) + Math.max(...onset)) / 2);
       quantized[index] = stableMidi;
       continue;
     }
@@ -730,7 +843,14 @@ function quantizeWithHysteresis(
     } else {
       pendingIndices.push(index);
     }
-    if (pendingIndices.length >= NOTE_CHANGE_CONFIRMATION_FRAMES) {
+    // The final frame covers the remaining audio beyond its usual hop.
+    // Count that time so a short last note is not analyzed with its predecessor.
+    const last = index === frames.length - 1 ? frames[index] : undefined;
+    const first = frames[pendingIndices[0] ?? index];
+    const confirmedAtEnd = last && first
+      && Math.round((last.endSeconds - first.startSeconds) * ANALYSIS_SAMPLE_RATE)
+        >= NOTE_CHANGE_CONFIRMATION_FRAMES * ANALYSIS_HOP_SECONDS * ANALYSIS_SAMPLE_RATE;
+    if (pendingIndices.length >= NOTE_CHANGE_CONFIRMATION_FRAMES || confirmedAtEnd) {
       for (const pendingIndex of pendingIndices) quantized[pendingIndex] = candidate;
       stableMidi = candidate;
       pendingMidi = null;
@@ -741,7 +861,7 @@ function quantizeWithHysteresis(
 }
 
 function framesToNotes(frames: readonly PitchFrame[]): readonly HummingMelodyNote[] {
-  const quantized = quantizeWithHysteresis(smoothVoicedMidi(frames));
+  const quantized = quantizeWithHysteresis(frames);
   const notes: HummingMelodyNote[] = [];
   let startIndex = -1;
   let midi: number | null = null;
@@ -841,6 +961,15 @@ export async function transcribeHummingToMelodyResult(
     );
     throwIfCancelled(options.signal);
     const notes = framesToNotes(pitchFrames);
+    for (const [index, note] of notes.entries()) {
+      if (index > 0 && index % 8 === 0) {
+        await yieldControl();
+        throwIfCancelled(options.signal);
+      }
+      if (hasIndependentTones(analysisSignal, note, pitchFrames)) {
+        throw new HummingTranscriptionError('multiple-pitches');
+      }
+    }
     return {
       durationSeconds: input.durationSeconds,
       waveform: createWaveformBins(analysisSignal, input.durationSeconds),

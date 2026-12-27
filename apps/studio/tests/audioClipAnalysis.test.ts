@@ -13,7 +13,7 @@ import { analyzeRhythmWindow } from '../src/audio/audioRhythmAnalysis';
 
 const sampleRate = 48_000;
 
-function sineWav(seconds: number, frequency = 440): Uint8Array {
+function sineWav(seconds: number, frequencies = [440]): Uint8Array {
   const frames = Math.round(seconds * sampleRate);
   const bytes = new Uint8Array(44 + frames * 2);
   const view = new DataView(bytes.buffer);
@@ -37,15 +37,16 @@ function sineWav(seconds: number, frequency = 440): Uint8Array {
   view.setUint32(40, frames * 2, true);
   for (let frame = 0; frame < frames; frame += 1) {
     const sample = Math.round(
-      Math.sin((2 * Math.PI * frequency * frame) / sampleRate) * 16_000,
+      frequencies.reduce((sum, hz) =>
+        sum + Math.sin((2 * Math.PI * hz * frame) / sampleRate), 0) * 16_000 / frequencies.length,
     );
     view.setInt16(44 + frame * 2, sample, true);
   }
   return bytes;
 }
 
-function fixture(seconds = 1) {
-  const bytes = sineWav(seconds);
+function fixture(seconds = 1, frequencies?: number[]) {
+  const bytes = sineWav(seconds, frequencies);
   const frameCount = Math.round(seconds * sampleRate);
   const asset: ReadyAudioAsset = {
     id: 'asset-analysis',
@@ -108,6 +109,14 @@ it('analyzes an audio clip window when a sampler uses a different asset', async 
 });
 
 describe('Audio Clip monophonic analysis', () => {
+  it('reports no monophonic pitch for a C4/E4/G4 chord', async () => {
+    const { bytes, asset, clip } = fixture(1, [60, 64, 67].map((midi) => 440 * 2 ** ((midi - 69) / 12)));
+
+    const analysis = analyzeAudioClipPitch(bytes, asset, clip);
+    await expect(analysis).rejects.toBeInstanceOf(AudioClipAnalysisError);
+    await expect(analysis).rejects.toMatchObject({ code: 'no-monophonic-pitch' });
+  });
+
   it('returns bounded source-frame candidates without mutating verified bytes', async () => {
     const source = fixture();
     const snapshot = source.bytes.slice();

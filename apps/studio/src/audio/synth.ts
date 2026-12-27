@@ -153,6 +153,7 @@ export const MAX_VOICES = 16;
 type ActiveVoice = {
   oscillators: OscillatorNode[];
   layerGains: GainNode[];
+  layerSums: GainNode[];
   lfoOsc?: OscillatorNode;
   lfoGain?: GainNode;
   filter: BiquadFilterNode;
@@ -230,6 +231,7 @@ export class SynthVoiceManager {
 
     const oscillators: OscillatorNode[] = [];
     const layerGains: GainNode[] = [];
+    const layerSums: GainNode[] = [];
     let lfoOsc: OscillatorNode | undefined;
     let lfoGain: GainNode | undefined;
     let filter: BiquadFilterNode | null = null;
@@ -285,6 +287,7 @@ export class SynthVoiceManager {
       voice = {
         oscillators,
         layerGains,
+        layerSums,
         ...(lfoOsc ? { lfoOsc } : {}),
         ...(lfoGain ? { lfoGain } : {}),
         filter,
@@ -309,8 +312,23 @@ export class SynthVoiceManager {
           if (activeVoice.remainingEnded === 0) this.disposeVoice(activeVoice);
         };
         osc.connect(layerGain);
-        layerGain.connect(filter);
       }
+      // Web Audio does not define the floating-point summation order for
+      // three or more connections to one input. Fix the order in offline
+      // renders so oscillator rounding cannot change exported PCM bytes.
+      let inputs = layerGains;
+      if ('startRendering' in this.ctx && layerGains.length > 2) {
+        let sum = layerGains[0]!;
+        for (const layerGain of layerGains.slice(1, -1)) {
+          const pair = this.ctx.createGain();
+          layerSums.push(pair);
+          sum.connect(pair);
+          layerGain.connect(pair);
+          sum = pair;
+        }
+        inputs = [sum, layerGains.at(-1)!];
+      }
+      for (const input of inputs) input.connect(filter);
       filter.connect(gain);
       gain.connect(this.output);
 
@@ -329,7 +347,7 @@ export class SynthVoiceManager {
       if (voice) {
         this.disposeVoice(voice);
       } else {
-        disconnectVoiceNodes(oscillators, layerGains, filter, gain, lfoOsc, lfoGain);
+        disconnectVoiceNodes(oscillators, [...layerGains, ...layerSums], filter, gain, lfoOsc, lfoGain);
       }
       throw error;
     }
@@ -442,7 +460,7 @@ export class SynthVoiceManager {
     this.scheduledVoices = this.scheduledVoices.filter((candidate) => candidate !== voice);
     disconnectVoiceNodes(
       voice.oscillators,
-      voice.layerGains,
+      [...voice.layerGains, ...voice.layerSums],
       voice.filter,
       voice.gain,
       voice.lfoOsc,
@@ -525,7 +543,7 @@ function stopOscillators(oscillators: readonly OscillatorNode[], when: number): 
 
 function disconnectVoiceNodes(
   oscillators: readonly OscillatorNode[],
-  layerGains: readonly GainNode[],
+  layers: readonly GainNode[],
   filter: BiquadFilterNode | null,
   gain: GainNode | null,
   lfoOsc?: OscillatorNode,
@@ -535,7 +553,7 @@ function disconnectVoiceNodes(
     oscillator.onended = null;
     disconnectNode(oscillator);
   }
-  for (const layerGain of layerGains) disconnectNode(layerGain);
+  for (const layer of layers) disconnectNode(layer);
   if (lfoOsc) disconnectNode(lfoOsc);
   if (lfoGain) disconnectNode(lfoGain);
   if (filter) disconnectNode(filter);
