@@ -347,7 +347,7 @@ export type ChordEvent = {
 
 v14 → v15 は版番号を更新し、`trackFreezes` の直後に必須の `trackVersions: []` と `modulationRoutes: []` をこの順で加える。既存 Clip にキーを追加しない。v14 以前のルートへの両キーの混入、Clip への `automationLanes` の混入は空配列でも拒否する。SQLite の版は 2、legacy 移行版は 5、ドラフト形式は 1 のまま。Bundle v1 の Project 上限は移行前の UTF-8 で 16 MiB とする。
 
-編集画面で追加できるトラック数と v14 以前の受入上限は 128 本。v15 では保存版の所有トラック 128 本とその他のトラックを一緒に読み込めるよう、ファイル検証の上限を 256 本とする。既存 MIDI CC1 の値は正規化値に加えて 0〜127 の整数も保存時に受け入れ、値を書き換えない。
+編集画面で追加できるトラック数と v14 以前の受入上限は 128 本。v15 では保存版の所有トラック 128 本とその他のトラックを一緒に読み込めるよう、ファイル検証の上限を 256 本とする。
 
 - **Track Version**。instrument / drum / audio の各 Track に最大 1 セット、全体で 128 セットまで保存できる。各セットは 1〜16 版を持ち、各版に同じ Track の MIDI / Drum / Audio Clip を最大 1,024 件保存する。空の版も有効。`activeVersionId` はセット内の選択を示し、編集と再生には引き続き `Track.clips` を使う。Alias は同じ配列の正本だけを直接参照する。
 - **Region Automation**。非 Alias の音楽 Clip 末尾に最大 64 レーンを保存する。省略と空配列は区別する。このキーがある MIDI Clip は空でも `notes` 配列を持つ。各レーンの点は最大 1,024 件。拍は Clip 先頭の 0 から終端までの厳密な昇順で、補間は hold / linear、任意の curve は −1〜1。対象は所有 Track 内で選び、同一 Clip 内では重複できない。
