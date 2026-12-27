@@ -175,6 +175,8 @@ export type MidiListener = {
   onDisconnect: () => void;
   onNote: (inputId: string, note: MidiNoteMessage) => void;
   onCc?: CcHandler;
+  onDeviceCc?: (id:string,channel:number,cc:number,value:number)=>void;
+  onDeviceLost?: (id:string)=>void;
   /** Optional callback for CC64 sustain, CC1 modulation, CC11 expression, and Pitch Bend. */
   onControl?: (inputId: string, control: MidiControlMessage) => void;
 };
@@ -207,14 +209,16 @@ export function listenForMidi(
       input.removeEventListener('midimessage', entry.handler);
       entry.parser.reset();
       listening.delete(input);
+      listener.onDeviceLost?.(input.id);
       lost = true;
     }
     if (lost) listener.onDisconnect();
     for (const input of connected) {
       if (listening.has(input)) continue;
       const parser = createMidiParser((channel, cc, value) => {
-        if (listener.onCc && accepts({ id: input.id, name: input.name ?? '' })) {
-          listener.onCc(channel, cc, value);
+        if ((listener.onCc || listener.onDeviceCc) && accepts({ id: input.id, name: input.name ?? '' })) {
+          listener.onDeviceCc?.(input.id, channel, cc, value);
+          listener.onCc?.(channel, cc, value);
         }
       });
       const handler = (event: Event) => {

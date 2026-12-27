@@ -118,7 +118,7 @@ const TRACK_ROLES = new Set([
   'learning.melody',
 ]);
 
-function validVersionText(value: string): boolean {
+export function validVersionText(value: string): boolean {
   if (!value.length || value.length > MAX_PROJECT_STRING_LENGTH) return false;
   for (let i = 0; i < value.length; i++) {
     const unit = value.charCodeAt(i);

@@ -1,3 +1,4 @@
+import { beatToTime } from './scheduler';
 import { rampFromCurrent, scheduleAudioParam } from './mixState';
 import type { MasterAutomationGraph } from './masterAutomationGraph';
 import { automationTargetKey, effectiveMasterTrackId, isPlaybackTarget } from '@cts/project-model';
@@ -32,7 +33,7 @@ import {
   type MixUpdateMode,
 } from './mixState';
 import {
-  insertLanes, masterControls, activeRead, automationBaseValue, isV14ReadTarget, scheduleAutomationWindow,
+  automationResolver, planningLanes, insertLanes, masterControls, activeRead, automationBaseValue, isV14ReadTarget, scheduleAutomationWindow,
   type AutomationParamWriter, type AutomationScheduleWindow, type V14ReadTarget,
   automationLaneForTrack,
   isAutomationReadEnabled,
@@ -338,13 +339,13 @@ export type ResolvedAudioRoutingMix = Readonly<{
 }>;
 
 function automatedSendIds(project: Project): ReadonlySet<string> {
-  return new Set(project.automationLanes.flatMap((lane) =>
+  return new Set(planningLanes(project).flatMap((lane) =>
     lane.target.type === 'track-send-level' && activeRead(project, lane) ? [lane.target.sendId] : []));
 }
 
 export function resolveRoutingSendLevels(project: Project) {
   const opens = new Set<string>();
-  for (const lane of project.automationLanes) {
+  for (const lane of planningLanes(project)) {
     if (lane.target.type === 'track-send-level' && activeRead(project, lane)
       && lane.points.some(p => p.value > 0)) opens.add(lane.target.sendId);
   }
@@ -1083,7 +1084,7 @@ export function applyReadScalarMixState(
       throw new Error(`Missing live Track graph for ${target.trackId}.`);
     }
     const lane = automationLaneForTrack(
-      project.automationLanes,
+      planningLanes(project),
       target.trackId,
       target.type,
     );
@@ -1166,7 +1167,7 @@ export function scheduleMixWindow(project: Project, graphs: Map<string, TrackGra
   suspended?: Parameters<typeof isAutomationReadEnabled>[2]) {
   const masterId = effectiveMasterTrackId(project);
   const tracks = new Map(project.tracks.map(t => [t.id, t]));
-  for (const lane of project.automationLanes) {
+  for (const lane of planningLanes(project)) {
     const { target } = lane;
     if (target.type === 'track-filter-cutoff' || !isAutomationReadEnabled(project.automationReadState, lane, suspended)
       || (only && automationTargetKey(only) !== automationTargetKey(target))) continue;
@@ -1175,7 +1176,17 @@ export function scheduleMixWindow(project: Project, graphs: Map<string, TrackGra
     if (offline && track.id !== masterId && !audible.has(track.id)) continue;
     if (isV14ReadTarget(target) && !lane.points.length) continue;
     const write = mixWriter(graphs, master, target, track.id === masterId, audible.has(track.id));
-    if (write) scheduleAutomationWindow(lane, automationBaseValue(track, target, project.audioRouting), window, write);
+    if (!write) continue;
+    const count = target.type === 'track-insert-param' && (target.param === 'mix' || target.param === 'wet') ? 2 : 1;
+    const emit = (value:number,time:number,kind:'linear'|'hold') => {
+      window.spend?.(count);
+      write(value,time,kind);
+    };
+    if (planningLanes(project) !== project.automationLanes) {
+      for (const c of automationResolver(project).stream(target,window,window.cc)) {
+        emit(c.value,beatToTime(c.beat,window.transportTempo,window.anchorBeat,window.anchorTime),c.interpolation);
+      }
+    } else scheduleAutomationWindow(lane, automationBaseValue(track, target, project.audioRouting), window, emit);
   }
 }
 

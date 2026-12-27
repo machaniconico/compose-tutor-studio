@@ -76,7 +76,7 @@ import {
   type NativeCloseAuthorization,
 } from '../platform/nativeAppLifecycle';
 import { hasActiveSidechainChanged, triggerContentChanged } from '../audio/sidechain';
-import { insertLanes } from '../audio/automation';
+import { layerSignature, insertLanes } from '../audio/automation';
 import { effectConfigSignature } from '../audio/effects';
 import { hasLiveTrackMixScalarChanged } from '../audio/mixState';
 import { checkSplitParity } from '../audio/clipSplitParity';
@@ -920,6 +920,10 @@ function audioTakeFolderTopologyEqual(left: Project, right: Project): boolean {
   );
 }
 
+function layersChanged(a: Project, b: Project) {
+  return JSON.stringify(layerSignature(a)) !== JSON.stringify(layerSignature(b));
+}
+
 /**
  * Whether an adopted project edit invalidates the topology captured by the
  * current playback session. Live mixer fields are applied by the audio bridge;
@@ -937,6 +941,7 @@ export function hasPlaybackTopologyChanged(current: Project, next: Project): boo
   if (!musicalTimelineTopologyEqual(current, next)) return true;
   if (!audioAssetTopologyEqual(current, next)) return true;
   if (!audioTakeFolderTopologyEqual(current, next)) return true;
+  if (layersChanged(current, next)) return true;
   if (!automationTopologyEqual(current, next)) return true;
   if (!audioRoutingTopologyEqual(current, next)) return true;
   if (
@@ -2851,7 +2856,7 @@ export function createStudioStore(
         )
           ? state.audioWarpAuditionClipId
           : null,
-        transport: automationAuthorization || automationReadScalarTarget
+        transport: (automationAuthorization || automationReadScalarTarget) && !layersChanged(current, stamped)
           ? state.transport
           : transportAfterProjectChange(state.transport, topologyChanged),
         automationRecordingCommitRequestId:

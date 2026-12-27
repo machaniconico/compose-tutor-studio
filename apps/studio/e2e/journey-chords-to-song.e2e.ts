@@ -42,11 +42,11 @@ test('journey: chords to a three-track accompaniment, then length and split', as
   await play.click();
   const pause = page.getByRole('button', { name: '一時停止', exact: true });
   await expect(pause).toBeVisible();
-  await expect(page.getByLabel('再生位置')).not.toHaveText('1.1');
+  await expect(page.getByLabel('再生位置', { exact: true })).not.toHaveText('1.1');
   await pause.click();
   await expect(play).toBeVisible();
   await page.getByRole('button', { name: '先頭へ戻す', exact: true }).click();
-  await expect(page.getByLabel('再生位置')).toHaveText('1.1');
+  await expect(page.getByLabel('再生位置', { exact: true })).toHaveText('1.1');
 
   // One Undo removes all three tracks; one Redo brings them back.
   const undo = page.getByRole('button', { name: '元に戻す', exact: true });

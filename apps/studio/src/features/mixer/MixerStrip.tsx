@@ -1,5 +1,6 @@
 import type { AutomationTarget } from '@cts/project-model';
 import { EFFECT_INFO, PARAM_CONTROLS, MASTER_PAN } from './effectLabels';
+import { dynamicCutoff } from '../../audio/automation';
 import { freezeBlocked, trackFreezeStore } from './trackFreezeStore';
 import {
   useSyncExternalStore,
@@ -653,6 +654,7 @@ function MixerControls({ track, name }: { track: Track; name: string }) {
   const range = useRangeTransaction(track.id);
   const change = (patch: Parameters<typeof setStudioSidechain>[1], token?: object) =>
     reportRoutingResult(setStudioSidechain(track.id, patch, token));
+  const ccBlocked = dynamicCutoff(project,track.id);
   const freeze = trackFreezeStore;
   useSyncExternalStore(freeze.subscribe, freeze.getSnapshot, freeze.getSnapshot);
   const status = freeze.getTrackFreezeStatus(project, track.id);
@@ -698,7 +700,8 @@ function MixerControls({ track, name }: { track: Track; name: string }) {
         </div>
       </details>
       {canFreeze(track) && <>
-        <button type="button" className="mini-btn" disabled={blocked || pending}
+        {ccBlocked && <span className="mix-ch__routing-title">MIDI CC で音色を操作しているため、フリーズを使えません</span>}
+        <button type="button" className="mini-btn" disabled={blocked || pending || ccBlocked}
           aria-label={name + ' ' + action} aria-pressed={frozen} aria-busy={pending}
           onClick={() => {
             if (frozen) freeze.unfreezeTrack(track.id);

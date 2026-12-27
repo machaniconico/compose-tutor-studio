@@ -1,3 +1,4 @@
+import { dynamicCutoff, layerSignature } from './automation';
 import { playbackClips } from './playbackClips';
 import { sha256Hex } from './audioAssetResolver';
 import { isPlaybackTarget } from '@cts/project-model';
@@ -21,6 +22,7 @@ export type FrozenTrackCacheEntry = Readonly<{
 export function computeTrackFreezeKey(project: Project, trackId: string): string | null {
   const track = project.tracks.find((t) => t.id === trackId);
   if (!track || (track.type !== 'instrument' && track.type !== 'drum')) return null;
+  if (dynamicCutoff(project,trackId)) return null;
   const asset = track.sampler && project.audioAssets.find(a => a.id === track.sampler?.audioAssetId);
   const trackAutomation = project.automationLanes.filter(
     (lane) => isPlaybackTarget(lane.target) && lane.target.trackId === trackId,
@@ -37,6 +39,7 @@ export function computeTrackFreezeKey(project: Project, trackId: string): string
     effects: track.effects,
     clips: playbackClips(track.clips),
     automation: trackAutomation,
+    cutoff: layerSignature(project,trackId),
     automationRead: project.automationReadState.globalEnabled &&
       !project.automationReadState.disabledTrackIds.includes(trackId),
     bpm: project.bpm,

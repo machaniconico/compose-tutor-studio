@@ -102,7 +102,7 @@ test('journey: record a PC keyboard take, undo/redo it, quantize and copy/paste'
   const box = await ruler.boundingBox();
   if (!box) throw new Error('timeline ruler has no box');
   await page.mouse.click(box.x + box.width * 0.5, box.y + box.height / 2);
-  await expect(page.getByLabel('再生位置')).toHaveText('5.1');
+  await expect(page.getByLabel('再生位置', { exact: true })).toHaveText('5.1');
   await page.getByRole('button', { name: '貼り付け', exact: true }).click();
   await expect(notes).toHaveCount(6);
   const pasted = (await readNotes()).slice(3);

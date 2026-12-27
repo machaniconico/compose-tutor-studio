@@ -29,7 +29,7 @@ import {
   NORMALIZE_TRUE_PEAK_CEILING_DBTP,
 } from './loudness';
 import {
-  activeFilterCutoffLanes,
+  writeBudget, activeFilterCutoffLanes,
   scheduleFilterCutoff,
 } from './automation';
 import {
@@ -188,7 +188,7 @@ export function planWavRender(
   /** Pad the render to at least this many frames (stems share one length). */
   minFrames = format.minFrames ?? 1,
 ): WavRenderPlan {
-  const project = wavProjectThroughEnd(fullProject, format.range);
+  const project = wavProjectThroughEnd(offlineProject(fullProject,format), format.range);
   const resolvedEvents = wavEventsThroughEnd(events ?? buildWavScheduleEvents(project), format.range);
   const audioClipPlans = clips ?? buildWavAudioClipPlans(project);
   return planResolvedWavRender(project, resolvedEvents, audioClipPlans, suppliedRoutingState, format, minFrames);
@@ -592,7 +592,16 @@ export function buildWavAudioClipPlans(project: Project): AudioClipPlaybackPlan[
   }
 }
 
+import { ccValue, copyMidiCc, type MidiCcSnapshot } from './midiCcState';
+function offlineProject(p:Project,options:WavRenderOptions) {
+  const snapshot=copyMidiCc(options.midiCcSnapshot);
+  if (!p.modulationRoutes?.some(r=>r.source.type==='midi-cc')) return p;
+  return {...p,modulationRoutes:p.modulationRoutes.filter(r=>r.source.type!=='midi-cc'||ccValue(r.source,snapshot)!==undefined)};
+}
+
 export type WavRenderOptions = WavFormatOptions & Readonly<{
+  midiCcSnapshot?:MidiCcSnapshot;
+  automationWriteLimit?:number;
   /**
    * Export only [startBeat, endBeat) (from `resolveExportRange`). The song is
    * rendered from beat 0 so automation, tempo and voices that began before the
@@ -803,6 +812,7 @@ export async function renderProjectToWav(
   project: Project,
   options: WavRenderOptions = {},
 ): Promise<WavRenderLease> {
+  project=offlineProject(project,options);
   const routingPlan = requireCompiledRouting(project);
   const routingMix = resolveAudioRoutingMix(project, routingPlan);
   return renderWavWithRouting(project, project, routingPlan, routingMix, options);
@@ -818,6 +828,7 @@ export async function renderProjectToM4a(
   options: M4aRenderOptions = {},
 ): Promise<WavRenderLease> {
   options.signal?.throwIfAborted();
+  project=offlineProject(project,options);
   const routingPlan = requireCompiledRouting(project);
   const routingMix = resolveAudioRoutingMix(project, routingPlan);
   return renderWavWithRouting(project, project, routingPlan, routingMix, options, { bitrate: options.bitrate });
@@ -828,7 +839,7 @@ export async function renderSelectedTrackToWav(
   trackId: string | null,
   options: WavRenderOptions = {},
 ): Promise<WavRenderLease> {
-  return renderWavWithRouting(...selectedTrackInputs(project, trackId, options.respectMixRouting), options);
+  return renderWavWithRouting(...selectedTrackInputs(offlineProject(project,options), trackId, options.respectMixRouting), options);
 }
 
 function selectedTrackInputs(project: Project, trackId: string | null, respectMixRouting = false) {
@@ -853,7 +864,7 @@ export function planSelectedTrackWavRender(
   options: WavRenderOptions = {},
   minFrames = options.minFrames,
 ): WavRenderPlan {
-  return prepareWavRender(...selectedTrackInputs(project, trackId, options.respectMixRouting), {
+  return prepareWavRender(...selectedTrackInputs(offlineProject(project,options), trackId, options.respectMixRouting), {
     ...options,
     minFrames,
   }).plan;
@@ -916,6 +927,7 @@ export function planBusTrackWavRender(
   busId: string,
   options: WavRenderOptions = {},
 ): WavRenderPlan {
+  project=offlineProject(project,options);
   const { sourceProject, routingPlan, routingMix } = resolveBusWavScope(project, busId);
   return prepareWavRender(project, sourceProject, routingPlan, routingMix, options).plan;
 }
@@ -925,6 +937,7 @@ export async function renderBusTrackToWav(
   busId: string,
   options: WavRenderOptions = {},
 ): Promise<WavRenderLease> {
+  project=offlineProject(project,options);
   const { sourceProject, routingPlan, routingMix } = resolveBusWavScope(project, busId);
   return renderWavWithRouting(project, sourceProject, routingPlan, routingMix, options);
 }
@@ -962,7 +975,10 @@ type DryLease = {
 // Capture dry voices before the track inserts, sends and master limiter.
 // Playback feeds these dry voices into the normal live channel input.
 export async function renderFrozenTrackPcm(project: Project, trackId: string) {
-  const dry = { ...project, automationLanes: project.automationLanes.filter(l => isPlaybackTarget(l.target)), vcaGroups: [], sidechains: [] };
+  const dry = { ...project,
+    tracks:project.tracks.map(t=>({...t,clips:t.clips.map(c=>c.automationLanes?{...c,automationLanes:c.automationLanes.filter(l=>l.target.type==='track-filter-cutoff')}:c)})),
+    modulationRoutes:project.modulationRoutes.filter(r=>r.target.type==='track-filter-cutoff'&&r.source.type!=='midi-cc'),
+    automationLanes: project.automationLanes.filter(l => isPlaybackTarget(l.target)), vcaGroups: [], sidechains: [] };
   return renderWavWithRouting(...selectedTrackInputs(dry, trackId), {}, trackId);
 }
 
@@ -992,6 +1008,8 @@ async function renderWavWithRouting(
 ): Promise<WavRenderLease | DryLease> {
   const dryTrackId = typeof output === 'string' ? output : undefined;
   const m4a = typeof output === 'object' ? output : undefined;
+  const cc=copyMidiCc(options.midiCcSnapshot);
+  const spend=writeBudget(Math.min(options.automationWriteLimit ?? 1_000_000,1_000_000));
   const sidechains = activeSidechains(fullProject);
 
   const { project, sourceProject, events, audioClipPlans, plan: wavPlan } = prepareWavRender(
@@ -1137,8 +1155,8 @@ async function renderWavWithRouting(
       }
       const tempoChangeBeats = project.tempoMap.slice(1).map((event) => event.beat);
       const cutoffLanes = activeFilterCutoffLanes(project);
-      scheduleMixWindow(project, graphs, masterAutomation, routingMix.audibleChannelIds, {
-        startBeat: 0, endBeat: project.lengthBeats, includeEnd: true, loop: null,
+      scheduleMixWindow(fullProject, graphs, masterAutomation, routingMix.audibleChannelIds, {
+        cc, spend, startBeat: 0, endBeat: project.lengthBeats, includeEnd: true, loop: null,
         tempoChangeBeats, sourceTempo: tempo, transportTempo: tempo, anchorBeat: 0, anchorTime: 0,
       }, undefined, true);
       let sharedDrumNoise: AudioBuffer | undefined;
@@ -1198,7 +1216,7 @@ async function renderWavWithRouting(
               noteOptions,
               cutoff ? (detune, stopTime) => scheduleFilterCutoff(
                   detune, cutoff, ev.beat, time, stopTime, tempo,
-                  project.lengthBeats, null, tempoChangeBeats,
+                  project.lengthBeats, null, tempoChangeBeats, fullProject, cc, spend,
                 ) : undefined,
             );
           }

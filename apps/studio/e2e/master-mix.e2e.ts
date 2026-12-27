@@ -281,7 +281,7 @@ test('keeps live transport running while Master 0 silences the post-fader meter'
   await importProject(page, masterMixProject({ lengthBars: 4 }));
   const mixer = page.getByRole('region', { name: 'ミキサー' });
   const meter = mixer.getByRole('meter', { name: /マスター レベル/ });
-  const position = page.getByLabel('再生位置');
+  const position = page.getByLabel('再生位置', { exact: true });
 
   // Prove the deterministic note is audible, then exercise the live project
   // subscription without rebuilding or restarting the playback session.
@@ -313,7 +313,7 @@ test('keeps live playback and metering active across a concurrent WAV export', a
 
   const mixer = page.getByRole('region', { name: 'ミキサー' });
   const meter = mixer.getByRole('meter', { name: /マスター レベル/ });
-  const position = page.getByLabel('再生位置');
+  const position = page.getByLabel('再生位置', { exact: true });
   const positionBeforePlay = await position.textContent();
 
   await page.getByRole('button', { name: '再生', exact: true }).click();

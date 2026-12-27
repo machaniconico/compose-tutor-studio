@@ -300,7 +300,7 @@ async function createFirstSong(page: Page, title = FIRST_SONG_TITLE): Promise<Cr
   await page.getByRole('button', { name: '再生', exact: true }).click();
   const pauseButton = page.getByRole('button', { name: '一時停止', exact: true });
   await expect(pauseButton).toBeVisible();
-  await expect(page.getByLabel('再生位置')).not.toHaveText('1.1', { timeout: 3_000 });
+  await expect(page.getByLabel('再生位置', { exact: true })).not.toHaveText('1.1', { timeout: 3_000 });
   await pauseButton.click();
   await expect(page.getByRole('button', { name: '再生', exact: true })).toBeVisible();
 

@@ -241,7 +241,7 @@ test('production Chromium stays responsive at the 20,000-event live ceiling', as
     .toHaveValue(STRESS_TITLE);
   await expect(page.getByLabel('BPM', { exact: true })).toHaveValue('300');
 
-  const position = page.getByLabel('再生位置');
+  const position = page.getByLabel('再生位置', { exact: true });
   const observedPositions = new Set<string>();
   await page.getByRole('button', { name: '再生', exact: true }).click();
   const pause = page.getByRole('button', { name: '一時停止', exact: true });

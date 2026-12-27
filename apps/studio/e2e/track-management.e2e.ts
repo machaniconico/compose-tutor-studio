@@ -230,7 +230,7 @@ test('creates a stereo Bus and persists one undoable pre-fader send', async ({ p
 
   const mixer = page.getByRole('region', { name: 'ミキサー', exact: true });
   const chordsChannel = mixer.locator('.mix-ch').filter({ hasText: 'Chords' }).first();
-  await chordsChannel.locator('summary').click();
+  await chordsChannel.getByText('経路', { exact: true }).click();
   await chordsChannel.getByRole('combobox', {
     name: 'Chords センドを追加',
     exact: true,
@@ -271,7 +271,7 @@ test('creates a stereo Bus and persists one undoable pre-fader send', async ({ p
 
   const reloadedMixer = page.getByRole('region', { name: 'ミキサー', exact: true });
   const reloadedChords = reloadedMixer.locator('.mix-ch').filter({ hasText: 'Chords' }).first();
-  await reloadedChords.locator('summary').click();
+  await reloadedChords.getByText('経路', { exact: true }).click();
   await expect(reloadedChords.getByRole('combobox', {
     name: 'Chords Room Busへのセンドの位置',
     exact: true,

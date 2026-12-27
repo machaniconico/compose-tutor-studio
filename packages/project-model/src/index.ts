@@ -62,3 +62,7 @@ export {
   type Wave5ReportSeverity,
 } from './legacy-wave5/report';
 export * from './mixer-mutations';
+export type { IdOptions, V15Result, V15ErrorCode } from './v15-mutation';
+export * from './track-version-mutations';
+export * from './modulation-mutations';
+export * from './region-automation';

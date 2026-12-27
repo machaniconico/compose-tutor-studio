@@ -1,3 +1,5 @@
+import { TrackVersionsSection } from './TrackVersionsSection';
+import { ModulationRoutesSection } from './ModulationRoutesSection';
 import { TrackSamplerEditor } from './TrackSamplerEditor';
 import { useEffect, useId, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
 import type { AudioAsset, Track, TrackRole } from '@cts/project-model';
@@ -401,6 +403,8 @@ function TrackInspectorForm({
         </>
       ) : null}
 
+      {["instrument","drum","audio"].includes(track.type) && <TrackVersionsSection key={"versions"+activation} track={track} />}
+      <ModulationRoutesSection key={"routes"+activation} track={track} />
       {!isMaster ? <TrackFolderControls key={`folders:${activation}`} trackId={track.id} /> : null}
       {!isMaster ? (
         <div className="track-inspector__operations" role="group" aria-label={`${track.name} 管理`}>

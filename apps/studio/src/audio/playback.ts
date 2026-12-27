@@ -1,3 +1,4 @@
+import { midiCcState } from './midiCcState';
 import { samePlaybackClips } from './playbackClips';
 import { prepareAutomatedReverb } from './effects';
 import { hasInsertAutomation, masterControls } from './automation';
@@ -18,7 +19,7 @@ import {
   MAX_RUNTIME_EVENTS_PER_DENSITY_WINDOW,
   RUNTIME_SCHEDULE_DENSITY_WINDOW_BEATS,
   ScheduleEventLimitError,
-  automationParameterGroup, automationTouchReturnBeat, automationLoopPosition,
+  automationTargetKey, automationParameterGroup, automationTouchReturnBeat, automationLoopPosition,
   type AutomationTarget,
   type AudioRouting,
   type CompiledAudioRoutingPlan,
@@ -33,7 +34,7 @@ import {
   type StoreState,
 } from '../state/store';
 import {
-  activeFilterCutoffLanes,
+  AutomationWriteLimitError, automationResolver, planningLanes, writeBudget, type AutomationBudget, activeFilterCutoffLanes,
   automationBaseValue, automationLaneForTarget, automationCurveSteps,
   activeRead,
   automationLaneForTrack,
@@ -164,6 +165,8 @@ type RuntimeSession = PlaybackSession & {
   readonly tempo: BeatTimeMapping;
   readonly transportTempo: BeatTimeMapping;
   readonly tempoChangeBeats: readonly number[];
+  spend: AutomationBudget;
+  horizon: number;
   readonly cutoffLanes: ReturnType<typeof activeFilterCutoffLanes>;
   readonly anchorBeat: number;
   readonly anchorTime: number;
@@ -813,6 +816,7 @@ function waitForSynchronizedPlaybackConfirmation(
 export function classifyPlaybackStartFailure(
   error: unknown,
 ): Exclude<AudioIssue, 'interrupted' | null> {
+  if (error instanceof AutomationWriteLimitError) return 'audio-resource-limit';
   if (error instanceof ScheduleEventLimitError || error instanceof AudioClipPlanLimitError) {
     return 'event-limit-exceeded';
   }
@@ -2132,6 +2136,8 @@ async function createRuntimeSessionImpl(
       },
       onScheduleWindow: (window, due) => {
         if (session) {
+          session.spend=writeBudget(65536);
+          session.horizon=window.endBeat;
           scheduleAudioForWindow(session, window.startBeat, window.endBeat, due);
           scheduleAutomationForWindow(session, window.startBeat, window.endBeat);
         }
@@ -2145,7 +2151,10 @@ async function createRuntimeSessionImpl(
           );
         }
       },
-      onError: () => handlers.onInterrupted(),
+      onError: (error) => {
+        if (error instanceof AutomationWriteLimitError && !audition) useStore.getState().interruptPlayback(requestId,'audio-resource-limit');
+        else handlers.onInterrupted();
+      },
       ...(loop && !synchronizedIntent?.cycle && !synchronizedIntent?.punch
         ? {}
         : { onEnd: schedulerEnd }),
@@ -2156,7 +2165,7 @@ async function createRuntimeSessionImpl(
     if (!synchronizedIntent && !audition) {
       for (const [id, graph] of graphs) {
         if ((loop || startBeat !== 0 || suspendedGroups().includes('filter')) &&
-            project.tracks.find(t => t.id === id)?.sampler) continue;
+            (project.tracks.find(t => t.id === id)?.sampler || hasComposedCutoff(project,id))) continue;
         const entry = getFrozenEntry(startupStore.project, id);
         if (!entry || entry.frameCount < Math.ceil(tempo.beatToSeconds(lengthBeats) * entry.sampleRate)) continue;
         let claim;
@@ -2370,7 +2379,7 @@ async function createRuntimeSessionImpl(
       tempo,
       transportTempo,
       tempoChangeBeats,
-      cutoffLanes,
+      cutoffLanes, spend: writeBudget(65536), horizon:startBeat,
       anchorBeat: startBeat,
       anchorTime,
       loop,
@@ -2465,7 +2474,7 @@ async function createRuntimeSessionImpl(
       const changed = next.project !== previous.project && next.automationRecordingCommitRequestId === requestId;
       if (!changed && before.suspendedGroups === after.suspendedGroups) return;
       try {
-        const lanes = next.project.automationLanes;
+        const lanes = planningLanes(next.project);
         for (const lane of lanes) {
           const { target } = lane;
           const group = automationParameterGroup(target);
@@ -2480,7 +2489,38 @@ async function createRuntimeSessionImpl(
         handlers.onInterrupted();
       }
     });
-    unsubscribeFreeze = () => { unsubscribe(); unsubscribeAutomation(); };
+    const unsubscribeCc = midiCcState.subscribe(numbers => {
+      if (disposed || !scheduler.isRunning || engine.audioContext !== context ||
+        (!audition && useStore.getState().transport.playbackRequestId !== requestId)) return;
+      const current = runtimeSession.topologyBaseline;
+      const now = Math.max(anchorTime, engine.now());
+      const from = timeToBeat(now,transportTempo,startBeat,anchorTime);
+      const until = Math.max(runtimeSession.horizon,timeToBeat(now+LOOKAHEAD_S,transportTempo,startBeat,anchorTime));
+      runtimeSession.spend=writeBudget(65536);
+      try {
+        for(const {target,routes} of automationResolver(current).layers.values()){
+          if(!routes.some(r=>r.source.type==='midi-cc' && numbers.has(r.source.ccNumber)))continue;
+          const group=automationParameterGroup(target);
+          if(group && suspendedGroups().includes(group)) continue;
+          const output=effectiveMasterTrackId(current)===target.trackId;
+          if(output ? runtimeMasterAutomation.isAutomationOverridden(now) && target.type==='track-volume'
+            : graphs.get(target.trackId)?.isAutomationOverridden(target.type,now)) continue;
+          if(target.type==='track-filter-cutoff'){
+            for(const voice of runtimeSession.firedVoices)if(voice.trackId===target.trackId&&voice.detune&&voice.endTime>now)
+              voice.detune.cancelScheduledValues(now);
+          } else {
+            const heard=resolveAudioRoutingMix(current,routingPlan).audibleChannelIds.has(target.trackId);
+            const write=mixWriter(graphs,runtimeMasterAutomation,target,output,heard);
+            if(!write)continue;
+            // A zero-duration manual return cancels both halves of wet/dry.
+            runtimeSession.spend(target.type==='track-insert-param' && (target.param==='wet'||target.param==='mix') ? 2 : 1);
+            write(automationResolver(current).valueAt(target,loop?automationLoopPosition(from,loop).beat:from,midiCcState.snapshot()),now,0);
+          }
+          scheduleAutomationForWindow(runtimeSession,from,loop?until:Math.min(lengthBeats,until),target);
+        }
+      } catch { handlers.onInterrupted(); }
+    });
+    unsubscribeFreeze = () => { unsubscribe(); unsubscribeAutomation(); unsubscribeCc(); };
     startupAnchorTime = anchorTime;
     try {
       scheduler.startIndexedAt(scheduleIndex, tempo, startBeat, endBeat, anchorTime);
@@ -2508,7 +2548,11 @@ async function createRuntimeSessionImpl(
       };
     function readReference(target: AutomationTarget, beat: number) {
       const current = runtimeSession.topologyBaseline;
-      const lane = automationLaneForTarget(current.automationLanes, target);
+      const lane = automationLaneForTarget(planningLanes(current), target);
+      if (lane && isAutomationReadEnabled(current.automationReadState,lane,suspendedGroups()) &&
+          automationResolver(current).layers.has(automationTargetKey(target))) {
+        return automationResolver(current).valueAt(target,beat,midiCcState.snapshot());
+      }
       if (!lane?.points.length || !isAutomationReadEnabled(current.automationReadState, lane, suspendedGroups())) return null;
       return automationValueAt(lane, base(target), beat, automationCurveSteps(lane.points, tempoChangeBeats.length));
     }
@@ -2533,7 +2577,8 @@ async function createRuntimeSessionImpl(
           if (!voice.detune || voice.trackId !== target.trackId || voice.endTime <= now) continue;
           rampFromCurrent(voice.detune, value * 1200, now, duration);
           if (!suspendedGroups().includes('filter')) scheduleFilterCutoff(voice.detune, lane, start, end,
-            voice.endTime, transportTempo, lengthBeats, loop, tempoChangeBeats);
+            hasComposedCutoff(current,target.trackId)?Math.min(voice.endTime,end+LOOKAHEAD_S):voice.endTime,
+            transportTempo, lengthBeats, loop, tempoChangeBeats,current,midiCcState.snapshot(),runtimeSession.spend);
         }
         return;
       }
@@ -2686,8 +2731,9 @@ function fireEvents(session: RuntimeSession, due: DueEvent[]): void {
           voiceDetune = detune;
           endTime = stopTime;
           if (session.isAudition || !suspendedGroups().includes('filter')) scheduleFilterCutoff(
-            detune, cutoff, startBeat, event.time, stopTime, transportTempo,
-            session.projectSnapshot.lengthBeats, loop, tempoChangeBeats,
+            detune, cutoff, startBeat, event.time, hasComposedCutoff(session.topologyBaseline,payload.trackId)
+              ? Math.min(stopTime,beatToTime(session.horizon,transportTempo,anchorBeat,anchorTime)) : stopTime, transportTempo,
+            session.projectSnapshot.lengthBeats, loop, tempoChangeBeats,session.topologyBaseline,midiCcState.snapshot(),session.spend,
           );
         } : undefined,
       );
@@ -2992,13 +3038,30 @@ function suspendedGroups() {
   return useStore.getState().automationRecording.suspendedGroups;
 }
 
+function hasComposedCutoff(p:Project,trackId:string){
+  return planningLanes(p)!==p.automationLanes &&
+    automationResolver(p).layers.has(automationTargetKey({type:'track-filter-cutoff',trackId}));
+}
 function scheduleAutomationForWindow(session: RuntimeSession, startBeat: number, endBeat: number, only?: AutomationTarget) {
   const project = session.topologyBaseline;
   const { loop, tempoChangeBeats, transportTempo, anchorBeat, anchorTime } = session;
+  const cc=midiCcState.snapshot();
+  if ((!only || only.type==='track-filter-cutoff') && (session.isAudition || !suspendedGroups().includes('filter'))) {
+    const from=beatToTime(startBeat,transportTempo,anchorBeat,anchorTime);
+    const until=beatToTime(endBeat,transportTempo,anchorBeat,anchorTime);
+    for(const voice of session.firedVoices){
+      if(!voice.detune||voice.endTime<=from||voice.time>=until||(only&&only.trackId!==voice.trackId))continue;
+      const lane=session.cutoffLanes.get(voice.trackId);
+      if(!lane||!hasComposedCutoff(project,voice.trackId))continue;
+      const time=Math.max(from,voice.time);
+      scheduleFilterCutoff(voice.detune,lane,timeToBeat(time,transportTempo,anchorBeat,anchorTime),time,
+        Math.min(voice.endTime,until),transportTempo,project.lengthBeats,loop,tempoChangeBeats,project,cc,session.spend);
+    }
+  }
   scheduleMixWindow(project, session.graphs, session.masterAutomation,
     resolveAudioRoutingMix(project, session.routingPlan).audibleChannelIds, {
-      startBeat, endBeat, loop, tempoChangeBeats, sourceTempo: session.tempo, transportTempo, anchorBeat, anchorTime,
-      includeEnd: !only && !loop && endBeat >= project.lengthBeats,
+      cc, spend:session.spend, startBeat, endBeat, loop, tempoChangeBeats, sourceTempo: session.tempo, transportTempo, anchorBeat, anchorTime,
+      includeEnd: !loop && endBeat >= project.lengthBeats,
     }, only, false, session.isAudition ? [] : suspendedGroups());
 }
 

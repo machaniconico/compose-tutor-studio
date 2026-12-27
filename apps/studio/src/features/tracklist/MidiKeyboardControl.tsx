@@ -1,3 +1,4 @@
+import { midiCcState } from "../../audio/midiCcState";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { MidiLearnPanel } from "./MidiLearnPanel";
 import { cancelMidiLearnArm, processIncomingMidiCc } from "../input/midiLearnStore";
@@ -91,6 +92,7 @@ export function MidiKeyboardControl() {
   const teardown = () => {
     epochRef.current += 1;
     cancelMidiLearnArm();
+    midiCcState.clear();
     listeningRef.current?.stop();
     listeningRef.current = null;
     releaseHeldNotesMatching(MIDI_ID_PREFIX);
@@ -98,6 +100,9 @@ export function MidiKeyboardControl() {
   };
 
   useEffect(() => () => teardown(), []);
+  useEffect(() => useStore.subscribe((state, previous) => {
+    if (state.saveState.activationId !== previous.saveState.activationId) midiCcState.clear();
+  }), []);
   useEffect(() => {
     if (recordingBusy && listeningRef.current) stopPreview();
   }, [recordingBusy]);
@@ -135,6 +140,8 @@ export function MidiKeyboardControl() {
             releaseHeldNotesMatching(MIDI_ID_PREFIX);
             releaseAllRecentNotes(MIDI_ID_PREFIX);
           },
+          onDeviceCc: midiCcState.receive,
+          onDeviceLost: midiCcState.clear,
           onCc: processIncomingMidiCc,
           onNote: (inputId, note) => {
             // One id per device, channel and key: held independently, and never clashes with PC-key ids (event.code).
@@ -210,6 +217,7 @@ export function MidiKeyboardControl() {
                       setChoice(e.target.value);
                       choiceRef.current = e.target.value;
                       writePref(e.target.value);
+                      midiCcState.clear();
                       listeningRef.current?.resetParsers();
                     }}
                   >

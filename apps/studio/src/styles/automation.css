@@ -670,4 +670,32 @@
     grid-column: 1;
   }
 }
+
+
+.automation-scope { display: flex; align-items: center; gap: var(--sp-2); flex-wrap: wrap; }
+.automation-scope select { min-height: 44px; }
+.automation-lane.layer-controls { padding: var(--sp-2); }
+.automation-lane.layer-controls form { display: flex; flex-wrap: wrap; align-items: end; }
+.region-curve { position: relative; height: 160px; margin: 24px; background: var(--bg-panel-2); }
+.region-curve svg { width: 100%; height: 100%; fill: none; stroke: var(--accent-strong); stroke-width: 2; }
+.region-curve button {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  width: 44px;
+  border: none;
+  background: transparent;
+  touch-action: none;
+  padding: 0;
+}
+.region-curve button::after {
+  display: block;
+  margin: auto;
+  content: "";
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  border: 2px solid var(--text);
+  background: var(--bg-panel-2);
+}
+.region-curve button[aria-pressed="true"]::after { background: var(--accent-strong); }
 }

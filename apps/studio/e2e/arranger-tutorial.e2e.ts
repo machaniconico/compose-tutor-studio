@@ -21,9 +21,9 @@ test('compose-5 advances when a chorus section is created through the arranger U
   ).toBeVisible();
   await expect(page.getByText('ステップ 1 / 6', { exact: true })).toBeVisible();
 
-  await page.getByRole('button', { name: 'ヒントを見る', exact: true }).click();
+  await page.getByRole('button', { name: 'ヒントを見る (残り 2)', exact: true }).click();
   await expect(page.getByText(/「アレンジ」タブ.*「＋ セクションを追加」/)).toBeVisible();
-  await page.getByRole('button', { name: 'ヒントを見る', exact: true }).click();
+  await page.getByRole('button', { name: 'ヒントを見る (残り 1)', exact: true }).click();
   await expect(page.getByText(/「セクション種類」で「サビ」/)).toBeVisible();
 
   await page.getByRole('tab', { name: 'アレンジ', exact: true }).click();

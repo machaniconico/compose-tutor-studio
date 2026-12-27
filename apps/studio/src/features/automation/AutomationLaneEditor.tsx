@@ -1,3 +1,4 @@
+import { RegionAutomationEditor } from './RegionAutomationEditor';
 import { editorTabId } from '../common/tabs';
 import {
   useEffect,
@@ -157,6 +158,21 @@ function AutomationPlayhead({
 }
 
 export function AutomationLaneEditor() {
+  const [scope,setScope]=useState('track');
+  const key=useStore(s=>s.editor.automationKey);
+  useEffect(()=>setScope('track'),[key]);
+  return <>
+    <label className="automation-scope">編集する範囲
+      <select value={scope} onChange={e=>setScope(e.currentTarget.value)}>
+        <option value="track">トラック</option>
+        <option value="region">クリップ（リージョン）</option>
+      </select>
+    </label>
+    {scope==='track'?<TrackAutomationEditor/>:<RegionAutomationEditor/>}
+  </>;
+}
+
+function TrackAutomationEditor() {
   const project = useStore((state) => state.project);
   const selectedTrackId = useStore((state) => state.editor.selectedTrackId);
   const projectOperationBusy = useStore((state) => state.projectOperationBusy);
