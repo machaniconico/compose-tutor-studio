@@ -28,6 +28,18 @@ async function exportMusicXml(trackId: string | undefined): Promise<void> {
   }
 }
 
+function printScore(): void {
+  try {
+    if (typeof window === 'undefined' || typeof window.print !== 'function') {
+      pushToast('この環境では楽譜を印刷できません。ブラウザ版でお試しください。', 'error');
+      return;
+    }
+    window.print();
+  } catch {
+    pushToast('楽譜を印刷できませんでした。もう一度お試しください。', 'error');
+  }
+}
+
 /** ピアノロールタブの「楽譜」表示。選択中が楽器でなければ最初の楽器トラックを使う。 */
 export function ScorePane() {
   const project = useStore((s) => s.project);
@@ -45,6 +57,7 @@ export function ScorePane() {
         componentProps={{
           project,
           ...(trackId ? { trackId } : {}),
+          ...(trackId ? { onPrintScore: printScore } : {}),
           ...(canExport ? { onExportMusicXml: () => void exportMusicXml(trackId) } : {}),
         }}
         loadingLabel="五線譜ビューを読み込み中…"

@@ -73,11 +73,152 @@
     display: block;
   }
 
+  .score-view__actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--sp-2);
+  }
+
+  .score-view__print-header {
+    display: none;
+  }
+
   @media (pointer: coarse) {
     .segmented-control > button,
     .score-view__header button {
       min-width: 44px;
       min-height: 44px;
+    }
+  }
+
+  @media print {
+    :root:has(.score-view) {
+      color-scheme: light;
+    }
+
+    body:has(.score-view) {
+      margin: 0;
+      background: #fff;
+      color: #000;
+    }
+
+    body:has(.score-view) * {
+      visibility: hidden;
+    }
+
+    body:has(.score-view) .app-shell {
+      position: static;
+      display: block;
+      width: auto;
+      height: auto;
+    }
+
+    body:has(.score-view) :is(
+      .transport-bar,
+      .track-list,
+      .inspector-panel,
+      .mixer-strip,
+      .status-hint-bar,
+      .panel-rail,
+      .panel-edge-controls,
+      .persistence-notice,
+      .editor-tabs,
+      .editor-toolbar,
+      .editor-options,
+      .chord-lane,
+      .timeline-ruler-wrap,
+      .toast-stack,
+      .score-view__header,
+      .score-view__actions,
+      .score-view__print-button,
+      .score-view button,
+      .empty-hint
+    ) {
+      display: none;
+    }
+
+    body:has(.score-view) :is(.center-pane, .editor-area, .editor-body) {
+      position: static;
+      display: block;
+      width: 100%;
+      height: auto;
+      max-height: none;
+      overflow: visible;
+      background: #fff;
+      color: #000;
+    }
+
+    body:has(.score-view) .score-view,
+    body:has(.score-view) .score-view * {
+      visibility: visible;
+    }
+
+    .score-view {
+      position: absolute;
+      top: 0;
+      left: 0;
+      display: block;
+      width: 100%;
+      height: auto;
+      max-height: none;
+      overflow: visible;
+      background: #fff;
+      color: #000;
+    }
+
+    .score-view__print-header {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      margin-bottom: 16px;
+      color: #000;
+    }
+
+    .score-view__print-title {
+      margin: 0;
+      font-size: 20px;
+      font-weight: 700;
+    }
+
+    .score-view__print-meta {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px 24px;
+      margin: 0;
+    }
+
+    .score-view__print-meta > div {
+      display: flex;
+      gap: 6px;
+    }
+
+    .score-view__print-meta dt {
+      font-weight: 700;
+    }
+
+    .score-view__print-meta dd {
+      margin: 0;
+    }
+
+    .score-view__scroll {
+      overflow: visible;
+      border: 0;
+      border-radius: 0;
+      background: #fff;
+      scrollbar-width: none;
+    }
+
+    .score-view__scroll::-webkit-scrollbar {
+      display: none;
+    }
+
+    .score-view__scroll > svg {
+      display: block;
+      width: 100%;
+      max-width: 100%;
+      height: auto;
+      color: #000;
     }
   }
 }

@@ -1,9 +1,24 @@
 import { useMemo } from 'react';
-import { buildClipIndex, resolveClipContent, type Project } from '@cts/project-model';
+import {
+  buildClipIndex,
+  resolveClipContent,
+  type Project,
+  type ScaleName,
+} from '@cts/project-model';
 import { midiPitchToMusicXml } from '../export/exportMusicXml';
 
 const STEP_INDEX: Readonly<Record<string, number>> = {
   C: 0, D: 1, E: 2, F: 3, G: 4, A: 5, B: 6,
+};
+
+const SCALE_PRINT_LABELS: Readonly<Record<ScaleName, string>> = {
+  major: '長調',
+  naturalMinor: '短調',
+  harmonicMinor: 'ハーモニック短調',
+  melodicMinor: 'メロディック短調',
+  majorPentatonic: 'メジャーペンタトニック',
+  minorPentatonic: 'マイナーペンタトニック',
+  blues: 'ブルース',
 };
 
 /** Diatonic staff step relative to C4 (middle C = 0). */
@@ -16,13 +31,14 @@ export type ScoreViewProps = Readonly<{
   project: Project;
   trackId?: string;
   onExportMusicXml?: () => void;
+  onPrintScore?: () => void;
 }>;
 
 /**
  * Read-only SVG Treble Staff Score View (lazy-loaded).
  * Visualizes a MIDI track on a 5-line musical staff with barlines and MusicXML export.
  */
-export function ScoreView({ project, trackId, onExportMusicXml }: ScoreViewProps) {
+export function ScoreView({ project, trackId, onExportMusicXml, onPrintScore }: ScoreViewProps) {
   // ドラムやマスターを指定された場合も、最初の楽器トラックを表示する。
   const track =
     project.tracks.find((t) => t.id === trackId && t.type === 'instrument') ??
@@ -57,21 +73,76 @@ export function ScoreView({ project, trackId, onExportMusicXml }: ScoreViewProps
   const stepPx = 5;
   const yForStep = (step: number) => e4Y - (step - 2) * stepPx;
 
+  const requestPrint = () => {
+    if (onPrintScore) {
+      onPrintScore();
+      return;
+    }
+    if (typeof window === 'undefined') return;
+    try {
+      if (typeof window.print === 'function') window.print();
+    } catch {
+      return;
+    }
+  };
+
   return (
     <section className="score-view" aria-label="五線譜ビュー">
+      {track ? (
+        <header className="score-view__print-header">
+          <p className="score-view__print-title">{project.title.trim() || '無題の曲'}</p>
+          <dl className="score-view__print-meta">
+            <div>
+              <dt>トラック</dt>
+              <dd>{track.name}</dd>
+            </div>
+            <div>
+              <dt>テンポ</dt>
+              <dd>{project.bpm} BPM</dd>
+            </div>
+            <div>
+              <dt>拍子</dt>
+              <dd>
+                {project.timeSignature[0]}/{project.timeSignature[1]}
+              </dd>
+            </div>
+            <div>
+              <dt>キー</dt>
+              <dd>{`${project.key} ${SCALE_PRINT_LABELS[project.scale]}`}</dd>
+            </div>
+          </dl>
+        </header>
+      ) : null}
       <div className="score-view__header">
         <span>{track ? `${track.name} の五線譜` : '五線譜'}</span>
-        {track && onExportMusicXml ? (
-          <button type="button" onClick={onExportMusicXml}>
-            MusicXML 書き出し
-          </button>
+        {track ? (
+          <div className="score-view__actions">
+            {onExportMusicXml ? (
+              <button type="button" onClick={onExportMusicXml}>
+                MusicXML 書き出し
+              </button>
+            ) : null}
+            <button
+              type="button"
+              className="score-view__print-button"
+              onClick={requestPrint}
+            >
+              楽譜を印刷
+            </button>
+          </div>
         ) : null}
       </div>
       {track ? null : (
         <p className="empty-hint">楽器トラックを追加すると、ここに五線譜が表示されます。</p>
       )}
       <div className="score-view__scroll">
-        <svg width={width} height={height} role="img" aria-label="五線譜ノート表示">
+        <svg
+          width={width}
+          height={height}
+          viewBox={`0 0 ${width} ${height}`}
+          role="img"
+          aria-label="五線譜ノート表示"
+        >
           {[0, 2, 4, 6, 8].map((offset) => {
             const y = e4Y - offset * stepPx;
             return (
