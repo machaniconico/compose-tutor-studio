@@ -116,7 +116,7 @@ export function SpectrumMeterPanel({
           {deltaLufs !== null && ` / 目標との差 ${deltaLufs >= 0 ? '+' : ''}${deltaLufs.toFixed(1)} LUFS`}
         </p>
         <p className={peakExceeded ? 'is-clipping' : undefined}>{advice}</p>
-        <small>音量は概算です。ピークの比較にはサンプル値を使います。</small>
+        <small>画面表示中の抜き取り計測による概算です。ピークの比較にはサンプル値を使います。</small>
         <button type="button" className="mini-btn" onClick={() => setMastering(createMasteringMeterState())}>
           計測をリセット
         </button>

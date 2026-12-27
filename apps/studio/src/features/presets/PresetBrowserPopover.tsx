@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import type { Track } from '@cts/project-model';
+import { findMatchingChannelPresetId } from '../../audio/channelPresets';
 import { canPreview, previewNote } from '../../audio/livePreview';
 import { applyTrackChannelPreset } from '../../state/editorActions';
 import { useStore } from '../../state/store';
@@ -83,12 +84,17 @@ export function PresetBrowserPopover({ id, track }: Readonly<{ id: string; track
       return;
     }
 
+    if (findMatchingChannelPresetId(currentTrack.effects) === entry.id) {
+      setNotice(`「${entry.label}」は適用済みです。`);
+      return;
+    }
     const result = applyTrackChannelPreset(track.id, entry.id);
     setNotice(result.ok ? `「${result.preset.label}」を適用しました。` : '音づくり FX を適用できませんでした。');
   }
 
   function audition(preset: string): void {
     if (isRecording(useStore.getState()) || !canPreview()) return;
+    setNotice('');
     const reportFailure = () => {
       if (mounted.current) setNotice('音色を試聴できませんでした。');
     };

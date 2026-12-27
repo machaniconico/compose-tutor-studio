@@ -53,10 +53,10 @@ export function filterPresetCatalog(
     kind?: PresetCatalogEntry['kind'];
   }>,
 ): PresetCatalogEntry[] {
-  const keyword = query.trim().toLowerCase();
+  const keyword = query.normalize('NFKC').trim().toLowerCase();
   return entries.filter((entry) =>
     (category === undefined || entry.category === category)
       && (kind === undefined || entry.kind === kind)
-      && [entry.label, entry.description, entry.id].some((field) => field.toLowerCase().includes(keyword)),
+      && [entry.label, entry.description, entry.id].some((field) => field.normalize('NFKC').toLowerCase().includes(keyword)),
   );
 }

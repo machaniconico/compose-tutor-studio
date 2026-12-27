@@ -60,7 +60,8 @@ test('keeps the primary editor usable at the Tauri minimum window size', async (
   expect(regular.pianoRollHeight).toBeGreaterThanOrEqual(150);
   expect(regular.shellBottom).toBeLessThanOrEqual(regular.viewportHeight);
 
-  await mixer.getByRole('slider', { name: 'Chords 音量', exact: true }).focus();
+  const chordVolume = page.getByRole('slider', { name: 'Chords 音量', exact: true });
+  await mixer.locator(chordVolume).focus();
   await page.setViewportSize({ width: 1_024, height: 640 });
   await expect(page.getByRole('button', { name: 'カラオケ用音源を作る' })).toBeVisible();
   const loopSettings = page.getByRole('button', { name: /ループとパンチの設定を開く/ });
@@ -99,8 +100,9 @@ test('keeps the primary editor usable at the Tauri minimum window size', async (
   await expect(collapseCompact).toHaveAttribute('aria-expanded', 'true');
   await expect(mixer.locator('.mixer-strip__content')).toBeVisible();
 
-  for (let index = 0; index < 5; index += 1) await page.keyboard.press('Tab');
-  const chordRouting = mixer.locator('.mix-ch').filter({ hasText: 'Chords' }).first().locator('summary');
+  const chordChannel = mixer.locator('.mix-ch').filter({ has: chordVolume });
+  const chordRouting = chordChannel.locator('summary').filter({ hasText: /^経路$/ });
+  for (let index = 0; index < 8; index += 1) await page.keyboard.press('Tab');
   await expect(chordRouting).toBeFocused();
   await page.keyboard.press('Tab');
   const addChordEffect = mixer.getByRole('combobox', {

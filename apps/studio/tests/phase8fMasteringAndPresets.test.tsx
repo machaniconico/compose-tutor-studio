@@ -161,6 +161,7 @@ describe('mastering meter UI', () => {
     expect(screen.getByTestId('meter-integrated').textContent).toBe('-9.7 LUFS');
     expect(screen.getByTestId('meter-peak-hold').textContent).toBe('-6.0 dBFS');
     expect(screen.getByTestId('meter-crest-factor').textContent).toBe('3.0 dB');
+    expect(screen.getByText('画面表示中の抜き取り計測による概算です。ピークの比較にはサンプル値を使います。')).toBeTruthy();
 
     const target = screen.getByRole('combobox', { name: '目標ラウドネス基準' });
     fireEvent.change(target, { target: { value: 'club' } });
@@ -230,6 +231,11 @@ describe('local preset catalog', () => {
       .toEqual(['warmBass', 'p22:deepSubBass']);
     expect(filterPresetCatalog(PRESET_CATALOG, { category: 'keys', kind: 'fx' })).toEqual([]);
   });
+
+  it.each(['ﾋﾟｱﾉ', 'ピアノ'.normalize('NFD')])('finds the piano preset with the query %s', (query) => {
+    expect(filterPresetCatalog(PRESET_CATALOG, { query }).map(({ id }) => id))
+      .toEqual(['p22:pianoLike']);
+  });
 });
 
 function openBrowser(type: TrackType = 'instrument') {
@@ -287,7 +293,7 @@ describe('preset browser in the track inspector', () => {
     expect(document.activeElement).toBe(trigger);
   });
 
-  it('applies an FX preset to a non-instrument track with one Undo', () => {
+  it('applies an FX preset to a non-instrument track and keeps one Undo and the same effects on reapply', () => {
     const { browser, search, currentTrack } = openBrowser('drum');
     expect(browser.getByRole('button', { name: 'ピアノ風を適用' }).matches(':disabled')).toBe(true);
     const history = useStore.getState().past.length;
@@ -295,10 +301,16 @@ describe('preset browser in the track inspector', () => {
     fireEvent.click(browser.getByRole('button', { name: '音づくり FX' }));
     expect(browser.getAllByRole('listitem')).toHaveLength(7);
     fireEvent.change(search, { target: { value: 'punchy-drums' } });
-    fireEvent.click(browser.getByRole('button', { name: 'すっきりドラムを適用' }));
+    const apply = browser.getByRole('button', { name: 'すっきりドラムを適用' });
+    fireEvent.click(apply);
     expect(browser.getByRole('status').textContent).toContain('適用しました');
     expect(currentTrack().effects.map(({ type }) => type)).toEqual(['eq', 'compressor']);
     expect(useStore.getState().past).toHaveLength(history + 1);
+    const effectIds = currentTrack().effects.map(({ id }) => id);
+    fireEvent.click(apply);
+    expect(browser.getByRole('status').textContent).toBe('「すっきりドラム」は適用済みです。');
+    expect(useStore.getState().past).toHaveLength(history + 1);
+    expect(currentTrack().effects.map(({ id }) => id)).toEqual(effectIds);
     act(() => useStore.getState().undo());
     expect(currentTrack().effects).toEqual(original);
     expect(useStore.getState().past).toHaveLength(history);
@@ -374,5 +386,39 @@ describe('preset browser in the track inspector', () => {
     fireEvent.click(browser.getByRole('button', { name: 'ピアノ風を試聴 (C4)' }));
     expect(ensureContext).toHaveBeenCalledTimes(1);
     expect(await browser.findByText('音色を試聴できませんでした。')).toBe(browser.getByRole('status'));
+  });
+
+  it('clears the previous audition failure when a retry succeeds', async () => {
+    vi.stubGlobal('AudioContext', class {});
+    const preview = vi.spyOn(livePreview, 'previewNote')
+      .mockRejectedValueOnce(new Error('audio'))
+      .mockResolvedValueOnce(undefined);
+    const { browser } = openBrowser();
+    const audition = browser.getByRole('button', { name: 'ピアノ風を試聴 (C4)' });
+    const status = browser.getByRole('status');
+    fireEvent.click(audition);
+    expect(await browser.findByText('音色を試聴できませんでした。')).toBe(status);
+
+    await act(async () => { fireEvent.click(audition); });
+    expect(preview).toHaveBeenCalledTimes(2);
+    expect(status.textContent).toBe(`${PRESET_CATALOG.length} 件のプリセット`);
+  });
+
+  it('handles an asynchronous preview rejection after the popover unmounts without warnings', async () => {
+    vi.stubGlobal('AudioContext', class {});
+    let rejectPreview!: (error: Error) => void;
+    const pendingPreview = new Promise<void>((_, reject) => { rejectPreview = reject; });
+    const preview = vi.spyOn(livePreview, 'previewNote').mockReturnValue(pendingPreview);
+    const consoleError = vi.spyOn(console, 'error');
+    const consoleWarn = vi.spyOn(console, 'warn');
+    const { browser, trigger } = openBrowser();
+    fireEvent.click(browser.getByRole('button', { name: 'ピアノ風を試聴 (C4)' }));
+    expect(preview).toHaveBeenCalledTimes(1);
+    fireEvent.click(trigger);
+    expect(screen.queryByRole('region', { name: 'プリセットブラウザ' })).toBeNull();
+
+    await act(async () => { rejectPreview(new Error('audio')); });
+    expect(consoleError).not.toHaveBeenCalled();
+    expect(consoleWarn).not.toHaveBeenCalled();
   });
 });
