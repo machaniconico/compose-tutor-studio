@@ -1,4 +1,4 @@
-import type { Project, ReadyAudioAsset, TrackSampler, VcaGroup, Track } from './types';
+import type { Project, ReadyAudioAsset, TrackSampler, VcaGroup, Track, Clip } from './types';
 import { makeId } from './ids';
 import { isSupportedAutomationTarget } from './automation-targets';
 
@@ -19,12 +19,27 @@ export function createTrackSampler(asset: ReadyAudioAsset): TrackSampler {
   };
 }
 
-export function collectReferencedAudioAssetIds(project: Pick<Project, 'tracks' | 'audioTakeFolders'>): Set<string> {
-  const ids = new Set<string>();
-  for (const track of project.tracks) {
-    if (track.sampler) ids.add(track.sampler.audioAssetId);
-    for (const clip of track.clips) if (clip.type === 'audio' && clip.audioAssetId) ids.add(clip.audioAssetId);
+export function* storedClips(project: Pick<Project, 'tracks'> & Partial<Pick<Project, 'trackVersions'>>) {
+  for (const track of project.tracks) yield* track.clips;
+  for (const set of project.trackVersions ?? []) {
+    for (const version of set.versions) yield* version.clips;
   }
+}
+
+type AssetOwners = Pick<Project, 'tracks' | 'audioTakeFolders'>;
+
+export function collectPlaybackAudioAssetIds({ tracks, audioTakeFolders }: AssetOwners): Set<string> {
+  return collectReferencedAudioAssetIds({ tracks, audioTakeFolders });
+}
+
+export function collectReferencedAudioAssetIds(
+  project: AssetOwners & Partial<Pick<Project, 'trackVersions'>>,
+): Set<string> {
+  const ids = new Set<string>();
+  for (const clip of storedClips(project)) {
+    if (clip.type === 'audio' && clip.audioAssetId) ids.add(clip.audioAssetId);
+  }
+  for (const track of project.tracks) if (track.sampler) ids.add(track.sampler.audioAssetId);
   for (const folder of project.audioTakeFolders) for (const take of folder.takes) ids.add(take.audioAssetId);
   return ids;
 }
@@ -41,6 +56,24 @@ export function reconcileMixerReferences(project: Project): Project {
   const tracks = new Map(project.tracks.map(track => [track.id, track]));
   const nonMaster = (id: string) => tracks.has(id) && tracks.get(id)?.type !== 'master';
   const automationLanes = project.automationLanes.filter(lane => isSupportedAutomationTarget(project, lane.target));
+  const modulationRoutes = project.modulationRoutes.filter(route => isSupportedAutomationTarget(project, route.target));
+  const cleanClips = (clips: Clip[]) => {
+    if (!clips.some(c => c.automationLanes?.some(lane => !isSupportedAutomationTarget(project, lane.target)))) return clips;
+    return clips.map(clip => {
+      if (!clip.automationLanes) return clip;
+      const lanes = clip.automationLanes.filter(lane => isSupportedAutomationTarget(project, lane.target));
+      return lanes.length === clip.automationLanes.length ? clip : { ...clip, automationLanes: lanes };
+    });
+  };
+  const cleanOwner = <T extends { clips: Clip[] }>(owner: T) => {
+    const clips = cleanClips(owner.clips);
+    return clips === owner.clips ? owner : { ...owner, clips };
+  };
+  const cleanedTracks = project.tracks.map(cleanOwner);
+  const trackVersions = project.trackVersions.filter(set => tracks.has(set.trackId)).map(set => {
+    const versions = set.versions.map(cleanOwner);
+    return versions.every((v, i) => v === set.versions[i]) ? set : { ...set, versions };
+  });
   const sidechains = project.sidechains.filter(route =>
     nonMaster(route.targetTrackId) && canTriggerSidechain(tracks.get(route.sourceTrackId)));
   const trackFreezes = project.trackFreezes.filter(record => canFreeze(tracks.get(record.trackId)));
@@ -48,11 +81,14 @@ export function reconcileMixerReferences(project: Project): Project {
     const memberTrackIds = group.memberTrackIds.filter(nonMaster);
     return memberTrackIds.length === group.memberTrackIds.length ? group : { ...group, memberTrackIds };
   });
-  if (automationLanes.length === project.automationLanes.length && sidechains.length === project.sidechains.length
+  if (modulationRoutes.length === project.modulationRoutes.length
+    && cleanedTracks.every((t, i) => t === project.tracks[i])
+    && trackVersions.length === project.trackVersions.length && trackVersions.every((s, i) => s === project.trackVersions[i])
+    && automationLanes.length === project.automationLanes.length && sidechains.length === project.sidechains.length
     && trackFreezes.length === project.trackFreezes.length && vcaGroups.every((group, i) => group === project.vcaGroups[i])) {
     return project;
   }
-  return { ...project, automationLanes, sidechains, trackFreezes, vcaGroups };
+  return { ...project, tracks: cleanedTracks, trackVersions, modulationRoutes, automationLanes, sidechains, trackFreezes, vcaGroups };
 }
 
 /** Validate that targetTrackId cannot side-chain from itself or form a cycle. */

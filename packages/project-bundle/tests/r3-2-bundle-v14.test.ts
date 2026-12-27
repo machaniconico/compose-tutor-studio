@@ -58,6 +58,7 @@ async function fullProject() {
   const clipBytes = new Uint8Array([1, 2, 3, 4]);
   const samplerBytes = new Uint8Array([9, 8, 7]);
   const project = JSON.parse(readFileSync(BASE_V14, 'utf8')) as Json;
+  Object.assign(project, { schemaVersion: 15, trackVersions: [], modulationRoutes: [] });
   Object.assign(project.audioAssets[0], {
     checksumSha256: await sha256(clipBytes), byteLength: clipBytes.byteLength,
   });
@@ -97,7 +98,7 @@ const expectCode = async (bundle: Uint8Array, code: ConstructorParameters<typeof
 };
 
 describe('R3-2 portable bundle v14', () => {
-  it('R3-2-AC-47 round-trips a fully populated v14 bundle including sampler audio', async () => {
+  it('R3-2-AC-47 round-trips a fully populated v15 bundle including sampler audio', async () => {
     const { project, read, samplerBytes } = await fullProject();
     const bundle = await encodePortableProjectBundle(project, { read });
     expect([...bundle.slice(0, 12)]).toEqual([...fixture().slice(0, 12)]);
@@ -115,10 +116,10 @@ describe('R3-2 portable bundle v14', () => {
     expect(Buffer.from(again).equals(Buffer.from(bundle))).toBe(true);
   });
 
-  it('R3-2-AC-48 loads the older v10 fixture as v14 with empty mixer arrays', async () => {
+  it('R3-2-AC-48 loads the older v10 fixture as v15 with empty mixer arrays', async () => {
     const decoded = await decodePortableProjectBundle(fixture());
     expect(decoded.project).toMatchObject({
-      schemaVersion: 14, vcaGroups: [], sidechains: [], trackFreezes: [],
+      schemaVersion: 15, vcaGroups: [], sidechains: [], trackFreezes: [], trackVersions: [], modulationRoutes: [],
     });
     expect(decoded.payloads).toHaveLength(2);
   });
@@ -127,7 +128,7 @@ describe('R3-2 portable bundle v14', () => {
     for (const version of [11, 12, 13] as const) {
       const decoded = await decodePortableProjectBundle(await withProjectText(fixture(), olderText(version)));
       expect(decoded.project).toMatchObject({
-        schemaVersion: 14, vcaGroups: [], sidechains: [], trackFreezes: [],
+        schemaVersion: 15, vcaGroups: [], sidechains: [], trackFreezes: [], trackVersions: [], modulationRoutes: [],
       });
     }
   });
@@ -145,7 +146,7 @@ describe('R3-2 portable bundle v14', () => {
   it('R3-2-AC-52 reports a future schema version as unsupported', async () => {
     const { project, read } = await fullProject();
     const bundle = await encodePortableProjectBundle(project, { read });
-    const future = JSON.stringify({ ...JSON.parse(parts(bundle).projectText), schemaVersion: 15 });
+    const future = JSON.stringify({ ...JSON.parse(parts(bundle).projectText), schemaVersion: 16 });
     await expectCode(await withProjectText(bundle, future), 'unsupported-version');
   });
 });

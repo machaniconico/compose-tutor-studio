@@ -166,6 +166,8 @@ function corpusProject(index: number): string {
   delete project.vcaGroups;
   delete project.sidechains;
   delete project.trackFreezes;
+  delete project.trackVersions;
+  delete project.modulationRoutes;
   delete project.swing;
   delete project.hiHatChoke;
   project.schemaVersion = 10;

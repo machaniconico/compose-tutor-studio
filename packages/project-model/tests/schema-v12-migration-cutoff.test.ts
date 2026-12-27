@@ -24,6 +24,8 @@ function v11WithCutoffLane(): Record<string, unknown> {
   Reflect.deleteProperty(input, 'vcaGroups');
   Reflect.deleteProperty(input, 'sidechains');
   Reflect.deleteProperty(input, 'trackFreezes');
+  Reflect.deleteProperty(input, 'trackVersions');
+  Reflect.deleteProperty(input, 'modulationRoutes');
   return input;
 }
 
@@ -42,6 +44,8 @@ describe('migrateProject rejects cutoff lanes before v12', () => {
     Reflect.deleteProperty(input, 'vcaGroups');
     Reflect.deleteProperty(input, 'sidechains');
     Reflect.deleteProperty(input, 'trackFreezes');
+    Reflect.deleteProperty(input, 'trackVersions');
+    Reflect.deleteProperty(input, 'modulationRoutes');
     expect(() => migrateProject(input)).toThrow(ProjectMigrationError);
   });
 });

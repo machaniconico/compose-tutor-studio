@@ -1,4 +1,4 @@
-import { collectReferencedAudioAssetIds } from '@cts/project-model';
+import { collectPlaybackAudioAssetIds } from '@cts/project-model';
 import type { Project, ReadyAudioAsset } from '@cts/project-model';
 import {
   AudioResourceReservationError,
@@ -574,7 +574,7 @@ function referencedReadyAudioAssets(project: Project): ReadyAudioAsset[] {
     if (!asset) throw new AudioAssetPlaybackError('asset-missing', id);
     if (asset.availability !== 'ready') throw new AudioAssetPlaybackError('asset-unavailable', id);
   }
-  return Array.from(collectReferencedAudioAssetIds(project), id => byId.get(id))
+  return Array.from(collectPlaybackAudioAssetIds(project), id => byId.get(id))
     .filter((asset): asset is ReadyAudioAsset => asset?.availability === 'ready');
 }
 

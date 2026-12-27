@@ -14,7 +14,7 @@ import type {
   AudioTakeFolder,
   AudioWarp,
   AudioWarpMarker,
-  AutomationLane,
+  AutomationLane, ModulationSource, ModulationTarget, RegionAutomationLane,
   AutomationPoint,
   AutomationReadState,
   AutomationTarget, TrackSampler, SamplerLoop, SamplerEnvelope, VcaGroup, SidechainRoute, TrackFreezeRecord,
@@ -33,7 +33,7 @@ import type {
   Track,
   TrackOutputRoute,
 } from './types';
-import { validateProject } from './validation';
+import { MAX_PROJECT_TRACKS, validateProject } from './validation';
 
 export { detectProjectFormat, LEGACY_WAVE5_FORMAT_MESSAGE } from './project-format';
 
@@ -136,6 +136,8 @@ const TEMPO_CURVES = ['step', 'linear'] as const;
 const ISO_UTC_TIMESTAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
 
 class StructureDecoder {
+  constructor(readonly sourceVersion: number = CURRENT_SCHEMA_VERSION) {}
+
   readonly issues: ProjectCodecIssue[] = [];
   private decodedItems = 0;
 
@@ -285,6 +287,10 @@ function decodeNumberRecord(decoder: StructureDecoder, value: unknown, path: str
   const entries = Object.entries(value);
   if (entries.length > 2_048) {
     decoder.issue(path, 'out-of-range', 'parameter map exceeds 2048 entries');
+  }
+  // Older bundle writers preserved the insertion order of free parameter maps.
+  if (decoder.sourceVersion >= 15 && entries.length <= 2_048) {
+    entries.sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0);
   }
   const count = decoder.takeItems(entries.length, 2_048, path);
   for (const [key, item] of entries.slice(0, count)) {
@@ -532,12 +538,16 @@ function decodeClip(
       : []),
     ...(schemaVersion >= 9 ? ['audioWarp'] : []),
     ...(schemaVersion >= 13 ? ['controlPoints'] : []),
+    ...(schemaVersion >= 15 ? ['automationLanes'] : []),
   ]) ?? {};
   const type = decoder.member(
     decoder.required(record, 'type', `${path}.type`),
     CLIP_TYPES,
     `${path}.type`,
   );
+  if (type === 'midi' && Object.hasOwn(record, 'automationLanes') && !Object.hasOwn(record, 'aliasOf')) {
+    decoder.required(record, 'notes', `${path}.notes`);
+  }
   const notes = Object.hasOwn(record, 'notes')
     ? decoder.array(record.notes, `${path}.notes`, (item, itemPath) => decodeNote(decoder, item, itemPath))
     : undefined;
@@ -608,6 +618,10 @@ function decodeClip(
     ...(gainDb !== undefined ? { gainDb } : {}),
     ...(audioWarp !== undefined ? { audioWarp } : {}),
     ...(controlPoints !== undefined ? { controlPoints } : {}),
+    ...(schemaVersion >= 15 && Object.hasOwn(record, 'automationLanes') ? {
+      automationLanes: decoder.array(record.automationLanes, `${path}.automationLanes`,
+        (item, itemPath) => decodeAutomationLane(decoder, item, itemPath) as RegionAutomationLane),
+    } : {}),
   };
 }
 
@@ -1125,7 +1139,7 @@ function inspectLegacyAutomationLane(
   decoder: StructureDecoder,
   value: unknown,
   path: string,
-  schemaVersion: 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13,
+  schemaVersion: 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14,
 ): AutomationTarget {
   const record = decoder.record(
     value,
@@ -1143,7 +1157,7 @@ function inspectLegacyAutomationLane(
     decoder,
     decoder.required(record, 'target', `${path}.target`),
     `${path}.target`,
-    schemaVersion >= 12 ? AUTOMATION_TARGET_TYPES : LEGACY_AUTOMATION_TARGET_TYPES,
+    schemaVersion >= 14 ? undefined : schemaVersion >= 12 ? AUTOMATION_TARGET_TYPES : LEGACY_AUTOMATION_TARGET_TYPES,
   );
   decoder.array(
     decoder.required(record, 'points', `${path}.points`),
@@ -1273,8 +1287,42 @@ function decodeAudioRouting(
   };
 }
 
-function decodeCurrentProject(input: unknown): ProjectDecodeResult {
-  const decoder = new StructureDecoder();
+function decodeModulationSource(d: StructureDecoder, value: unknown, path: string): ModulationSource {
+  const midi = (value as UnknownRecord | null)?.type === 'midi-cc';
+  const record = d.record(value, path, ['type', 'depth', 'enabled', ...(midi
+    ? ['ccNumber', 'channel', 'min', 'max']
+    : ['waveform', 'rateHz', 'tempoSyncDivision', 'bipolar', 'phase'])]) ?? {};
+  const field = (key: string) => d.required(record, key, `${path}.${key}`);
+  const num = (key: string) => d.number(field(key), `${path}.${key}`);
+  const type = d.member(field('type'), ['lfo', 'midi-cc'], `${path}.type`);
+  const depth = num('depth');
+  const enabled = d.boolean(field('enabled'), `${path}.enabled`);
+  if (type === 'midi-cc') {
+    return {
+      type, ccNumber: d.safeInteger(field('ccNumber'), `${path}.ccNumber`),
+      channel: field('channel') === 'any' ? 'any' : d.safeInteger(record.channel, `${path}.channel`),
+      min: num('min'), max: num('max'), depth, enabled,
+    };
+  }
+  const hz = Object.hasOwn(record, 'rateHz');
+  const sync = Object.hasOwn(record, 'tempoSyncDivision');
+  if (!hz && !sync) {
+    field('rateHz');
+    field('tempoSyncDivision');
+  }
+  if (hz && sync) d.issue(path, 'out-of-range', 'Choose only one LFO rate.');
+  const rateHz = hz ? num('rateHz') : 0;
+  const division = sync ? d.member(record.tempoSyncDivision,
+    ['1/1', '1/2', '1/4', '1/8', '1/16', '1/32', '1/64'], `${path}.tempoSyncDivision`) : undefined;
+  return {
+    type, waveform: d.member(field('waveform'), ['sine', 'triangle', 'saw', 'square', 'randomHold'], `${path}.waveform`),
+    ...(division ? { tempoSyncDivision: division } : { rateHz }),
+    depth, bipolar: d.boolean(field('bipolar'), `${path}.bipolar`), phase: num('phase'), enabled,
+  };
+}
+
+function decodeCurrentProject(input: unknown, sourceVersion: number): ProjectDecodeResult {
+  const decoder = new StructureDecoder(sourceVersion);
   try {
     const record = decoder.record(input, '', [
       'id',
@@ -1295,7 +1343,7 @@ function decodeCurrentProject(input: unknown): ProjectDecodeResult {
       'automationLanes',
       'automationReadState',
       'audioRouting',
-      'vcaGroups', 'sidechains', 'trackFreezes',
+      'vcaGroups', 'sidechains', 'trackFreezes', 'trackVersions', 'modulationRoutes',
       'tracks',
       'chordTrack',
       'sections',
@@ -1388,6 +1436,30 @@ function decodeCurrentProject(input: unknown): ProjectDecodeResult {
         decoder.required(record, 'trackFreezes', 'trackFreezes'), 'trackFreezes',
         (item, itemPath) => decodeTrackFreezeRecord(decoder, item, itemPath),
       ),
+      trackVersions: decoder.array(decoder.required(record, 'trackVersions', 'trackVersions'), 'trackVersions', (item, path) => {
+        const set = decoder.record(item, path, ['trackId', 'activeVersionId', 'versions']) ?? {};
+        return {
+          trackId: decoder.string(decoder.required(set, 'trackId', `${path}.trackId`), `${path}.trackId`),
+          activeVersionId: decoder.string(decoder.required(set, 'activeVersionId', `${path}.activeVersionId`), `${path}.activeVersionId`),
+          versions: decoder.array(decoder.required(set, 'versions', `${path}.versions`), `${path}.versions`, (v, vp) => {
+            const version = decoder.record(v, vp, ['id', 'name', 'clips']) ?? {};
+            return {
+              id: decoder.string(decoder.required(version, 'id', `${vp}.id`), `${vp}.id`),
+              name: decoder.string(decoder.required(version, 'name', `${vp}.name`), `${vp}.name`),
+              clips: decoder.array(decoder.required(version, 'clips', `${vp}.clips`), `${vp}.clips`,
+                (clip, cp) => decodeClip(decoder, clip, cp)),
+            };
+          }),
+        };
+      }),
+      modulationRoutes: decoder.array(decoder.required(record, 'modulationRoutes', 'modulationRoutes'), 'modulationRoutes', (item, path) => {
+        const route = decoder.record(item, path, ['id', 'source', 'target']) ?? {};
+        return {
+          id: decoder.string(decoder.required(route, 'id', `${path}.id`), `${path}.id`),
+          source: decodeModulationSource(decoder, decoder.required(route, 'source', `${path}.source`), `${path}.source`),
+          target: decodeAutomationTarget(decoder, decoder.required(route, 'target', `${path}.target`), `${path}.target`) as ModulationTarget,
+        };
+      }),
       tracks: decoder.array(
         decoder.required(record, 'tracks', 'tracks'),
         'tracks',
@@ -1446,9 +1518,9 @@ function decodeCurrentProject(input: unknown): ProjectDecodeResult {
 /** Reject fields that were not part of the declared legacy transport shape. */
 function inspectLegacyProjectStructure(
   input: unknown,
-  schemaVersion: 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13,
+  schemaVersion: 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14,
 ): ProjectCodecIssue[] {
-  const decoder = new StructureDecoder();
+  const decoder = new StructureDecoder(schemaVersion);
   const record = decoder.record(input, '', [
     'id',
     'schemaVersion',
@@ -1465,6 +1537,7 @@ function inspectLegacyProjectStructure(
     ...(schemaVersion >= 4 ? ['audioRouting'] : []),
     ...(schemaVersion >= 5 ? ['audioTakeFolders'] : []),
     ...(schemaVersion >= 7 ? ['automationReadState'] : []),
+    ...(schemaVersion >= 14 ? ['vcaGroups', 'sidechains', 'trackFreezes'] : []),
     'tracks',
     'chordTrack',
     'sections',
@@ -1472,6 +1545,9 @@ function inspectLegacyProjectStructure(
     'updatedAt',
   ]);
   if (!record) return decoder.issues;
+  if (Array.isArray(record.tracks) && record.tracks.length > MAX_PROJECT_TRACKS) {
+    decoder.issue('tracks', 'out-of-range', 'Legacy projects allow up to 128 tracks.');
+  }
 
   decoder.string(decoder.required(record, 'id', 'id'), 'id');
   decoder.positiveSafeInteger(
@@ -1695,7 +1771,7 @@ function decodeProjectValue(input: unknown): ProjectDecodeResult {
   if (version.version < CURRENT_SCHEMA_VERSION) {
     const legacyIssues = inspectLegacyProjectStructure(
       input,
-      version.version as 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13,
+      version.version as 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14,
     );
     if (legacyIssues.length > 0) {
       return { ok: false, error: { code: 'invalid-project', issues: legacyIssues } };
@@ -1711,7 +1787,7 @@ function decodeProjectValue(input: unknown): ProjectDecodeResult {
     }
   }
 
-  const decoded = decodeCurrentProject(current);
+  const decoded = decodeCurrentProject(current, version.version);
   if (!decoded.ok) return decoded;
   return {
     ...decoded,

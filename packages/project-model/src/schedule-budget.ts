@@ -129,6 +129,24 @@ export function preflightScheduleEventBudget(
     }
   }
 
+  if (projection === 'resolved-stored') {
+    for (const set of project.trackVersions) {
+      const owner = project.tracks.find(track => track.id === set.trackId);
+      if (!owner) continue;
+      for (const { clips } of set.versions) {
+        const index = buildClipIndex({ ...project, tracks: [{ ...owner, clips }] });
+        for (const clip of clips) {
+          const source = resolveClipSource(project, clip, index);
+          const count = (source?.notes?.length ?? 0) + (source?.drumEvents?.length ?? 0);
+          if (count > limit - eventCount) {
+            return { ok: false, code: 'schedule-event-limit-exceeded', reason: 'total', limit, observed: eventCount + count };
+          }
+          eventCount += count;
+        }
+      }
+    }
+  }
+
   return eventCount > limit
     ? {
         ok: false,

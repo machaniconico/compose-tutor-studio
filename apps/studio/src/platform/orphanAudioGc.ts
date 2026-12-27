@@ -1,3 +1,4 @@
+import { decodeProject } from '@cts/project-model';
 import { canInspectRetainedSnapshots, type ProjectRepository, type RetainedSnapshotInspectionCapability } from '@cts/project-persistence';
 import { useStore, type StorageMaintenanceRefusal, type StudioStore } from '../state/store';
 import { collectReachableAssetChecksums, pruneOrphanWebAudioAssets } from './assetPool';
@@ -132,9 +133,11 @@ async function scanUnderLock(
   } catch {
     return failed('asset-listing-failed');
   }
-  const reachable = collectReachableAssetChecksums([
+  const evidence = [
     project, ...past, ...future, ...inspection.snapshots.map(snapshot => snapshot.project),
-  ]);
+  ];
+  if (request && evidence.some(item => !decodeProject(item).ok)) return failed('snapshot-inspection-incomplete');
+  const reachable = collectReachableAssetChecksums(evidence);
   const candidates = stored.filter(asset => !reachable.has(asset.checksumSha256))
     .sort((a, b) => a.checksumSha256.localeCompare(b.checksumSha256));
   if (!request) {

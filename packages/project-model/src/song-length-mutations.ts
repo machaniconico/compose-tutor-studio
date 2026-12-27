@@ -242,6 +242,23 @@ function findOtherBlockers(
   const add = (kind: SongLengthBlockerKind, name: string, beat: number): void => {
     found.push({ kind, name, bar: barNumberAtBeat(segments, beat) });
   };
+  for (const track of project.tracks) {
+    for (const clip of track.clips) {
+      for (const lane of clip.automationLanes ?? []) {
+        for (const point of lane.points) {
+          const beat = clip.startBeat + point.beat;
+          if (clip.startBeat >= newEndBeat || beat > newEndBeat) add('automation-point', track.name, beat);
+        }
+      }
+    }
+  }
+  for (const set of project.trackVersions) {
+    for (const version of set.versions) {
+      for (const clip of version.clips) {
+        if (clip.startBeat + clip.lengthBeats > newEndBeat) add('clip', version.name, clip.startBeat);
+      }
+    }
+  }
   for (const folder of project.audioTakeFolders) {
     if (folder.startBeat + folder.lengthBeats > newEndBeat) {
       const track = project.tracks.find((candidate) => candidate.id === folder.trackId);

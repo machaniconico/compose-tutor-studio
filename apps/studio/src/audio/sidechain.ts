@@ -1,3 +1,4 @@
+import { samePlaybackClips } from './playbackClips';
 import { realizeChordTrack, type Project } from '@cts/project-model';
 
 export function activeSidechains(project: Pick<Project, 'sidechains'>): ReadonlyMap<string, SidechainConfig> {
@@ -23,7 +24,7 @@ export function triggerContentChanged(a: Project, b: Project): boolean {
   for (const track of a.tracks) {
     if (!sources.has(track.id)) continue;
     const clips = b.tracks.find(t => t.id === track.id)?.clips;
-    if (clips !== track.clips && JSON.stringify(clips) !== JSON.stringify(track.clips)) return true;
+    if (!clips || !samePlaybackClips(clips, track.clips)) return true;
   }
   const chords = (p: Project) => {
     const realized = realizeChordTrack(p);

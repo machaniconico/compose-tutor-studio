@@ -18,7 +18,9 @@ const CORPUS = join(import.meta.dirname, '..', '..', 'project-model', 'tests', '
 const text = (name: string): string => readFileSync(join(CORPUS, name), 'utf8').trimEnd();
 const V13 = text('base-v13.json');
 const V14 = text('base-v14.json');
-const V15 = JSON.stringify({ ...JSON.parse(V14), schemaVersion: 15 });
+const V15 = V14.replace('"schemaVersion":14', '"schemaVersion":15')
+  .replace('"trackFreezes":[]', '"trackFreezes":[],"trackVersions":[],"modulationRoutes":[]');
+const V16 = JSON.stringify({ ...JSON.parse(V14), schemaVersion: 16 });
 const ID = 'r3-2-base';
 
 function decode(json: string): Project {
@@ -100,21 +102,21 @@ async function storageHolding(projectJson: string): Promise<MapStorage> {
 }
 
 describe('R3-2 persistence v14', () => {
-  it('R3-2-AC-53 loads and inspects a v13 LocalStorage generation as v14', async () => {
+  it('R3-2-AC-53 loads and inspects a v13 LocalStorage generation as v15', async () => {
     const repository = repositoryOn(await storageHolding(V13));
     await repository.initialize();
     const loaded = await repository.load(ID);
     expect(loaded.ok).toBe(true);
     if (!loaded.ok) return;
     expect(loaded.value!.recovered).toBe(false);
-    expect(loaded.value!.project).toEqual(JSON.parse(V14));
+    expect(loaded.value!.project).toEqual(JSON.parse(V15));
     const inspection = await repository.inspectRetainedSnapshots();
     expect(inspection.complete).toBe(true);
     expect(inspection.snapshots.length).toBeGreaterThan(0);
-    for (const snapshot of inspection.snapshots) expect((snapshot.project as Json).schemaVersion).toBe(14);
+    for (const snapshot of inspection.snapshots) expect((snapshot.project as Json).schemaVersion).toBe(15);
   });
 
-  it('R3-2-AC-54 saves canonical v14 and keeps the older generation readable', async () => {
+  it('R3-2-AC-54 saves canonical v15 and keeps the older generation readable', async () => {
     const storage = await storageHolding(V13);
     const repository = repositoryOn(storage);
     await repository.initialize();
@@ -124,16 +126,16 @@ describe('R3-2 persistence v14', () => {
     const saved = await repository.save(request(loaded.value!.project, 2, loaded.value!.headVersion));
     expect(saved.ok).toBe(true);
     const stored = generationKeys(storage).sort().map((key) => JSON.parse(storage.getItem(key)!).projectJson);
-    expect(stored).toEqual([V13, V14]);
+    expect(stored).toEqual([V13, V15]);
     const reloaded = await repository.load(ID);
-    expect(reloaded.ok && reloaded.value!.project).toEqual(JSON.parse(V14));
+    expect(reloaded.ok && reloaded.value!.project).toEqual(JSON.parse(V15));
     const inspection = await repository.inspectRetainedSnapshots();
     expect(inspection.complete).toBe(true);
-    for (const snapshot of inspection.snapshots) expect((snapshot.project as Json).schemaVersion).toBe(14);
+    for (const snapshot of inspection.snapshots) expect((snapshot.project as Json).schemaVersion).toBe(15);
   });
 
-  it('R3-2-AC-55 reports a v15 generation as unsupported without writing', async () => {
-    const storage = await storageHolding(V15);
+  it('R3-2-AC-55 reports a v16 generation as unsupported without writing', async () => {
+    const storage = await storageHolding(V16);
     const before = storage.dump();
     const repository = repositoryOn(storage);
     await repository.initialize();
@@ -152,7 +154,7 @@ describe('R3-2 persistence v14', () => {
     const entries = (memory as unknown as { projects: Map<string, Json> }).projects;
     entries.set(ID, { ...entries.get(ID), json: V13 });
     const loaded = await memory.load(ID);
-    expect(loaded.ok && loaded.value!.project).toEqual(JSON.parse(V14));
+    expect(loaded.ok && loaded.value!.project).toEqual(JSON.parse(V15));
 
     const storage = new MapStorage();
     const journal = new NativeRecoveryJournal({ storage });
@@ -165,7 +167,7 @@ describe('R3-2 persistence v14', () => {
     expect(listed.ok).toBe(true);
     expect(listed.value).toHaveLength(1);
     expect(listed.value[0].status).toBe('ready');
-    expect(listed.value[0].project).toEqual(JSON.parse(V14));
+    expect(listed.value[0].project).toEqual(JSON.parse(V15));
   });
 
   it('R3-2-AC-57 keeps a sampler-only asset reachable from retained snapshots', async () => {

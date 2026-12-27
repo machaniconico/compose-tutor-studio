@@ -283,7 +283,7 @@ function warpProject(): {
   const project: Project = {
     id: 'project',
     schemaVersion: CURRENT_SCHEMA_VERSION,
-    vcaGroups: [], sidechains: [], trackFreezes: [],
+    vcaGroups: [], sidechains: [], trackFreezes: [], trackVersions: [], modulationRoutes: [],
     swing: 0,
     hiHatChoke: false,
     title: 'Window',

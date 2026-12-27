@@ -91,20 +91,22 @@ function errorPaths(project: Project): string[] {
 
 describe('P23 v12 schema', () => {
   it('migrate_v11ToV12_isVersionOnly', () => {
-    expect(CURRENT_SCHEMA_VERSION).toBe(14);
+    expect(CURRENT_SCHEMA_VERSION).toBe(15);
     // A v11 file is the v12 shape with schemaVersion 11 (v12 adds no field).
     const v11 = structuredClone(createEmptyProject({ clock })) as unknown as Record<string, unknown>;
     v11.schemaVersion = 11;
     Reflect.deleteProperty(v11, 'vcaGroups');
     Reflect.deleteProperty(v11, 'sidechains');
     Reflect.deleteProperty(v11, 'trackFreezes');
+    Reflect.deleteProperty(v11, 'trackVersions');
+    Reflect.deleteProperty(v11, 'modulationRoutes');
     const before = structuredClone(v11);
     const migrated = migrateProject(v11);
     expect(v11).toEqual(before); // input is not mutated
-    expect(migrated).toEqual({ ...before, schemaVersion: 14, vcaGroups: [], sidechains: [], trackFreezes: [] });
+    expect(migrated).toEqual({ ...before, schemaVersion: 15, vcaGroups: [], sidechains: [], trackFreezes: [], trackVersions: [], modulationRoutes: [] });
     // The full chain from an older fixture still lands on exactly one extra version bump.
     const v10 = fixture('v10-automation-routing.json');
-    expect(migrateProject(v10)).toEqual({ ...v10, schemaVersion: 14, vcaGroups: [], sidechains: [], trackFreezes: [], swing: 0, hiHatChoke: false });
+    expect(migrateProject(v10)).toEqual({ ...v10, schemaVersion: 15, vcaGroups: [], sidechains: [], trackFreezes: [], trackVersions: [], modulationRoutes: [], swing: 0, hiHatChoke: false });
   });
 
   it('target_cutoff_supportedOnlyForInstrumentTracks', () => {
@@ -279,6 +281,8 @@ describe('P23 v12 schema', () => {
     Reflect.deleteProperty(v11, 'vcaGroups');
     Reflect.deleteProperty(v11, 'sidechains');
     Reflect.deleteProperty(v11, 'trackFreezes');
+    Reflect.deleteProperty(v11, 'trackVersions');
+    Reflect.deleteProperty(v11, 'modulationRoutes');
     const result = decodeProject(v11);
     expect(result.ok).toBe(false);
     if (!result.ok) {
@@ -292,17 +296,19 @@ describe('P23 v12 schema', () => {
     Reflect.deleteProperty(clean, 'vcaGroups');
     Reflect.deleteProperty(clean, 'sidechains');
     Reflect.deleteProperty(clean, 'trackFreezes');
+    Reflect.deleteProperty(clean, 'trackVersions');
+    Reflect.deleteProperty(clean, 'modulationRoutes');
     const cleanResult = decodeProject(clean);
     expect(cleanResult.ok).toBe(true);
     if (cleanResult.ok) {
       expect(cleanResult.migrated).toBe(true);
-      expect(cleanResult.project.schemaVersion).toBe(14);
+      expect(cleanResult.project.schemaVersion).toBe(15);
     }
   });
 
   it('codec_v12_withCutoffLane_roundTrips', () => {
     const project = projectWithCutoff([0, MAX_OCTAVES, -MAX_OCTAVES, 0.25]);
-    expect(project.schemaVersion).toBe(14);
+    expect(project.schemaVersion).toBe(15);
     const encoded = encodeProjectJson(project);
     expect(encoded.ok).toBe(true);
     if (!encoded.ok) return;

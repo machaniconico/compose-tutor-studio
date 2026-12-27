@@ -14,7 +14,7 @@ import {
   audioWarpTimingSegmentIssues,
   iterateAudioWarpTimingSegments,
 } from './audio-warp';
-import type { AudioAsset, Project, TrackSampler } from './types';
+import type { AudioAsset, Project, TrackSampler, Track, AutomationLane } from './types';
 import { CURRENT_SCHEMA_VERSION } from './factories';
 import {
   MAX_PERSISTED_EFFECTIVE_SCHEDULE_EVENTS,
@@ -30,6 +30,11 @@ import {
   MAX_AUDIO_WARP_SECONDS,
   MAX_AUDIO_WARP_STRETCH,
   MAX_CLIPS_PER_TRACK,
+  MAX_TRACK_VERSION_SETS,
+  MAX_VERSIONS_PER_TRACK,
+  MAX_REGION_LANES_PER_CLIP,
+  MAX_REGION_POINTS_PER_LANE,
+  MAX_MODULATION_ROUTES,
   MAX_MIDI_CONTROL_POINTS_PER_CLIP,
   MIN_AUDIO_WARP_SEGMENT_SECONDS,
   MAX_PROJECT_STRING_LENGTH,
@@ -58,6 +63,11 @@ export {
   MAX_AUDIO_WARP_MARKERS,
   MAX_AUDIO_WARP_STRETCH,
   MAX_CLIPS_PER_TRACK,
+  MAX_TRACK_VERSION_SETS,
+  MAX_VERSIONS_PER_TRACK,
+  MAX_REGION_LANES_PER_CLIP,
+  MAX_REGION_POINTS_PER_LANE,
+  MAX_MODULATION_ROUTES,
   MAX_MIDI_CONTROL_POINTS_PER_CLIP,
   MIN_AUDIO_WARP_SEGMENT_SECONDS,
   MIN_AUDIO_WARP_STRETCH,
@@ -82,7 +92,10 @@ const VALID_DENOMINATORS = new Set([2, 4, 8, 16]);
 export const MAX_PROJECT_LENGTH_BARS = 256;
 export const MAX_TIME_SIGNATURE_NUMERATOR = 32;
 export const MAX_DRUM_STEPS_PER_BAR = 128;
+// The editor retains its 128-track creation cap. Imported v15 projects may
+// include 128 version owners alongside additional tracks.
 export const MAX_PROJECT_TRACKS = 128;
+const MAX_STORED_TRACKS = MAX_PROJECT_TRACKS + MAX_TRACK_VERSION_SETS;
 export const MAX_EVENTS_PER_CLIP = 20_000;
 export const MAX_TRACK_EFFECTS = 64;
 export const MAX_CHORD_EVENTS = 4_096;
@@ -104,6 +117,18 @@ const TRACK_ROLES = new Set([
   'learning.bass',
   'learning.melody',
 ]);
+
+function validVersionText(value: string): boolean {
+  if (!value.length || value.length > MAX_PROJECT_STRING_LENGTH) return false;
+  for (let i = 0; i < value.length; i++) {
+    const unit = value.charCodeAt(i);
+    if (unit < 0xd800 || unit > 0xdfff) continue;
+    if (unit >= 0xdc00) return false;
+    const low = value.charCodeAt(++i);
+    if (!(low >= 0xdc00 && low <= 0xdfff)) return false;
+  }
+  return true;
+}
 
 function inRange(value: number, min: number, max: number): boolean {
   return Number.isFinite(value) && value >= min && value <= max;
@@ -357,8 +382,8 @@ export function validateProject(project: Project): ValidationResult {
     }
   });
 
-  if (project.tracks.length > MAX_PROJECT_TRACKS) {
-    push('tracks', `tracks must contain at most ${MAX_PROJECT_TRACKS} items`);
+  if (project.tracks.length > MAX_STORED_TRACKS) {
+    push('tracks', `tracks must contain at most ${MAX_STORED_TRACKS} items`);
   }
   if (project.chordTrack.length > MAX_CHORD_EVENTS) {
     push('chordTrack', `chordTrack must contain at most ${MAX_CHORD_EVENTS} items`);
@@ -724,62 +749,100 @@ export function validateProject(project: Project): ValidationResult {
       `automationLanes must contain at most ${MAX_AUTOMATION_LANES} items`,
     );
   }
-  const automationTargets = new Set<string>();
-  project.automationLanes.forEach((lane, laneIndex) => {
-    if (atErrorLimit()) return;
-    const lanePath = `automationLanes[${laneIndex}]`;
-    markId(lane.id, `${lanePath}.id`);
-    const target = lane.target;
-    if (typeof target !== 'object' || target === null) {
-      push(`${lanePath}.target`, 'automation target must be an object');
-      return;
-    }
-    const { type: targetType, trackId } = target;
-    if (typeof trackId !== 'string') {
-      push(`${lanePath}.target.trackId`, 'automation target must reference a track ID');
-    } else if (!trackIds.has(trackId)) {
-      push(`${lanePath}.target.trackId`, `automation target references missing track "${trackId}"`);
-    } else {
-      const field = isAutomationTargetType(targetType) ? unsupportedTargetField(project, target) : 'type';
-      if (field !== null) push(`${lanePath}.target.${field}`, 'automation target is not supported for this track');
-    }
-    if (!isAutomationTargetType(targetType) || typeof trackId !== 'string') return;
-    if (targetType === 'tempo' && lane.points.length) push(`${lanePath}.points`, 'Edit tempo in the tempo map.');
-    const targetKey = automationTargetKey(target);
-    if (automationTargets.has(targetKey)) {
-      push(`${lanePath}.target`, 'only one automation lane is allowed per target');
-    } else {
-      automationTargets.add(targetKey);
-    }
-    if (lane.points.length > MAX_AUTOMATION_POINTS_PER_LANE) {
-      push(
-        `${lanePath}.points`,
-        `automation lane must contain at most ${MAX_AUTOMATION_POINTS_PER_LANE} points`,
-      );
-    }
-    const [minValue, maxValue] = automationValueRange(targetType);
-    let previousBeat = Number.NEGATIVE_INFINITY;
-    lane.points.forEach((point, pointIndex) => {
+  const validateLanes = (lanes: AutomationLane[], path: string, endBeat: number, owner?: string) => {
+    const automationTargets = new Set<string>();
+    const pointLimit = owner === undefined ? MAX_AUTOMATION_POINTS_PER_LANE : MAX_REGION_POINTS_PER_LANE;
+    lanes.forEach((lane, laneIndex) => {
       if (atErrorLimit()) return;
-      const pointPath = `${lanePath}.points[${pointIndex}]`;
-      markId(point.id, `${pointPath}.id`);
-      if (!inRange(point.beat, 0, projectLengthBeats)) {
-        push(`${pointPath}.beat`, 'automation point must fall within the project timeline');
+      const lanePath = `${path}[${laneIndex}]`;
+      if (owner !== undefined && !validVersionText(lane.id)) push(`${lanePath}.id`, 'Invalid region ID.');
+      markId(lane.id, `${lanePath}.id`);
+      const target = lane.target;
+      if (typeof target !== 'object' || target === null) {
+        push(`${lanePath}.target`, 'automation target must be an object');
+        return;
       }
-      if (point.beat <= previousBeat) {
-        push(`${pointPath}.beat`, 'automation point beats must be strictly increasing');
+      const { type: targetType, trackId } = target;
+      const field = isAutomationTargetType(targetType) ? unsupportedTargetField(project, target) : 'type';
+      if (owner !== undefined && (targetType === 'tempo' || trackId !== owner || field !== null)) {
+        push(`${lanePath}.target`, 'Choose a control on this clip’s track.');
       }
-      previousBeat = point.beat;
-      if (point.curve !== undefined && !inRange(point.curve, -1, 1)) {
-        push(`${pointPath}.curve`, 'automation curve must be between -1 and 1');
+      if (typeof trackId !== 'string') {
+        push(`${lanePath}.target.trackId`, 'automation target must reference a track ID');
+      } else if (!trackIds.has(trackId)) {
+        push(`${lanePath}.target.trackId`, `automation target references missing track "${trackId}"`);
+      } else if (field !== null) {
+        push(`${lanePath}.target.${field}`, 'automation target is not supported for this track');
       }
-      if (!inRange(point.value, minValue, maxValue)) {
+      if (!isAutomationTargetType(targetType) || typeof trackId !== 'string') return;
+      if (targetType === 'tempo' && lane.points.length) push(`${lanePath}.points`, 'Edit tempo in the tempo map.');
+      const targetKey = automationTargetKey(target);
+      if (automationTargets.has(targetKey)) {
+        push(`${lanePath}.target`, 'only one automation lane is allowed per target');
+      } else {
+        automationTargets.add(targetKey);
+      }
+      if (lane.points.length > pointLimit) {
         push(
-          `${pointPath}.value`,
-          `${targetType} automation value is outside its allowed range`,
+          `${lanePath}.points`,
+          `automation lane must contain at most ${pointLimit} points`,
         );
       }
+      const [minValue, maxValue] = automationValueRange(targetType);
+      let previousBeat = Number.NEGATIVE_INFINITY;
+      lane.points.forEach((point, pointIndex) => {
+        if (atErrorLimit()) return;
+        const pointPath = `${lanePath}.points[${pointIndex}]`;
+        if (owner !== undefined && !validVersionText(point.id)) push(`${pointPath}.id`, 'Invalid region point ID.');
+        markId(point.id, `${pointPath}.id`);
+        if (!inRange(point.beat, 0, endBeat)) {
+          push(`${pointPath}.beat`, 'automation point must fall within the project timeline');
+        }
+        if (point.beat <= previousBeat) {
+          push(`${pointPath}.beat`, 'automation point beats must be strictly increasing');
+        }
+        previousBeat = point.beat;
+        if (point.curve !== undefined && !inRange(point.curve, -1, 1)) {
+          push(`${pointPath}.curve`, 'automation curve must be between -1 and 1');
+        }
+        if (!inRange(point.value, minValue, maxValue)) {
+          push(
+            `${pointPath}.value`,
+            `${targetType} automation value is outside its allowed range`,
+          );
+        }
+      });
     });
+  };
+  validateLanes(project.automationLanes, 'automationLanes', projectLengthBeats);
+
+  if (!Array.isArray(project.modulationRoutes) || !Array.isArray(project.trackVersions)) {
+    if (!Array.isArray(project.modulationRoutes)) push('modulationRoutes', 'Expected an array.');
+    if (!Array.isArray(project.trackVersions)) push('trackVersions', 'Expected an array.');
+    return { ok: false, valid: false, errors };
+  }
+  if (project.modulationRoutes.length > MAX_MODULATION_ROUTES) push('modulationRoutes', 'Too many modulation routes.');
+  project.modulationRoutes.forEach(({ id, source, target }, index) => {
+    const path = `modulationRoutes[${index}]`;
+    markId(id, `${path}.id`);
+    if (!validVersionText(id)) push(`${path}.id`, 'Invalid route ID.');
+    if ((target as AutomationLane['target']).type === 'tempo' || unsupportedTargetField(project, target)) {
+      push(`${path}.target`, 'Choose a control on an existing track.');
+    }
+    const range = (key: string, value: number, min = 0, max = 1) => {
+      if (!inRange(value, min, max)) push(`${path}.source.${key}`, `Choose a value between ${min} and ${max}.`);
+    };
+    range('depth', source.depth);
+    if (source.type === 'lfo') {
+      range('phase', source.phase);
+      if (source.rateHz !== undefined) range('rateHz', source.rateHz, 0.01, 20);
+    } else {
+      range('ccNumber', source.ccNumber, 0, 127);
+      if (source.channel !== 'any') range('channel', source.channel, 0, 15);
+      range('min', source.min);
+      range('max', source.max);
+      if (source.min > source.max) push(`${path}.source.min`, 'Minimum exceeds maximum.');
+    }
   });
 
   const automationReadState: unknown = project.automationReadState;
@@ -848,19 +911,24 @@ export function validateProject(project: Project): ValidationResult {
     }
   }
 
-  const clipsById = new Map<string, { clip: Project['tracks'][number]['clips'][number]; trackId: string }>();
-  for (const track of project.tracks) {
-    for (const clip of track.clips) {
-      if (!clipsById.has(clip.id)) clipsById.set(clip.id, { clip, trackId: track.id });
-    }
-  }
-
-  // --- Clips + nested events ---
-  project.tracks.forEach((track, ti) => {
-    if (atErrorLimit()) return;
+  // Each version owns a separate alias namespace, but shares the project ID registry.
+  const workClips = new Map(project.tracks.flatMap(track =>
+    track.clips.map(clip => [clip.id, { clip, trackId: track.id }] as const)));
+  const validateClips = (track: Track, path: string, snapshot = false) => {
+    const clipsById = snapshot ? new Map(track.clips.map(clip => [clip.id, { clip, trackId: track.id }])) : workClips;
     track.clips.forEach((clip, ci) => {
       if (atErrorLimit()) return;
-      const clipPath = `tracks[${ti}].clips[${ci}]`;
+      const clipPath = `${path}[${ci}]`;
+      if (snapshot && clip.type !== (track.type === 'instrument' ? 'midi' : track.type)) {
+        push(`${clipPath}.type`, 'Clip type must match its track.');
+      }
+      if (clip.automationLanes !== undefined) {
+        const lanePath = `${clipPath}.automationLanes`;
+        if (clip.aliasOf !== undefined || clip.type === 'automation' || clip.automationLanes.length > MAX_REGION_LANES_PER_CLIP) {
+          push(lanePath, 'Only original music clips can have up to 64 lanes.');
+        }
+        validateLanes(clip.automationLanes, lanePath, clip.lengthBeats, clip.trackId);
+      }
       markId(clip.id, `${clipPath}.id`);
 
       if ((clip.notes?.length ?? 0) > MAX_EVENTS_PER_CLIP) {
@@ -1369,6 +1437,28 @@ export function validateProject(project: Project): ValidationResult {
           push(`${drumPath}.stepIndex`, 'drum step must fall within its clip');
         }
       });
+    });
+  };
+  project.tracks.forEach((track, i) => validateClips(track, `tracks[${i}].clips`));
+  const owners = new Set<string>();
+  if (project.trackVersions.length > MAX_TRACK_VERSION_SETS) push('trackVersions', 'Too many track version sets.');
+  project.trackVersions.forEach(({ trackId, activeVersionId, versions }, i) => {
+    const path = `trackVersions[${i}]`;
+    const track = project.tracks.find(t => t.id === trackId);
+    if (!track || !canTriggerSidechain(track) || owners.has(trackId)) {
+      push(`${path}.trackId`, 'Choose one instrument, drum or audio track per set.');
+      return;
+    }
+    owners.add(trackId);
+    if (!versions.length || versions.length > MAX_VERSIONS_PER_TRACK) push(`${path}.versions`, 'Save 1 to 16 versions.');
+    if (!versions.some(v => v.id === activeVersionId)) push(`${path}.activeVersionId`, 'Choose a saved version.');
+    versions.forEach(({ id, name, clips }, j) => {
+      const vp = `${path}.versions[${j}]`;
+      markId(id, `${vp}.id`);
+      if (!validVersionText(id)) push(`${vp}.id`, 'Invalid version ID.');
+      if (!validVersionText(name)) push(`${vp}.name`, 'Invalid version name.');
+      if (clips.length > MAX_CLIPS_PER_TRACK) push(`${vp}.clips`, 'Too many clips.');
+      validateClips({ ...track, clips }, `${vp}.clips`, true);
     });
   });
 

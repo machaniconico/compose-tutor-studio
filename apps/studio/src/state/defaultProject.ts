@@ -201,7 +201,7 @@ export function createDefaultProject(title = '最初の1曲'): Project {
   ];
   return {
     id: uid('project'),
-    vcaGroups: [], sidechains: [], trackFreezes: [],
+    vcaGroups: [], sidechains: [], trackFreezes: [], trackVersions: [], modulationRoutes: [],
     schemaVersion: CURRENT_SCHEMA_VERSION,
     swing: 0,
     hiHatChoke: true,

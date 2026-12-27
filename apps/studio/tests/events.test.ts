@@ -85,7 +85,7 @@ function project(tracks: Track[]): Project {
   return {
     id: 'p',
     schemaVersion: CURRENT_SCHEMA_VERSION,
-    vcaGroups: [], sidechains: [], trackFreezes: [],
+    vcaGroups: [], sidechains: [], trackFreezes: [], trackVersions: [], modulationRoutes: [],
     swing: 0,
     hiHatChoke: false,
     title: 't',
@@ -515,6 +515,8 @@ describe('buildScheduleEvents', () => {
     delete legacyRecord.vcaGroups;
     delete legacyRecord.sidechains;
     delete legacyRecord.trackFreezes;
+    delete legacyRecord.trackVersions;
+    delete legacyRecord.modulationRoutes;
     delete legacyRecord.swing;
     delete legacyRecord.hiHatChoke;
     delete legacyRecord.lengthBeats;

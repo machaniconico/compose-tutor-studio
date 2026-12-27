@@ -1,3 +1,4 @@
+import { cloneRegionLanes } from './region-automation';
 import { makeId } from './ids';
 import { barToBeatAt, compileMusicalTime } from './time';
 import { resolveClipContent, buildClipIndex } from './clip-resolution';
@@ -127,6 +128,7 @@ export function flattenSectionChainToProject(
           };
           if (clip.notes) cloned.notes = clip.notes.map(n => ({ ...n, id: makeId('note') }));
           if (clip.controlPoints) cloned.controlPoints = clip.controlPoints.map(p => ({ ...p, id: makeId('cc') }));
+          if (clip.automationLanes) cloned.automationLanes = cloneRegionLanes(clip.automationLanes, track.id);
           if (clip.drumEvents) cloned.drumEvents = clip.drumEvents.map(d => ({ ...d, id: makeId('drum') }));
           delete cloned.aliasOf;
           nextClips.push(cloned);

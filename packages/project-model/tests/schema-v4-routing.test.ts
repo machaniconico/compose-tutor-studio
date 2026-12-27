@@ -48,6 +48,8 @@ function schemaV3Record(project: Project): Record<string, unknown> {
   Reflect.deleteProperty(legacy, 'vcaGroups');
   Reflect.deleteProperty(legacy, 'sidechains');
   Reflect.deleteProperty(legacy, 'trackFreezes');
+  Reflect.deleteProperty(legacy, 'trackVersions');
+  Reflect.deleteProperty(legacy, 'modulationRoutes');
   delete legacy.swing;
   delete legacy.hiHatChoke;
   delete legacy.audioRouting;

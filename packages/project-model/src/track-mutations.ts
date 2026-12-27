@@ -1,3 +1,4 @@
+import { cloneRegionLanes } from './region-automation';
 import { collectReferencedAudioAssetIds, reconcileMixerReferences } from './mixer';
 // Pure, immutable track-management mutations. These helpers deliberately do
 // not stamp Project.updatedAt; the application store owns revision timestamps.
@@ -448,10 +449,12 @@ export function duplicateTrack(
       clipIds.set(clip.id, newClipId.id);
     }
 
+    const targetIds = new Map<string, string>();
     const effects: EffectConfig[] = [];
     for (const effect of source.effects) {
       const effectId = allocateId('effect', idFactory, reserved);
       if (!effectId.ok) return effectId.result;
+      targetIds.set(effect.id, effectId.id);
       effects.push({ ...effect, id: effectId.id, params: { ...effect.params } });
     }
 
@@ -550,7 +553,11 @@ export function duplicateTrack(
       if (send.sourceTrackId !== source.id) continue;
       const sendId = allocateId('send', idFactory, reserved);
       if (!sendId.ok) return sendId.result;
+      targetIds.set(send.id, sendId.id);
       clonedSends.push({ ...send, id: sendId.id, sourceTrackId: duplicate.id });
+    }
+    for (const clip of duplicate.clips) {
+      if (clip.automationLanes) clip.automationLanes = cloneRegionLanes(clip.automationLanes, duplicate.id, targetIds);
     }
     return success({
       ...project,
@@ -620,9 +627,12 @@ export function removeTrack(project: Project, trackId: string): TrackMutationRes
       (folder) => folder.trackId !== trackId,
     );
     const removedAudioAssetIds = collectReferencedAudioAssetIds({
+      trackVersions: project.trackVersions.filter(set => set.trackId === trackId),
       tracks: [track], audioTakeFolders: project.audioTakeFolders.filter(folder => folder.trackId === trackId),
     });
-    const remainingAudioAssetIds = collectReferencedAudioAssetIds({ tracks, audioTakeFolders });
+    const remainingAudioAssetIds = collectReferencedAudioAssetIds({
+      tracks, audioTakeFolders, trackVersions: project.trackVersions.filter(set => set.trackId !== trackId),
+    });
     const audioAssets = project.audioAssets.filter(
       (asset) => !removedAudioAssetIds.has(asset.id) || remainingAudioAssetIds.has(asset.id),
     );

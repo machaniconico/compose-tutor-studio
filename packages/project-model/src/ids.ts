@@ -1,4 +1,4 @@
-import type { Project } from './types';
+import type { Clip, Project } from './types';
 
 // A per-realm nonce prevents persisted ids from repeating after an app reload;
 // the counter keeps ids unique and cheap within the current realm.
@@ -49,13 +49,27 @@ export function collectProjectEntityIds(project: Project): Set<string> {
   for (const track of project.tracks) {
     ids.add(track.id);
     for (const effect of track.effects) ids.add(effect.id);
-    for (const clip of track.clips) {
+  }
+  const collectClips = (clips: Clip[]) => {
+    for (const clip of clips) {
+      for (const lane of clip.automationLanes ?? []) {
+        ids.add(lane.id);
+        for (const point of lane.points) ids.add(point.id);
+      }
       ids.add(clip.id);
       for (const note of clip.notes ?? []) ids.add(note.id);
       for (const point of clip.controlPoints ?? []) ids.add(point.id);
       for (const event of clip.drumEvents ?? []) ids.add(event.id);
     }
+  };
+  for (const track of project.tracks) collectClips(track.clips);
+  for (const set of project.trackVersions) {
+    for (const version of set.versions) {
+      ids.add(version.id);
+      collectClips(version.clips);
+    }
   }
+  for (const route of project.modulationRoutes) ids.add(route.id);
   for (const chord of project.chordTrack) ids.add(chord.id);
   for (const section of project.sections) ids.add(section.id);
   for (const group of project.vcaGroups) ids.add(group.id);

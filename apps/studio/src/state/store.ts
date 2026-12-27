@@ -1,3 +1,4 @@
+import { collectPlaybackAudioAssetIds } from '@cts/project-model';
 // Central Zustand store for Compose Tutor Studio.
 //
 // Holds the project, transport, editor UI state, panel state, and an
@@ -759,10 +760,16 @@ function clipTopologyEqual(
 }
 
 function audioAssetTopologyEqual(left: Project, right: Project): boolean {
+  const referenced = (p: Project) => {
+    const ids = collectPlaybackAudioAssetIds(p);
+    return p.audioAssets.filter(asset => ids.has(asset.id));
+  };
+  const before = referenced(left);
+  const after = referenced(right);
   return (
-    left.audioAssets.length === right.audioAssets.length &&
-    left.audioAssets.every((asset, index) => {
-      const candidate = right.audioAssets[index];
+    before.length === after.length &&
+    before.every((asset, index) => {
+      const candidate = after[index];
       if (
         !candidate ||
         candidate.id !== asset.id ||
@@ -2992,7 +2999,15 @@ export function createStudioStore(
         && openProjectTransaction?.token === token
         && commitProject(candidate, undefined, undefined, undefined, undefined, false, token);
     },
-    applyProjectChange: (fn) => !get().midiRecordingActive && commitProject(fn(get().project)),
+    applyProjectChange: (fn) => {
+      const { project, midiRecordingActive } = get();
+      if (midiRecordingActive) return false;
+      const next = fn(project);
+      // Guarded timeline edits signal rejection by returning the original snapshot.
+      if (next === project && (project.trackVersions.length ||
+        project.tracks.some(t => t.clips.some(c => c.automationLanes?.length)))) return false;
+      return commitProject(next);
+    },
     splitClipAtBeat: (clipId, beat) => {
       const state = get();
       const { project } = state;
@@ -4216,7 +4231,10 @@ export function createStudioStore(
       const { past, project, future } = get();
       const previous = past[past.length - 1];
       if (!previous) return;
-      const restored = { ...previous, updatedAt: nowIso() };
+      // A mixer cascade restores the entire saved snapshot, including its timestamp.
+      const restored = previous.modulationRoutes.length > project.modulationRoutes.length
+        || previous.trackVersions.length > project.trackVersions.length
+        ? previous : { ...previous, updatedAt: nowIso() };
       const revision = get().saveState.revision + 1;
       if (!scheduleSave(restored, revision)) return;
       const topologyChanged = hasPlaybackTopologyChanged(project, restored);
@@ -4753,6 +4771,11 @@ export function createStudioStore(
   // The one place that keeps runtime playhead / loop / punch locators inside the
   // song: any project change (edit, undo, redo, load, switch, length change) re-checks them.
   store.subscribe((state, previous) => {
+    // Replacing a snapshot inside one activation must never reuse a pending revision.
+    if (state.saveState.activationId === previous.saveState.activationId
+      && state.saveState.revision < previous.saveState.revision) {
+      store.setState({ saveState: previous.saveState });
+    }
     if (state.project === previous.project) return;
     const next = clampTransportToProjectLength(state.transport, transportProjectLengthBeats(state.project));
     if (next !== state.transport) store.setState({ transport: next });

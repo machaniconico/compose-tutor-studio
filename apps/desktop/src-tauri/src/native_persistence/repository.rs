@@ -43,11 +43,12 @@ const AUDIO_ASSET_STAGING_DIRECTORY: &str = ".staging";
 const ERASE_MARKER_VERSION: u64 = 1;
 const MAX_ERASE_MARKER_BYTES: u64 = 4 * 1024;
 pub(super) const DATABASE_SCHEMA_VERSION: i64 = 2;
-pub(super) const PROJECT_SCHEMA_VERSION: u64 = 14;
+pub(super) const PROJECT_SCHEMA_VERSION: u64 = 15;
 const MAX_STRING_CHARS: usize = 4_096;
 const MAX_VCA_GROUPS: usize = 32;
 const MAX_SIDECHAIN_ROUTES: usize = 128;
 const MAX_TRACK_FREEZES: usize = 128;
+const VERSION_FIELDS: [&str; 2] = ["trackVersions", "modulationRoutes"];
 const MIXER_FIELDS: [&str; 3] = ["vcaGroups", "sidechains", "trackFreezes"];
 pub(super) const MIN_PROJECT_SCHEMA_VERSION: u64 = 1;
 const V3_PROJECT_FIELDS: &[&str] = &[
@@ -605,6 +606,8 @@ struct ProjectDto {
     vca_groups: Option<Vec<VcaGroupDto>>,
     sidechains: Option<Vec<SidechainRouteDto>>,
     track_freezes: Option<Vec<TrackFreezeDto>>,
+    track_versions: Option<Vec<TrackVersionSetDto>>,
+    modulation_routes: Option<Vec<ModulationRouteDto>>,
     tracks: Vec<TrackDto>,
     chord_track: Vec<ChordDto>,
     sections: Vec<SectionDto>,
@@ -792,6 +795,110 @@ struct EffectDto {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct TrackVersionSetDto {
+    track_id: String,
+    active_version_id: String,
+    versions: Vec<TrackVersionDto>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TrackVersionDto {
+    id: String,
+    name: String,
+    clips: Vec<ClipDto>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ModulationRouteDto {
+    id: String,
+    source: ModulationSourceDto,
+    target: AutomationTargetDto,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum MidiChannel {
+    Number(u64),
+    Text(String),
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "type", rename_all_fields = "camelCase", deny_unknown_fields)]
+enum ModulationSourceDto {
+    #[serde(rename = "lfo")]
+    Lfo {
+        waveform: String,
+        rate_hz: Option<f64>,
+        tempo_sync_division: Option<String>,
+        depth: f64,
+        #[serde(rename = "bipolar")]
+        _bipolar: bool,
+        phase: f64,
+        #[serde(rename = "enabled")]
+        _enabled: bool,
+    },
+    #[serde(rename = "midi-cc")]
+    MidiCc {
+        cc_number: u64,
+        channel: MidiChannel,
+        min: f64,
+        max: f64,
+        depth: f64,
+        #[serde(rename = "enabled")]
+        _enabled: bool,
+    },
+}
+
+impl ModulationSourceDto {
+    fn valid(&self) -> bool {
+        match self {
+            Self::Lfo {
+                waveform,
+                rate_hz,
+                tempo_sync_division,
+                depth,
+                phase,
+                ..
+            } => {
+                matches!(
+                    waveform.as_str(),
+                    "sine" | "triangle" | "saw" | "square" | "randomHold"
+                ) && unit_interval(*depth)
+                    && unit_interval(*phase)
+                    && match (rate_hz, tempo_sync_division.as_deref()) {
+                        (Some(rate), None) => (0.01..=20.0).contains(rate),
+                        (None, Some("1/1" | "1/2" | "1/4" | "1/8" | "1/16" | "1/32" | "1/64")) => {
+                            true
+                        }
+                        _ => false,
+                    }
+            }
+            Self::MidiCc {
+                cc_number,
+                channel,
+                min,
+                max,
+                depth,
+                ..
+            } => {
+                *cc_number <= 127
+                    && unit_interval(*depth)
+                    && unit_interval(*min)
+                    && unit_interval(*max)
+                    && min <= max
+                    && match channel {
+                        MidiChannel::Number(n) => *n <= 15,
+                        MidiChannel::Text(s) => s == "any",
+                    }
+            }
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct ClipDto {
     id: String,
     track_id: String,
@@ -802,6 +909,7 @@ struct ClipDto {
     #[serde(rename = "loop")]
     looped: bool,
     alias_of: Option<String>,
+    automation_lanes: Option<Vec<AutomationLaneDto>>,
     notes: Option<Vec<NoteDto>>,
     control_points: Option<Vec<MidiControlPointDto>>,
     drum_events: Option<Vec<DrumEventDto>>,
@@ -917,7 +1025,6 @@ struct TempoMapEventDto {
     id: String,
     beat: f64,
     bpm: f64,
-    #[allow(dead_code)]
     curve: Option<String>,
 }
 
@@ -990,7 +1097,6 @@ struct AutomationPointDto {
     beat: f64,
     value: f64,
     interpolation: String,
-    #[allow(dead_code)]
     curve: Option<f64>,
 }
 
@@ -3566,6 +3672,7 @@ pub(super) fn migrate_project_for_legacy_proof(
     {
         return None;
     }
+    validate_project(&project).ok()?;
     while version < target_version {
         project = match version {
             1 => migrate_project_value_v1_to_v2(project)?,
@@ -3605,6 +3712,16 @@ pub(super) fn migrate_project_for_legacy_proof(
                     map.insert(key.to_owned(), Value::Array(Vec::new()));
                 }
                 map.insert("schemaVersion".to_owned(), Value::from(14));
+                project
+            }
+            14 => {
+                validate_project(&project).ok()?;
+                let map = project.as_object_mut()?;
+                for key in VERSION_FIELDS {
+                    map.insert(key.to_owned(), Value::Array(Vec::new()));
+                }
+                map.insert("schemaVersion".to_owned(), Value::from(15));
+                validate_project(&project).ok()?;
                 project
             }
             _ => return None,
@@ -7628,6 +7745,9 @@ fn validate_project_versioned_presence(
     if MIXER_FIELDS
         .iter()
         .any(|key| project.contains_key(*key) != (schema_version >= 14))
+        || VERSION_FIELDS
+            .iter()
+            .any(|key| project.contains_key(*key) != (schema_version >= 15))
         || V3_PROJECT_FIELDS
             .iter()
             .any(|key| project.contains_key(*key) != has_v3_fields)
@@ -7694,6 +7814,9 @@ fn validate_project_versioned_presence(
                 return Err(GenerationIssue::Corrupt);
             }
             if !has_v9_audio_warp && clip.contains_key("audioWarp") {
+                return Err(GenerationIssue::Corrupt);
+            }
+            if schema_version < 15 && clip.contains_key("automationLanes") {
                 return Err(GenerationIssue::Corrupt);
             }
             if !has_v13_control_points && clip.contains_key("controlPoints") {
@@ -7876,9 +7999,19 @@ fn validate_mixer<'a>(
     Ok(groups.len() + members.len() + routes.len() + freezes.len())
 }
 
+const MAX_TOTAL_ITEMS: usize = 200_000;
+
+fn count_items(total: &mut usize, count: usize) -> Result<(), GenerationIssue> {
+    if count > MAX_TOTAL_ITEMS.saturating_sub(*total) {
+        return Err(GenerationIssue::Corrupt);
+    }
+    *total += count;
+    Ok(())
+}
+
 fn validate_project(value: &Value) -> Result<(), GenerationIssue> {
     const MAX_ARRAY_ITEMS: usize = 100_000;
-    const MAX_TOTAL_ITEMS: usize = 200_000;
+
     const MAX_TIMELINE_BEATS: f64 = 8_192.0;
     const MIN_DURATION: f64 = 1.0 / 960.0;
     const MAX_TEMPO_MAP_EVENTS: usize = 4_096;
@@ -7945,7 +8078,7 @@ fn validate_project(value: &Value) -> Result<(), GenerationIssue> {
         )
         || !canonical_utc_timestamp(&project.created_at)
         || !canonical_utc_timestamp(&project.updated_at)
-        || project.tracks.len() > 128
+        || project.tracks.len() > if schema_version >= 15 { 256 } else { 128 }
         || project.chord_track.len() > 4_096
         || project.sections.len() > 256
     {
@@ -7996,11 +8129,10 @@ fn validate_project(value: &Value) -> Result<(), GenerationIssue> {
         {
             return Err(GenerationIssue::Corrupt);
         }
-        total_items = total_items
-            .checked_add(
-                tempo_map.len() + signature_map.len() + audio_assets.len() + automation_lanes.len(),
-            )
-            .ok_or(GenerationIssue::Corrupt)?;
+        count_items(
+            &mut total_items,
+            tempo_map.len() + signature_map.len() + audio_assets.len() + automation_lanes.len(),
+        )?;
 
         let mut previous_beat = None;
         for event in tempo_map {
@@ -8010,6 +8142,10 @@ fn validate_project(value: &Value) -> Result<(), GenerationIssue> {
                 || event.beat < 0.0
                 || event.beat > project_length_beats
                 || previous_beat.is_some_and(|previous| event.beat <= previous)
+                || event
+                    .curve
+                    .as_deref()
+                    .is_some_and(|curve| schema_version < 13 || !matches!(curve, "step" | "linear"))
                 || !event.bpm.is_finite()
                 || !(20.0..=300.0).contains(&event.bpm)
             {
@@ -8187,9 +8323,7 @@ fn validate_project(value: &Value) -> Result<(), GenerationIssue> {
         {
             return Err(GenerationIssue::Corrupt);
         }
-        total_items = total_items
-            .checked_add(track.clips.len() + track.effects.len())
-            .ok_or(GenerationIssue::Corrupt)?;
+        count_items(&mut total_items, track.clips.len() + track.effects.len())?;
         if let Some(instrument) = &track.instrument {
             if !matches!(instrument.kind.as_str(), "synth" | "drumkit")
                 || !valid_project_string(&instrument.preset, MAX_STRING_CHARS, true)
@@ -8197,9 +8331,10 @@ fn validate_project(value: &Value) -> Result<(), GenerationIssue> {
             {
                 return Err(GenerationIssue::Corrupt);
             }
-            total_items = total_items
-                .checked_add(instrument.params.as_ref().map_or(0, HashMap::len))
-                .ok_or(GenerationIssue::Corrupt)?;
+            count_items(
+                &mut total_items,
+                instrument.params.as_ref().map_or(0, HashMap::len),
+            )?;
         }
         for effect in &track.effects {
             if !valid_project_string(&effect.id, MAX_STRING_CHARS, false)
@@ -8212,9 +8347,7 @@ fn validate_project(value: &Value) -> Result<(), GenerationIssue> {
             {
                 return Err(GenerationIssue::Corrupt);
             }
-            total_items = total_items
-                .checked_add(effect.params.len())
-                .ok_or(GenerationIssue::Corrupt)?;
+            count_items(&mut total_items, effect.params.len())?;
         }
     }
     let effective_master_id = project
@@ -8228,6 +8361,7 @@ fn validate_project(value: &Value) -> Result<(), GenerationIssue> {
             .automation_read_state
             .as_ref()
             .ok_or(GenerationIssue::Corrupt)?;
+        count_items(&mut total_items, read_state.disabled_track_ids.len())?;
         let mut disabled = HashSet::new();
         let mut canonical = Vec::new();
         for track_id in &read_state.disabled_track_ids {
@@ -8281,9 +8415,10 @@ fn validate_project(value: &Value) -> Result<(), GenerationIssue> {
         {
             return Err(GenerationIssue::Corrupt);
         }
-        total_items = total_items
-            .checked_add(routing.outputs.len() + routing.sends.len())
-            .ok_or(GenerationIssue::Corrupt)?;
+        count_items(
+            &mut total_items,
+            routing.outputs.len() + routing.sends.len(),
+        )?;
 
         let mut output_bus_by_source = HashMap::<&str, Option<&str>>::new();
         let mut routing_edges = HashMap::<&str, Vec<&str>>::new();
@@ -8403,19 +8538,86 @@ fn validate_project(value: &Value) -> Result<(), GenerationIssue> {
         return Err(GenerationIssue::Corrupt);
     }
 
+    let mut collections: Vec<_> = project
+        .tracks
+        .iter()
+        .map(|track| (track, track.clips.as_slice()))
+        .collect();
+    if schema_version >= 15 {
+        let sets = project
+            .track_versions
+            .as_deref()
+            .ok_or(GenerationIssue::Corrupt)?;
+        let routes = project
+            .modulation_routes
+            .as_deref()
+            .ok_or(GenerationIssue::Corrupt)?;
+        if sets.len() > 128 || routes.len() > 256 {
+            return Err(GenerationIssue::Corrupt);
+        }
+        count_items(&mut total_items, sets.len() + routes.len())?;
+        let mut owners = HashSet::new();
+        for set in sets {
+            let track = project
+                .tracks
+                .iter()
+                .find(|t| t.id == set.track_id)
+                .ok_or(GenerationIssue::Corrupt)?;
+            let kind = match track.kind.as_str() {
+                "instrument" => "midi",
+                "drum" => "drum",
+                "audio" => "audio",
+                _ => return Err(GenerationIssue::Corrupt),
+            };
+            if !owners.insert(&set.track_id)
+                || !(1..=16).contains(&set.versions.len())
+                || !set.versions.iter().any(|v| v.id == set.active_version_id)
+            {
+                return Err(GenerationIssue::Corrupt);
+            }
+            count_items(&mut total_items, set.versions.len())?;
+            for version in &set.versions {
+                if !valid_project_string(&version.id, MAX_STRING_CHARS, false)
+                    || !valid_project_string(&version.name, MAX_STRING_CHARS, false)
+                    || !ids.insert(version.id.as_str())
+                    || version.clips.len() > 1024
+                    || version.clips.iter().any(|clip| clip.kind != kind)
+                {
+                    return Err(GenerationIssue::Corrupt);
+                }
+                count_items(&mut total_items, version.clips.len())?;
+                collections.push((track, &version.clips));
+            }
+        }
+    }
     if project.schema_version >= 3 {
         let automation_lanes = project
             .automation_lanes
             .as_deref()
             .ok_or(GenerationIssue::Corrupt)?;
         if schema_version >= 14 {
-            total_items += validate_mixer(&project, &track_kinds_by_id, &mut ids)?;
+            count_items(
+                &mut total_items,
+                validate_mixer(&project, &track_kinds_by_id, &mut ids)?,
+            )?;
         }
-        let mut automation_targets = HashSet::new();
-        for lane in automation_lanes {
-            let target_track_kind = track_kinds_by_id.get(lane.target.track_id.as_str());
-            let target = &lane.target;
-            let valid_target = match lane.target.kind.as_str() {
+        let supported = |target: &AutomationTargetDto, allow_tempo: bool| {
+            let target_track_kind = track_kinds_by_id.get(target.track_id.as_str());
+            if target_track_kind.is_none()
+                || target.send_id.is_some() != (target.kind == "track-send-level")
+                || target.effect_id.is_some() != (target.kind == "track-insert-param")
+                || target.param.is_some() != (target.kind == "track-insert-param")
+                || (target_track_kind == Some(&"master")
+                    && (schema_version < 8
+                        || !matches!(
+                            target.kind.as_str(),
+                            "track-volume" | "master-pan" | "tempo" | "track-insert-param"
+                        )
+                        || effective_master_id != Some(target.track_id.as_str())))
+            {
+                return false;
+            }
+            match target.kind.as_str() {
                 "track-send-level" => project.audio_routing.as_ref().is_some_and(|r| {
                     r.sends.iter().any(|send| {
                         Some(&send.id) == target.send_id.as_ref()
@@ -8444,67 +8646,96 @@ fn validate_project(value: &Value) -> Result<(), GenerationIssue> {
                     }),
                 "master-pan" | "tempo" => {
                     effective_master_id == Some(target.track_id.as_str())
-                        && (target.kind != "tempo" || lane.points.is_empty())
+                        && (target.kind != "tempo" || allow_tempo)
                 }
                 "track-volume" | "track-pan" => true,
                 "track-filter-cutoff" => {
                     project.schema_version >= 12 && target_track_kind == Some(&"instrument")
                 }
                 _ => false,
-            };
-            if !valid_project_string(&lane.id, MAX_STRING_CHARS, false)
-                || !ids.insert(lane.id.as_str())
-                || lane.bypassed.is_some() != (project.schema_version >= 6)
-                || !valid_project_string(&lane.target.track_id, MAX_STRING_CHARS, false)
-                || !track_ids.contains(lane.target.track_id.as_str())
-                || !valid_target
-                || (target_track_kind == Some(&"master")
-                    && (project.schema_version < 8
-                        || !matches!(
-                            lane.target.kind.as_str(),
-                            "track-volume" | "master-pan" | "tempo" | "track-insert-param"
-                        )
-                        || effective_master_id != Some(lane.target.track_id.as_str())))
-                || !automation_targets.insert((
-                    &target.track_id,
-                    &target.kind,
-                    &target.send_id,
-                    &target.effect_id,
-                    &target.param,
-                ))
-                || lane.points.len() > MAX_AUTOMATION_POINTS
+            }
+        };
+        for route in project.modulation_routes.iter().flatten() {
+            if !valid_project_string(&route.id, MAX_STRING_CHARS, false)
+                || !ids.insert(route.id.as_str())
+                || !route.source.valid()
+                || !supported(&route.target, false)
             {
                 return Err(GenerationIssue::Corrupt);
             }
-            total_items = total_items
-                .checked_add(lane.points.len())
-                .ok_or(GenerationIssue::Corrupt)?;
-            let mut previous_beat = None;
-            for point in &lane.points {
-                let valid_value = match lane.target.kind.as_str() {
-                    "track-volume" | "track-send-level" => (0.0..=2.0).contains(&point.value),
-                    "master-pan" => (-1.0..=1.0).contains(&point.value),
-                    "track-insert-param" => (0.0..=1.0).contains(&point.value),
-                    "track-pan" => (-1.0..=1.0).contains(&point.value),
-                    "track-filter-cutoff" => {
-                        let max_octaves = std::f64::consts::LOG2_10;
-                        (-max_octaves..=max_octaves).contains(&point.value)
+        }
+        let mut scopes = vec![(
+            automation_lanes,
+            None,
+            project_length_beats,
+            MAX_AUTOMATION_POINTS,
+        )];
+        for (_, clips) in &collections {
+            for clip in *clips {
+                if let Some(lanes) = clip.automation_lanes.as_deref() {
+                    if lanes.len() > 64
+                        || clip.alias_of.is_some()
+                        || clip.kind == "automation"
+                        || (clip.kind == "midi" && clip.notes.is_none())
+                    {
+                        return Err(GenerationIssue::Corrupt);
                     }
-                    _ => false,
-                };
-                if !valid_project_string(&point.id, MAX_STRING_CHARS, false)
-                    || !ids.insert(point.id.as_str())
-                    || !point.beat.is_finite()
-                    || point.beat < 0.0
-                    || point.beat > project_length_beats
-                    || previous_beat.is_some_and(|previous| point.beat <= previous)
-                    || !point.value.is_finite()
-                    || !valid_value
-                    || !matches!(point.interpolation.as_str(), "hold" | "linear")
+                    count_items(&mut total_items, lanes.len())?;
+                    scopes.push((lanes, Some(clip.track_id.as_str()), clip.length_beats, 1024));
+                }
+            }
+        }
+        for (lanes, owner, end_beat, point_limit) in scopes {
+            let mut automation_targets = HashSet::new();
+            for lane in lanes {
+                let target = &lane.target;
+                if !valid_project_string(&lane.id, MAX_STRING_CHARS, false)
+                    || !ids.insert(lane.id.as_str())
+                    || lane.bypassed.is_some() != (project.schema_version >= 6)
+                    || owner.is_some_and(|id| target.track_id != id)
+                    || !supported(target, owner.is_none() && lane.points.is_empty())
+                    || !automation_targets.insert((
+                        &target.track_id,
+                        &target.kind,
+                        &target.send_id,
+                        &target.effect_id,
+                        &target.param,
+                    ))
+                    || lane.points.len() > point_limit
                 {
                     return Err(GenerationIssue::Corrupt);
                 }
-                previous_beat = Some(point.beat);
+                count_items(&mut total_items, lane.points.len())?;
+                let mut previous_beat = None;
+                for point in &lane.points {
+                    let valid_value = match lane.target.kind.as_str() {
+                        "track-volume" | "track-send-level" => (0.0..=2.0).contains(&point.value),
+                        "master-pan" => (-1.0..=1.0).contains(&point.value),
+                        "track-insert-param" => (0.0..=1.0).contains(&point.value),
+                        "track-pan" => (-1.0..=1.0).contains(&point.value),
+                        "track-filter-cutoff" => {
+                            let max_octaves = std::f64::consts::LOG2_10;
+                            (-max_octaves..=max_octaves).contains(&point.value)
+                        }
+                        _ => false,
+                    };
+                    if !valid_project_string(&point.id, MAX_STRING_CHARS, false)
+                        || !ids.insert(point.id.as_str())
+                        || !point.beat.is_finite()
+                        || point.beat < 0.0
+                        || point.beat > end_beat
+                        || point
+                            .curve
+                            .is_some_and(|c| schema_version < 13 || !(-1.0..=1.0).contains(&c))
+                        || previous_beat.is_some_and(|previous| point.beat <= previous)
+                        || !point.value.is_finite()
+                        || !valid_value
+                        || !matches!(point.interpolation.as_str(), "hold" | "linear")
+                    {
+                        return Err(GenerationIssue::Corrupt);
+                    }
+                    previous_beat = Some(point.beat);
+                }
             }
         }
     }
@@ -8517,9 +8748,7 @@ fn validate_project(value: &Value) -> Result<(), GenerationIssue> {
         if audio_take_folders.len() > MAX_AUDIO_TAKE_FOLDERS {
             return Err(GenerationIssue::Corrupt);
         }
-        total_items = total_items
-            .checked_add(audio_take_folders.len())
-            .ok_or(GenerationIssue::Corrupt)?;
+        count_items(&mut total_items, audio_take_folders.len())?;
         let mut audio_take_folder_windows = Vec::<(&str, f64, f64)>::new();
         for folder in audio_take_folders {
             if !valid_project_string(&folder.id, MAX_STRING_CHARS, false)
@@ -8551,9 +8780,10 @@ fn validate_project(value: &Value) -> Result<(), GenerationIssue> {
                 folder.start_beat,
                 folder.length_beats,
             ));
-            total_items = total_items
-                .checked_add(folder.takes.len() + folder.comp_segments.len())
-                .ok_or(GenerationIssue::Corrupt)?;
+            count_items(
+                &mut total_items,
+                folder.takes.len() + folder.comp_segments.len(),
+            )?;
 
             let mut take_windows = HashMap::<&str, (f64, f64)>::new();
             for take in &folder.takes {
@@ -8634,9 +8864,10 @@ fn validate_project(value: &Value) -> Result<(), GenerationIssue> {
         return Err(GenerationIssue::Corrupt);
     }
 
-    let mut clip_index = HashMap::new();
-    for track in &project.tracks {
-        for clip in &track.clips {
+    let mut effective_schedule_events = 0usize;
+    for (track, clips) in collections {
+        let mut clip_index = HashMap::new();
+        for clip in clips {
             let stored_event_count = clip
                 .notes
                 .as_ref()
@@ -8659,11 +8890,7 @@ fn validate_project(value: &Value) -> Result<(), GenerationIssue> {
                 return Err(GenerationIssue::Corrupt);
             }
         }
-    }
-
-    let mut effective_schedule_events = 0usize;
-    for track in &project.tracks {
-        for clip in &track.clips {
+        for clip in clips {
             if !valid_project_string(&clip.id, MAX_STRING_CHARS, false)
                 || !valid_project_string(&clip.track_id, MAX_STRING_CHARS, false)
                 || !ids.insert(clip.id.as_str())
@@ -8784,6 +9011,10 @@ fn validate_project(value: &Value) -> Result<(), GenerationIssue> {
                             return Err(GenerationIssue::Corrupt);
                         }
                         if let Some(warp) = clip.audio_warp.as_ref() {
+                            count_items(
+                                &mut total_items,
+                                warp.markers.len() + warp.pitch_regions.len(),
+                            )?;
                             const MAX_MARKERS: usize = 128;
                             const MAX_PITCH_REGIONS: usize = 128;
                             const MIN_SEGMENT_SECONDS: f64 = 0.04;
@@ -8948,16 +9179,14 @@ fn validate_project(value: &Value) -> Result<(), GenerationIssue> {
                         .checked_add(drums.len())
                         .ok_or(GenerationIssue::Corrupt)?
                 };
-                effective_schedule_events = effective_schedule_events
-                    .checked_add(effective_clip_events)
-                    .ok_or(GenerationIssue::Corrupt)?;
-                if effective_schedule_events > MAX_PERSISTED_EFFECTIVE_SCHEDULE_EVENTS {
+                if effective_clip_events
+                    > MAX_PERSISTED_EFFECTIVE_SCHEDULE_EVENTS - effective_schedule_events
+                {
                     return Err(GenerationIssue::Corrupt);
                 }
+                effective_schedule_events += effective_clip_events;
             }
-            total_items = total_items
-                .checked_add(notes.len() + drums.len())
-                .ok_or(GenerationIssue::Corrupt)?;
+            count_items(&mut total_items, notes.len() + drums.len())?;
             if let Some(groove) = &clip.drum_groove {
                 if !unit_interval(groove.swing)
                     || !unit_interval(groove.probability)
@@ -8987,9 +9216,7 @@ fn validate_project(value: &Value) -> Result<(), GenerationIssue> {
                 if control_points.len() > 1_024 {
                     return Err(GenerationIssue::Corrupt);
                 }
-                total_items = total_items
-                    .checked_add(control_points.len())
-                    .ok_or(GenerationIssue::Corrupt)?;
+                count_items(&mut total_items, control_points.len())?;
                 for point in control_points {
                     let valid_value = match point.control.as_str() {
                         "sustain" | "modulation" | "expression" => {
@@ -9085,9 +9312,10 @@ fn validate_project(value: &Value) -> Result<(), GenerationIssue> {
         {
             return Err(GenerationIssue::Corrupt);
         }
-        total_items = total_items
-            .checked_add(chord.notes.len() + chord.tags.as_ref().map_or(0, Vec::len))
-            .ok_or(GenerationIssue::Corrupt)?;
+        count_items(
+            &mut total_items,
+            chord.notes.len() + chord.tags.as_ref().map_or(0, Vec::len),
+        )?;
     }
     for section in &project.sections {
         if !valid_project_string(&section.id, MAX_STRING_CHARS, false)
@@ -9134,19 +9362,55 @@ fn project_has_explicit_null_optionals(value: &Value) -> bool {
     ) {
         return true;
     }
+    if project
+        .get("tempoMap")
+        .and_then(Value::as_array)
+        .is_some_and(|events| {
+            events
+                .iter()
+                .any(|event| event.get("curve").is_some_and(Value::is_null))
+        })
+    {
+        return true;
+    }
+    let null_target = |entry: &Value| {
+        entry
+            .get("target")
+            .and_then(Value::as_object)
+            .is_some_and(|t| has_null(t, &["sendId", "effectId", "param"]))
+    };
+    let null_lane = |lane: &Value| {
+        null_target(lane)
+            || lane
+                .get("points")
+                .and_then(Value::as_array)
+                .is_some_and(|points| {
+                    points
+                        .iter()
+                        .any(|p| p.get("curve").is_some_and(Value::is_null))
+                })
+    };
+    if project
+        .get("modulationRoutes")
+        .and_then(Value::as_array)
+        .is_some_and(|routes| {
+            routes.iter().any(|r| {
+                null_target(r)
+                    || r.get("source")
+                        .and_then(Value::as_object)
+                        .is_some_and(|src| has_null(src, &["rateHz", "tempoSyncDivision"]))
+            })
+        })
+    {
+        return true;
+    }
     if MIXER_FIELDS
         .iter()
         .any(|key| project.get(*key).is_some_and(Value::is_null))
         || project
             .get("automationLanes")
             .and_then(Value::as_array)
-            .is_some_and(|lanes| {
-                lanes.iter().any(|lane| {
-                    lane.get("target")
-                        .and_then(Value::as_object)
-                        .is_some_and(|t| has_null(t, &["sendId", "effectId", "param"]))
-                })
-            })
+            .is_some_and(|lanes| lanes.iter().any(null_lane))
     {
         return true;
     }
@@ -9165,7 +9429,14 @@ fn project_has_explicit_null_optionals(value: &Value) -> bool {
         }
     }
     if let Some(Value::Array(tracks)) = project.get("tracks") {
-        for track in tracks {
+        let versions = project
+            .get("trackVersions")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|set| set.get("versions").and_then(Value::as_array))
+            .flatten();
+        for track in tracks.iter().chain(versions) {
             let Some(track) = track.as_object() else {
                 continue;
             };
@@ -9185,6 +9456,8 @@ fn project_has_explicit_null_optionals(value: &Value) -> bool {
                     if has_null(
                         clip,
                         &[
+                            "automationLanes",
+                            "controlPoints",
                             "aliasOf",
                             "notes",
                             "drumEvents",
@@ -9199,6 +9472,13 @@ fn project_has_explicit_null_optionals(value: &Value) -> bool {
                             "audioWarp",
                         ],
                     ) {
+                        return true;
+                    }
+                    if clip
+                        .get("automationLanes")
+                        .and_then(Value::as_array)
+                        .is_some_and(|lanes| lanes.iter().any(null_lane))
+                    {
                         return true;
                     }
                     if let Some(Value::Array(drums)) = clip.get("drumEvents") {
@@ -11399,11 +11679,8 @@ pub(super) fn collect_project_audio_checksums(
         return None;
     }
     let value: Value = serde_json::from_slice(bytes).ok()?;
+    validate_project(&value).ok()?;
     let record = value.as_object()?;
-    let schema_version = record.get("schemaVersion")?.as_u64()?;
-    if !(MIN_PROJECT_SCHEMA_VERSION..=PROJECT_SCHEMA_VERSION).contains(&schema_version) {
-        return None;
-    }
     let Some(assets) = record.get("audioAssets") else {
         return Some(());
     };

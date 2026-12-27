@@ -38,7 +38,7 @@ function drumOnlyProject(grooveSeed: number): Project {
     automationReadState: { globalEnabled: true, disabledTrackIds: [] },
     vcaGroups: [],
     sidechains: [],
-    trackFreezes: [],
+    trackFreezes: [], trackVersions: [], modulationRoutes: [],
     audioRouting: {
       outputs: [{
         sourceTrackId: 'track-deterministic-drums',

@@ -1,3 +1,4 @@
+import { storedClips } from '@cts/project-model';
 import type { AudioAsset, Project } from '@cts/project-model';
 
 export type ProjectAssetSummary = Readonly<{
@@ -21,10 +22,10 @@ export function summarizeProjectAssets(project: Project): ProjectAssetSummary[] 
       const id = track.sampler.audioAssetId;
       samplerCounts.set(id, (samplerCounts.get(id) ?? 0) + 1);
     }
-    for (const clip of track.clips) {
-      if (clip.type === 'audio' && clip.audioAssetId) {
-        clipCounts.set(clip.audioAssetId, (clipCounts.get(clip.audioAssetId) ?? 0) + 1);
-      }
+  }
+  for (const clip of storedClips(project)) {
+    if (clip.type === 'audio' && clip.audioAssetId) {
+      clipCounts.set(clip.audioAssetId, (clipCounts.get(clip.audioAssetId) ?? 0) + 1);
     }
   }
   for (const folder of project.audioTakeFolders) {

@@ -49,20 +49,24 @@ function projectWithMidiClip() {
 
 describe('schema v13: MIDI controlPoints (CC64 sustain / CC1 mod / CC11 expr / pitchBend)', () => {
   it('migrates v12 cleanly to v13 and rejects pre-v13 controlPoints smuggling', () => {
-    expect(CURRENT_SCHEMA_VERSION).toBe(14);
+    expect(CURRENT_SCHEMA_VERSION).toBe(15);
     const v12 = structuredClone(createEmptyProject({ clock: fixedClock })) as unknown as Record<string, unknown>;
     v12.schemaVersion = 12;
     Reflect.deleteProperty(v12, 'vcaGroups');
     Reflect.deleteProperty(v12, 'sidechains');
     Reflect.deleteProperty(v12, 'trackFreezes');
+    Reflect.deleteProperty(v12, 'trackVersions');
+    Reflect.deleteProperty(v12, 'modulationRoutes');
     const migrated = migrateProject(v12);
-    expect(migrated.schemaVersion).toBe(14);
+    expect(migrated.schemaVersion).toBe(15);
 
     const smuggled = structuredClone(projectWithMidiClip().project) as unknown as Record<string, unknown>;
     smuggled.schemaVersion = 12;
     Reflect.deleteProperty(smuggled, 'vcaGroups');
     Reflect.deleteProperty(smuggled, 'sidechains');
     Reflect.deleteProperty(smuggled, 'trackFreezes');
+    Reflect.deleteProperty(smuggled, 'trackVersions');
+    Reflect.deleteProperty(smuggled, 'modulationRoutes');
     const tracks = smuggled.tracks as Array<{ clips: Array<Record<string, unknown>> }>;
     tracks[0]!.clips[0]!.controlPoints = [
       { id: 'cp1', control: 'sustain', beat: 0, value: 1 },
@@ -70,6 +74,25 @@ describe('schema v13: MIDI controlPoints (CC64 sustain / CC1 mod / CC11 expr / p
     expect(() => migrateProject(smuggled)).toThrow(/controlPoints/);
     const decoded = decodeProject(smuggled);
     expect(decoded.ok).toBe(false);
+  });
+
+  it.each([13, 14, 15])('requires normalized modulation in v%i', schemaVersion => {
+    const { project } = projectWithMidiClip();
+    const input = { ...project, schemaVersion };
+    if (schemaVersion < 15) {
+      Reflect.deleteProperty(input, 'trackVersions');
+      Reflect.deleteProperty(input, 'modulationRoutes');
+    }
+    if (schemaVersion < 14) {
+      Reflect.deleteProperty(input, 'vcaGroups');
+      Reflect.deleteProperty(input, 'sidechains');
+      Reflect.deleteProperty(input, 'trackFreezes');
+    }
+    const clip = input.tracks[0]!.clips[0]!;
+    clip.controlPoints = [{ id: 'cc1', control: 'modulation', beat: 1, value: 0.5 }];
+    expect(decodeProject(input).ok).toBe(true);
+    clip.controlPoints = [{ ...clip.controlPoints[0]!, value: 64 }];
+    expect(decodeProject(input).ok).toBe(false);
   });
 
   it('round-trips valid controlPoints and rejects invalid ranges, non-midi clips, and aliases', () => {

@@ -1,3 +1,4 @@
+import { playbackClips } from './playbackClips';
 import { sha256Hex } from './audioAssetResolver';
 import { isPlaybackTarget } from '@cts/project-model';
 import type { Project } from '@cts/project-model';
@@ -34,7 +35,7 @@ export function computeTrackFreezeKey(project: Project, trackId: string): string
     } : undefined,
     instrument: track.instrument ?? null,
     effects: track.effects,
-    clips: track.clips,
+    clips: playbackClips(track.clips),
     automation: trackAutomation,
     automationRead: project.automationReadState.globalEnabled &&
       !project.automationReadState.disabledTrackIds.includes(trackId),

@@ -105,6 +105,7 @@ export type Clip = {
   notes?: NoteEvent[];
   /** Optional clip-local MIDI CC (sustain/modulation/expression) and pitch bend points (schema v13+). */
   controlPoints?: MidiControlPoint[];
+  automationLanes?: RegionAutomationLane[];
   drumEvents?: DrumEvent[];
   /** steps per bar for drum clips (default 16) */
   stepsPerBar?: number;
@@ -306,6 +307,32 @@ export type AutomationLane = {
   points: AutomationPoint[];
 };
 
+export type TrackVersion = { id: string; name: string; clips: Clip[] };
+export type TrackVersionSet = { trackId: string; activeVersionId: string; versions: TrackVersion[] };
+export type ModulationTarget = Exclude<AutomationTarget, TempoAutomationTarget>;
+export type RegionAutomationPoint = AutomationPoint;
+export type RegionAutomationLane = Omit<AutomationLane, 'target'> & { target: ModulationTarget };
+export type LfoSource = {
+  type: 'lfo';
+  waveform: 'sine' | 'triangle' | 'saw' | 'square' | 'randomHold';
+  depth: number;
+  bipolar: boolean;
+  phase: number;
+  enabled: boolean;
+} & ({ rateHz: number; tempoSyncDivision?: never }
+  | { rateHz?: never; tempoSyncDivision: '1/1' | '1/2' | '1/4' | '1/8' | '1/16' | '1/32' | '1/64' });
+export type MidiCcSource = {
+  type: 'midi-cc';
+  ccNumber: number;
+  channel: number | 'any';
+  min: number;
+  max: number;
+  depth: number;
+  enabled: boolean;
+};
+export type ModulationSource = LfoSource | MidiCcSource;
+export type ModulationRoute = { id: string; source: ModulationSource; target: ModulationTarget };
+
 export type AutomationReadState = {
   /** Global automation Read gate. */
   globalEnabled: boolean;
@@ -365,6 +392,8 @@ export type Project = {
   vcaGroups: VcaGroup[];
   sidechains: SidechainRoute[];
   trackFreezes: TrackFreezeRecord[];
+  trackVersions: TrackVersionSet[];
+  modulationRoutes: ModulationRoute[];
   tracks: Track[];
   chordTrack: ChordEvent[];
   sections: Section[];

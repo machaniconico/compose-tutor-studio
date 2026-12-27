@@ -1,7 +1,8 @@
+import { cloneRegionLanes, REGION_SPLIT_MESSAGE, REGION_TRIM_MESSAGE } from './region-automation';
 import type { Clock } from './clock';
 import { nowIso, systemClock } from './clock';
-import { makeId } from './ids';
-import { splitAudioClip } from './audio-clips';
+import { makeId, collectProjectEntityIds } from './ids';
+import { cloneAudioWarp, splitAudioClip, trimAudioClipRight, moveAudioClip } from './audio-clips';
 import { PPQ, wholeBeatTick } from './ticks';
 import {
   compileDrumStepProjector,
@@ -17,6 +18,7 @@ import {
   preflightScheduleEventBudget,
 } from './schedule-budget';
 import { validateProject } from './validation';
+import { encodeProjectJson } from './project-codec';
 import {
   buildClipIndex,
   findClip,
@@ -58,6 +60,8 @@ function independentClone(effective: Clip, id: string, startBeat: number): Clip 
     startBeat,
     lengthBeats: effective.lengthBeats,
     loop: effective.loop,
+    ...(effective.automationLanes ? { automationLanes: cloneRegionLanes(effective.automationLanes, effective.trackId) } : {}),
+    ...(effective.audioWarp ? { audioWarp: cloneAudioWarp(effective) } : {}),
     ...(effective.notes !== undefined ? { notes: cloneNotes(effective.notes) } : {}),
     ...(effective.controlPoints !== undefined
       ? { controlPoints: cloneControlPoints(effective.controlPoints) }
@@ -108,26 +112,7 @@ export type ClipMutationFailure =
   | 'unsupported-linked-type';
 
 function projectHasEntityId(project: Project, id: string): boolean {
-  return project.id === id
-    || project.tempoMap.some((event) => event.id === id)
-    || project.timeSignatureMap.some((event) => event.id === id)
-    || project.audioAssets.some((asset) => asset.id === id)
-    || project.automationLanes.some(
-      (lane) => lane.id === id || lane.points.some((point) => point.id === id),
-    )
-    || project.tracks.some(
-      (track) => track.id === id
-        || track.effects.some((effect) => effect.id === id)
-        || track.clips.some(
-          (clip) => clip.id === id
-            || clip.notes?.some((note) => note.id === id) === true
-            || clip.controlPoints?.some((point) => point.id === id) === true
-            || clip.drumEvents?.some((event) => event.id === id) === true,
-        ),
-    )
-    || project.chordTrack.some((chord) => chord.id === id)
-    || project.sections.some((section) => section.id === id)
-    || project.audioRouting.sends.some((send) => send.id === id);
+  return collectProjectEntityIds(project).has(id);
 }
 
 export type DuplicateClipResult =
@@ -196,6 +181,7 @@ export function duplicateClip(
     projection: 'resolved-stored',
   });
   if (!budget.ok) return { ok: false, reason: 'event-limit' };
+  if (effective.automationLanes && !encodeProjectJson(candidate).ok) return { ok: false, reason: 'event-limit' };
   return {
     ok: true,
     clipId: newId,
@@ -230,11 +216,9 @@ export function unlinkClip(
         }
       : track,
   );
-  return {
-    ok: true,
-    clipId: located.clip.id,
-    project: { ...project, tracks, updatedAt: nowIso(clock) },
-  };
+  const candidate = { ...project, tracks, updatedAt: nowIso(clock) };
+  if (effective.automationLanes && !encodeProjectJson(candidate).ok) return { ok: false, reason: 'invalid-alias' };
+  return { ok: true, clipId: located.clip.id, project: candidate };
 }
 
 export type ResizeClipOptions = Readonly<{
@@ -253,7 +237,9 @@ export type ResizeClipResult =
         | 'linked-length-locked'
         | 'linked-dependents'
         | 'content-out-of-range'
+        | 'region-automation-locked'
         | 'unsupported-audio-clip';
+      error?: { code: string; message: string };
     }>;
 
 export type SetMidiClipLoopResult =
@@ -306,6 +292,22 @@ export function resizeClip(
 ): ResizeClipResult {
   const located = findClip(project, clipId);
   if (!located) return { ok: false, reason: 'clip-not-found' };
+  const clip = located.clip;
+  const length = options.lengthBeats ?? clip.lengthBeats;
+  if (clip.type === 'audio' && clip.automationLanes?.length && length !== clip.lengthBeats
+    && (options.startBeat ?? clip.startBeat) > clip.startBeat) {
+    return { ok: false, reason: 'region-automation-locked', error: { code: 'region-automation-locked', message: REGION_TRIM_MESSAGE } };
+  }
+  if (clip.automationLanes?.some(lane => lane.points.some(point => point.beat > length))) {
+    return { ok: false, reason: 'content-out-of-range', error: { code: 'content-out-of-range', message: '音量などの変化がクリップの終わりを越えます。' } };
+  }
+  if (clip.type === 'audio' && clip.automationLanes !== undefined) {
+    const start = options.startBeat ?? clip.startBeat;
+    if (start !== clip.startBeat && length !== clip.lengthBeats) return { ok: false, reason: 'invalid-range' };
+    const result = start !== clip.startBeat ? moveAudioClip(project, clipId, start, clock)
+      : trimAudioClipRight(project, clipId, start + length, clock);
+    return result.ok ? { ok: true, project: result.project, clipId } : { ok: false, reason: 'invalid-range' };
+  }
   if (located.clip.type === 'audio') {
     return { ok: false, reason: 'unsupported-audio-clip' };
   }
@@ -383,6 +385,7 @@ export function resizeClip(
 }
 
 export const SPLIT_CLIP_MESSAGES = {
+  'split-region-automation': REGION_SPLIT_MESSAGE,
   'split-missing-clip': 'クリップが見つかりません。クリップを選び直してください。',
   'split-invalid-position': 'クリップの端を避け、内側の目盛りに分割位置を合わせてください。1拍は480目盛りです。',
   'split-off-grid-start': 'クリップの開始位置や開始から分割までの長さが目盛りに合っていません。1拍は480目盛りです。',
@@ -405,7 +408,7 @@ export type SplitClipFailure = keyof typeof SPLIT_CLIP_MESSAGES;
 
 export type SplitClipResult =
   | Readonly<{ ok: true; project: Project; trackId: string; clipId: string; rightClipId: string }>
-  | Readonly<{ ok: false; project: Project; code: SplitClipFailure; reason: string }>;
+  | Readonly<{ ok: false; project: Project; code: SplitClipFailure; error?: { code: SplitClipFailure }; reason: string }>;
 
 /** Build a split candidate. Studio compares playback and export before adoption. */
 export function splitClip(
@@ -424,6 +427,9 @@ export function splitClip(
     const found = findClip(project, clipId);
     if (!found) return fail('split-missing-clip');
     const { clip, track } = found;
+    if (clip.automationLanes?.length) return {
+      ok: false, project, code: 'split-region-automation', error: { code: 'split-region-automation' }, reason: REGION_SPLIT_MESSAGE,
+    };
     const splitTick = typeof atBeat === 'number' ? wholeBeatTick(atBeat) : null;
     if (splitTick === null) return fail('split-invalid-position');
     const startTick = Object.hasOwn(clip, 'startBeat') ? wholeBeatTick(clip.startBeat) : null;

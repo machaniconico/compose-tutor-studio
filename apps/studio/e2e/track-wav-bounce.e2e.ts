@@ -57,7 +57,7 @@ function bounceProject(options: {
     automationReadState: { globalEnabled: true, disabledTrackIds: [] },
     vcaGroups: [],
     sidechains: [],
-    trackFreezes: [],
+    trackFreezes: [], trackVersions: [], modulationRoutes: [],
     audioRouting: {
       outputs: [
         { sourceTrackId: SELECTED_ID, destination: { type: 'bus', trackId: 'bus-dry' } },

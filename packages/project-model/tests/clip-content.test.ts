@@ -715,6 +715,8 @@ describe('project schema v1 to v2 clip migration', () => {
     Reflect.deleteProperty(legacy, 'vcaGroups');
     Reflect.deleteProperty(legacy, 'sidechains');
     Reflect.deleteProperty(legacy, 'trackFreezes');
+    Reflect.deleteProperty(legacy, 'trackVersions');
+    Reflect.deleteProperty(legacy, 'modulationRoutes');
     delete legacy.swing;
     delete legacy.hiHatChoke;
     const tracks = legacy.tracks as Array<{ clips: Array<Record<string, unknown>> }>;

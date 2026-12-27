@@ -121,7 +121,7 @@ function projectWithDrumClip(clip: Clip): Project {
   return {
     id: 'project',
     schemaVersion: CURRENT_SCHEMA_VERSION,
-    vcaGroups: [], sidechains: [], trackFreezes: [],
+    vcaGroups: [], sidechains: [], trackFreezes: [], trackVersions: [], modulationRoutes: [],
     swing: 0,
     hiHatChoke: false,
     title: 'WAV test',
@@ -787,7 +787,7 @@ describe('buildWavScheduleEvents drum groove parity', () => {
     const project: Project = {
       id: 'ordered-linked-project',
       schemaVersion: CURRENT_SCHEMA_VERSION,
-      vcaGroups: [], sidechains: [], trackFreezes: [],
+      vcaGroups: [], sidechains: [], trackFreezes: [], trackVersions: [], modulationRoutes: [],
       swing: 0,
       hiHatChoke: false,
       title: 'Ordered linked WAV',
@@ -1050,7 +1050,7 @@ describe('MIDI Clip loop live/WAV parity', () => {
     return {
       id: 'wav-midi-loop-project',
       schemaVersion: CURRENT_SCHEMA_VERSION,
-      vcaGroups: [], sidechains: [], trackFreezes: [],
+      vcaGroups: [], sidechains: [], trackFreezes: [], trackVersions: [], modulationRoutes: [],
       swing: 0,
       hiHatChoke: false,
       title: 'MIDI loop parity',

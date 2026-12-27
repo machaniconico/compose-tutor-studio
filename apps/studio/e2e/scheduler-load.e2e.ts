@@ -70,7 +70,7 @@ function schedulerLoadProject(): Project {
     automationReadState: { globalEnabled: true, disabledTrackIds: [] },
     vcaGroups: [],
     sidechains: [],
-    trackFreezes: [],
+    trackFreezes: [], trackVersions: [], modulationRoutes: [],
     audioRouting: {
       outputs: [{ sourceTrackId: trackId, destination: { type: 'master' } }],
       sends: [],
@@ -139,7 +139,7 @@ function shortLoopDensityProject(noteCount: number): Project {
     automationReadState: { globalEnabled: true, disabledTrackIds: [] },
     vcaGroups: [],
     sidechains: [],
-    trackFreezes: [],
+    trackFreezes: [], trackVersions: [], modulationRoutes: [],
     audioRouting: {
       outputs: [{ sourceTrackId: trackId, destination: { type: 'master' } }],
       sends: [],

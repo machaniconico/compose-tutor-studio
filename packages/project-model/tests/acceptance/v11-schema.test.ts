@@ -46,6 +46,8 @@ function v11Record(): Record<string, unknown> {
   Reflect.deleteProperty(record, 'vcaGroups');
   Reflect.deleteProperty(record, 'sidechains');
   Reflect.deleteProperty(record, 'trackFreezes');
+  Reflect.deleteProperty(record, 'trackVersions');
+  Reflect.deleteProperty(record, 'modulationRoutes');
   return record;
 }
 
@@ -56,6 +58,8 @@ function v10Record(): Record<string, unknown> {
   Reflect.deleteProperty(record, 'vcaGroups');
   Reflect.deleteProperty(record, 'sidechains');
   Reflect.deleteProperty(record, 'trackFreezes');
+  Reflect.deleteProperty(record, 'trackVersions');
+  Reflect.deleteProperty(record, 'modulationRoutes');
   delete record.swing;
   delete record.hiHatChoke;
   return record;

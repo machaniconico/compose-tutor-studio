@@ -46,7 +46,7 @@ function masterMixProject(
     automationReadState: { globalEnabled: true, disabledTrackIds: [] },
     vcaGroups: [],
     sidechains: [],
-    trackFreezes: [],
+    trackFreezes: [], trackVersions: [], modulationRoutes: [],
     audioRouting: {
       outputs: [{
         sourceTrackId: 'track-deterministic-tone',

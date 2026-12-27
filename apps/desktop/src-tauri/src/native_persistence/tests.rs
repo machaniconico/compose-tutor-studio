@@ -10271,6 +10271,32 @@ fn p23_project_value(schema_version: u64, cutoff_values: &[Value]) -> Value {
 }
 
 #[test]
+fn modulation_requires_normalized_values_in_v13_through_v15() {
+    let mut project: Value = serde_json::from_str(include_str!(
+        "../../../../../packages/project-model/tests/fixtures/r3-2/base-v13.json"
+    ))
+    .unwrap();
+    for version in 13..=15 {
+        project["schemaVersion"] = json!(version);
+        if version == 14 {
+            for key in ["vcaGroups", "sidechains", "trackFreezes"] {
+                project[key] = json!([]);
+            }
+        }
+        if version == 15 {
+            project["trackVersions"] = json!([]);
+            project["modulationRoutes"] = json!([]);
+        }
+        project["tracks"][0]["clips"][0]["controlPoints"] = json!([
+            { "id": "cc1", "control": "modulation", "beat": 1, "value": 0.5 }
+        ]);
+        assert!(p20_accepts(&project), "v{version} must accept CC1 at 0.5");
+        project["tracks"][0]["clips"][0]["controlPoints"][0]["value"] = json!(64);
+        assert!(!p20_accepts(&project), "v{version} must reject CC1 at 64");
+    }
+}
+
+#[test]
 fn validate_project_v12_accepts_cutoff_target() {
     // 正の対照: cutoff レーンを持たない v12 も受理される(v12 自体が未対応で落ちているだけの場合を除く)。
     let mut plain = p20_v11_project_value(json!(0), json!(false));

@@ -343,6 +343,9 @@ export const MIGRATIONS: readonly Migration[] = Object.freeze([
   { from: 13, to: 14, migrate: project => ({
     ...project, schemaVersion: 14, vcaGroups: [], sidechains: [], trackFreezes: [],
   }) },
+  { from: 14, to: 15, migrate: project => ({
+    ...project, schemaVersion: 15, trackVersions: [], modulationRoutes: [],
+  }) },
 ]);
 
 export type ProjectMigrationErrorCode =
@@ -556,6 +559,11 @@ export function migrateProject(raw: Readonly<Record<string, unknown>>): Record<s
   assertNoPreV12CutoffAutomation(current, version);
   assertNoPreV13ControlPoints(current, version);
   assertNoPreV14Fields(current, version);
+  if (version < 15 && (Object.hasOwn(current, 'trackVersions') || Object.hasOwn(current, 'modulationRoutes')
+    || (Array.isArray(current.tracks) && current.tracks.some(track => Array.isArray(track?.clips)
+      && track.clips.some((clip: unknown) => clip && Object.hasOwn(clip, 'automationLanes')))))) {
+    throw new ProjectMigrationError('migration-failed', 'Version and modulation fields require schema version 15.');
+  }
 
   while (version < CURRENT_SCHEMA_VERSION) {
     const migration = MIGRATIONS.find((candidate) => candidate.from === version);

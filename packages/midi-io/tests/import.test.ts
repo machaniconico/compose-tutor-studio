@@ -58,7 +58,7 @@ describe('parseMidiFile', () => {
       audioTakeFolders: [],
       automationLanes: [],
       automationReadState: { globalEnabled: true, disabledTrackIds: [] },
-      vcaGroups: [], sidechains: [], trackFreezes: [],
+      vcaGroups: [], sidechains: [], trackFreezes: [], trackVersions: [], modulationRoutes: [],
       audioRouting: {
         outputs: [
           { sourceTrackId: 'lead', destination: { type: 'master' } },

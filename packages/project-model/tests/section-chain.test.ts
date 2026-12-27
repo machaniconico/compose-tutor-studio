@@ -178,3 +178,37 @@ it('remaps meter, tempo, automation and a spanning clip when shortening the song
   expect(result.tracks.find(t => t.id === track.id)?.clips[0]?.notes?.[0]?.startBeat).toBe(1);
   expect(validateProject(result).valid).toBe(true);
 });
+
+it.each([false, true])('gives repeated region lanes and points fresh IDs (alias=%s)', withAlias => {
+  const { project, track } = twoSectionProject();
+  const source = createMidiClip(track.id, 0, 2);
+  source.automationLanes = [{
+    id: 'region', bypassed: false, target: { type: 'track-volume', trackId: track.id },
+    points: [{ id: 'point', beat: 1, value: 0.5, interpolation: 'linear' }],
+  }];
+  track.clips.push(source);
+  if (withAlias) {
+    track.clips.push({
+      id: 'alias', trackId: track.id, type: 'midi', startBeat: 2, lengthBeats: 2,
+      loop: false, aliasOf: source.id,
+    });
+  }
+  expect(validateProject(project).valid).toBe(true);
+
+  const result = flattenSectionChainToProject(project, [{ ...step, sectionId: 'A', repeats: 2 }])!;
+  expect(result).not.toBeNull();
+  expect(validateProject(result).valid).toBe(true);
+  const clips = result.tracks.find(t => t.id === track.id)!.clips;
+  expect(clips.map(c => c.startBeat)).toEqual(withAlias ? [0, 2, 4, 6] : [0, 4]);
+  const ids = [source.id, 'alias', 'region', 'point'];
+  for (const clip of clips) {
+    expect(clip.aliasOf).toBeUndefined();
+    expect(clip.automationLanes).toMatchObject([{
+      target: { type: 'track-volume', trackId: track.id },
+      points: [{ beat: 1, value: 0.5, interpolation: 'linear' }],
+    }]);
+    const lane = clip.automationLanes![0]!;
+    ids.push(clip.id, lane.id, lane.points[0]!.id);
+  }
+  expect(new Set(ids).size).toBe(ids.length);
+});

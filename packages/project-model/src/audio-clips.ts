@@ -1,3 +1,4 @@
+import { cloneRegionLanes, REGION_SPLIT_MESSAGE, REGION_TRIM_MESSAGE } from './region-automation';
 import { collectReferencedAudioAssetIds } from './mixer';
 // Pure, immutable Audio Track / Clip mutations. Binary ownership stays outside
 // the project aggregate; this module only adopts already-verified ready asset
@@ -76,6 +77,8 @@ export type AudioClipMutationErrorCode =
   | 'duplicate-id'
   | 'id-factory-failed'
   | 'project-length-limit'
+  | 'region-automation-locked'
+  | 'split-region-automation'
   | 'looped-left-trim-unsupported'
   | 'looped-split-unsupported'
   | 'edited-loop-unsupported'
@@ -182,7 +185,7 @@ type InitialSourceRangeResult =
 const defaultIdFactory: AudioClipIdFactory = (kind) => makeId(kind);
 const BEAT_ROUNDING_FACTOR = 1_000_000_000_000;
 
-function cloneAudioWarp(clip: AudioClip): AudioClip['audioWarp'] {
+export function cloneAudioWarp(clip: Pick<AudioClip, 'audioWarp'>): AudioClip['audioWarp'] {
   return clip.audioWarp === undefined
     ? undefined
     : {
@@ -832,6 +835,9 @@ export function trimAudioClipLeft(
   return runMutation(project, () => {
     const context = findAudioContext(project, clipId);
     if (!('clip' in context)) return context;
+    if (context.clip.automationLanes?.length && startBeat > context.clip.startBeat) {
+      return failure('region-automation-locked', REGION_TRIM_MESSAGE);
+    }
     if (context.clip.loop) {
       return failure(
         'looped-left-trim-unsupported',
@@ -1295,6 +1301,7 @@ export function splitAudioClip(
   return runMutation(project, () => {
     const context = findAudioContext(project, clipId);
     if (!('clip' in context)) return context;
+    if (context.clip.automationLanes?.length) return failure('split-region-automation', REGION_SPLIT_MESSAGE);
     if (context.clip.loop) {
       return failure(
         'looped-split-unsupported',
@@ -1487,6 +1494,7 @@ export function duplicateAudioClip(
     const duplicate: AudioClip = {
       ...context.clip,
       id: duplicateId,
+      ...(context.clip.automationLanes ? { automationLanes: cloneRegionLanes(context.clip.automationLanes, context.track.id) } : {}),
       startBeat: options.startBeat,
       ...(context.clip.audioWarp !== undefined ? { audioWarp: cloneAudioWarp(context.clip) } : {}),
     };

@@ -204,13 +204,19 @@ function serializePortableProject(
 
 /** Compare the source bytes using the canonical key order of that build. */
 function serializeLegacyPortableProject(project: Project, version: number): string | null {
-  if (version < 10 || version > 13 || project.vcaGroups.length || project.sidechains.length
-    || project.trackFreezes.length) return null;
+  if (version < 10 || version > 14 || project.trackVersions.length || project.modulationRoutes.length
+    || project.tracks.some(track => track.clips.some(clip => Object.hasOwn(clip, 'automationLanes')))) return null;
   // The size limit applies to the original bytes, before migration adds fields.
-  const current = JSON.parse(serializePortableProject(project, Number.MAX_SAFE_INTEGER)) as Record<string, unknown>;
-  delete current.vcaGroups;
-  delete current.sidechains;
-  delete current.trackFreezes;
+  // decodeProjectJson has already validated and rebuilt nested objects in source order.
+  const current: Record<string, unknown> = { ...project };
+  delete current.trackVersions;
+  delete current.modulationRoutes;
+  if (version < 14) {
+    if (project.vcaGroups.length || project.sidechains.length || project.trackFreezes.length) return null;
+    delete current.vcaGroups;
+    delete current.sidechains;
+    delete current.trackFreezes;
+  }
   if (version === 10) {
     if (project.swing !== 0 || project.hiHatChoke !== false) return null;
     delete current.swing;
@@ -575,6 +581,7 @@ export async function decodePortableProjectBundle(
     );
   }
   const normalizedProject = canonicalProject(decodedProject.project);
+  const expectedAssets = distinctReadyAssets(normalizedProject);
   if (decodedProject.migrated) {
     if (serializeLegacyPortableProject(normalizedProject, decodedProject.sourceSchemaVersion) !== projectText) {
       throw new PortableProjectBundleError('non-canonical');
@@ -582,7 +589,7 @@ export async function decodePortableProjectBundle(
   } else if (serializePortableProject(normalizedProject) !== projectText) {
     throw new PortableProjectBundleError('non-canonical');
   }
-  const expectedAssets = distinctReadyAssets(normalizedProject);
+
   if (JSON.stringify(expectedAssets) !== JSON.stringify(manifest.assets)) {
     throw new PortableProjectBundleError('invalid-manifest');
   }

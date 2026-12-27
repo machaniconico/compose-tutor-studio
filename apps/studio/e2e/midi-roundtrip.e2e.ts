@@ -71,7 +71,7 @@ function sourceProject(): Project {
     automationReadState: { globalEnabled: true, disabledTrackIds: [] },
     vcaGroups: [],
     sidechains: [],
-    trackFreezes: [],
+    trackFreezes: [], trackVersions: [], modulationRoutes: [],
     audioRouting: {
       outputs: [
         { sourceTrackId: 'source-drums', destination: { type: 'master' } },

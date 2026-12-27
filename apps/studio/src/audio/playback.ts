@@ -1,3 +1,4 @@
+import { samePlaybackClips } from './playbackClips';
 import { prepareAutomatedReverb } from './effects';
 import { hasInsertAutomation, masterControls } from './automation';
 // Store <-> audio engine bridge.
@@ -2826,7 +2827,7 @@ const SCHEDULE_PROJECT_FIELDS = [
  */
 export function hasScheduleContentChanged(previous: Project, next: Project): boolean {
   if (previous === next) return false;
-  if (SCHEDULE_PROJECT_FIELDS.some((key) => previous[key] !== next[key])) return true;
+  if (SCHEDULE_PROJECT_FIELDS.some((key) => previous[key] !== next[key] && JSON.stringify(previous[key]) !== JSON.stringify(next[key]))) return true;
   if (previous.tracks.length !== next.tracks.length) return true;
   return next.tracks.some((track, index) => {
     const prior = previous.tracks[index];
@@ -2835,7 +2836,7 @@ export function hasScheduleContentChanged(previous: Project, next: Project): boo
       || prior.type !== track.type
       || prior.role !== track.role
       || prior.instrument?.preset !== track.instrument?.preset
-      || prior.clips !== track.clips;
+      || !samePlaybackClips(prior.clips, track.clips);
   });
 }
 

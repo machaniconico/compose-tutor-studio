@@ -64,7 +64,7 @@ function migrateArchivedCorpusProjectJson(projectJson: string): string {
   if (
     project.schemaVersion !== LEGACY_MIGRATION_VERSION - 1
     || LEGACY_MIGRATION_VERSION !== 5
-    || CURRENT_SCHEMA_VERSION !== 14
+    || CURRENT_SCHEMA_VERSION !== 15
     || Object.prototype.hasOwnProperty.call(project, 'audioTakeFolders')
   ) {
     throw new Error('archived legacy corpus is not an unmigrated schema-v4 project');
@@ -103,7 +103,7 @@ function migrateArchivedCorpusProjectJson(projectJson: string): string {
       migratedEntries.push(['swing', 0], ['hiHatChoke', false]);
     }
     if (entry[0] === 'audioRouting') {
-      migratedEntries.push(['vcaGroups', []], ['sidechains', []], ['trackFreezes', []]);
+      migratedEntries.push(['vcaGroups', []], ['sidechains', []], ['trackFreezes', []], ['trackVersions', []], ['modulationRoutes', []]);
     }
     if (entry[0] === 'audioAssets') {
       migratedEntries.push(['audioTakeFolders', []]);

@@ -86,7 +86,7 @@ describe('Batch 3 track management verification gate', () => {
   it.each(['string', 'events'] as const)('rejects only the invalid %s candidate at the codec and store', (kind) => {
     const before = useStore.getState();
     const json = serializeProject(before.project);
-    expect(decodeProjectJson(json)).toMatchObject({ ok: true, sourceSchemaVersion: 14, migrated: false });
+    expect(decodeProjectJson(json)).toMatchObject({ ok: true, sourceSchemaVersion: 15, migrated: false });
 
     const candidate = structuredClone(before.project);
     const issue = kind === 'string'

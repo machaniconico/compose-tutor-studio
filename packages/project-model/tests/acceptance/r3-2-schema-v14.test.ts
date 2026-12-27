@@ -42,6 +42,8 @@ const GOLDEN = join(import.meta.dirname, '..', 'golden');
 const text = (...parts: string[]): string => readFileSync(join(FIXTURES, ...parts), 'utf8').trimEnd();
 const json = (...parts: string[]): Json => JSON.parse(text(...parts));
 const base = (): Json => json('base-v14.json');
+const currentBaseText = () => text('base-v14.json').replace('"schemaVersion":14', '"schemaVersion":15')
+  .replace('"trackFreezes":[]', '"trackFreezes":[],"trackVersions":[],"modulationRoutes":[]');
 const baseV13 = (): Json => json('base-v13.json');
 
 const manifest: { cases: { file: string; expect: 'accept' | 'reject'; tsPath?: string }[] } =
@@ -92,10 +94,10 @@ function encoded(project: Project): string {
 
 const m1 = (v13: Json): Json => ({
   ...v13,
-  schemaVersion: 14,
+  schemaVersion: 15,
   vcaGroups: [],
   sidechains: [],
-  trackFreezes: [],
+  trackFreezes: [], trackVersions: [], modulationRoutes: [],
 });
 
 const track = (project: Json, id: string): Json => project.tracks.find((t: Json) => t.id === id);
@@ -202,10 +204,10 @@ function loaded(): Json {
 const laneIds = (project: Project): string[] => project.automationLanes.map((l) => l.id);
 
 describe('R3-2 schema v14: version and migration', () => {
-  it('R3-2-AC-01 new projects are v14 with empty mixer arrays and no sampler', () => {
-    expect(CURRENT_SCHEMA_VERSION).toBe(14);
+  it('R3-2-AC-01 new projects are v15 with empty mixer arrays and no sampler', () => {
+    expect(CURRENT_SCHEMA_VERSION).toBe(15);
     for (const project of [createEmptyProject(), createDefaultProject()] as Json[]) {
-      expect(project.schemaVersion).toBe(14);
+      expect(project.schemaVersion).toBe(15);
       expect(project.vcaGroups).toEqual([]);
       expect(project.sidechains).toEqual([]);
       expect(project.trackFreezes).toEqual([]);
@@ -219,7 +221,7 @@ describe('R3-2 schema v14: version and migration', () => {
       'id', 'schemaVersion', 'swing', 'hiHatChoke', 'title', 'bpm', 'timeSignature', 'key', 'scale',
       'lengthBars', 'lengthBeats', 'tempoMap', 'timeSignatureMap', 'audioAssets', 'audioTakeFolders',
       'automationLanes', 'automationReadState', 'audioRouting', 'vcaGroups', 'sidechains',
-      'trackFreezes', 'tracks', 'chordTrack', 'sections', 'createdAt', 'updatedAt',
+      'trackFreezes', 'trackVersions', 'modulationRoutes', 'tracks', 'chordTrack', 'sections', 'createdAt', 'updatedAt',
     ]);
   });
 
@@ -237,11 +239,11 @@ describe('R3-2 schema v14: version and migration', () => {
     }));
   });
 
-  it('R3-2-AC-04 v13 migrates to the exact v14 base without touching the input', () => {
+  it('R3-2-AC-04 v13 migrates to the exact v15 base without touching the input', () => {
     const input = baseV13();
     const snapshot = structuredClone(input);
     const migrated = migrateProject(input);
-    expect(migrated).toEqual(base());
+    expect(migrated).toEqual(m1(base()));
     expect(migrated).not.toBe(input);
     expect(input).toEqual(snapshot);
   });
@@ -255,7 +257,7 @@ describe('R3-2 schema v14: version and migration', () => {
       expect(result.ok).toBe(true);
       if (!result.ok) return;
       current = encoded(result.project);
-      expect(current).toBe(text('base-v14.json'));
+      expect(current).toBe(currentBaseText());
     }
   });
 
@@ -284,13 +286,13 @@ describe('R3-2 schema v14: version and migration', () => {
     }
   });
 
-  it('R3-2-AC-07 legacy v1, v2 and v10 projects load as v14', () => {
+  it('R3-2-AC-07 legacy v1, v2 and v10 projects load as v15', () => {
     for (const version of [1, 2, 10]) {
       const result = decodeProject(json('migration', `v${version}.json`));
       expect(result.ok).toBe(true);
       if (!result.ok) continue;
       expect(result.migrated).toBe(true);
-      expect(result.project).toEqual(json('migration', `expected-v14-from-v${version}.json`));
+      expect(result.project).toEqual(m1(json('migration', `expected-v14-from-v${version}.json`)));
     }
     for (const name of [
       'v1-legacy', 'v2-legacy', 'v10-automation-routing', 'v10-drum-loop-alias', 'v10-tempo-meter-map',
@@ -300,7 +302,7 @@ describe('R3-2 schema v14: version and migration', () => {
       if (!result.ok) continue;
       expect(result.migrated, name).toBe(true);
       expect(result.project, name).toMatchObject({
-        schemaVersion: 14, vcaGroups: [], sidechains: [], trackFreezes: [],
+        schemaVersion: 15, vcaGroups: [], sidechains: [], trackFreezes: [],
       });
     }
   });
@@ -344,7 +346,7 @@ describe('R3-2 schema v14: version and migration', () => {
   });
 
   it('R3-2-AC-10 future and malformed schema versions are told apart', () => {
-    for (const version of [15, 99]) {
+    for (const version of [16, 99]) {
       const input = { ...base(), schemaVersion: version };
       expect(() => migrateProject(input)).toThrow(ProjectMigrationError);
       const result = decodeProject(input);
@@ -654,7 +656,7 @@ describe('R3-2 automation targets', () => {
     const lanes = JSON.parse(encoded(project)).automationLanes;
     expect(JSON.stringify(lanes)).toBe(JSON.stringify(baseV13().automationLanes));
     expect(Object.keys(lanes[0].target)).toEqual(['type', 'trackId']);
-    expect(encoded(project)).toBe(text('base-v14.json'));
+    expect(encoded(project)).toBe(currentBaseText());
   });
 
   it('R3-2-AC-34 keeps the v13 target type lists', () => {
