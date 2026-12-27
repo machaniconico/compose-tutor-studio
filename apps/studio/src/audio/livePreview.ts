@@ -365,13 +365,14 @@ export function previewSampler(project: Project, sampler: TrackSampler, pitches:
   return shared().sample(project, sampler, pitches, seconds);
 }
 
-export function previewNote(instrument: InstrumentConfig | undefined, pitch: number, track?: Track): void {
-  if (track?.sampler) {
-    run(previewSampler(useStore.getState().project, track.sampler, [pitch]));
-    return;
-  }
+/** Start a note preview and let callers observe failures if they need to report them. */
+export function previewNote(instrument: InstrumentConfig | undefined, pitch: number, track?: Track): Promise<void> | void {
   if (!canPreview()) return;
-  run(shared().play(instrument, [pitch], NOTE_PREVIEW_SECONDS, false));
+  const playback = track?.sampler
+    ? previewSampler(useStore.getState().project, track.sampler, [pitch])
+    : shared().play(instrument, [pitch], NOTE_PREVIEW_SECONDS, false);
+  run(playback);
+  return playback;
 }
 
 /** Play one chord exactly as playback realizes it. Returns false when refused or silent. */

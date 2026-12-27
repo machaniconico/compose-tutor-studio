@@ -28,6 +28,7 @@ import {
   focusTrackSelectionControl,
   isLearningTrack,
 } from './trackPresentation';
+import { PresetBrowserPopover } from '../presets/PresetBrowserPopover';
 import { audioAssetPresentationStatus } from '../audioTrack/audioAssetPresentation';
 
 function playbackStoppedNotice(stopped: boolean): string {
@@ -307,6 +308,8 @@ function TrackInspectorForm({
         </label>
       ) : null}
 
+      <PresetBrowserControl key={`preset-browser:${activation}`} track={track} />
+
       {canEditSynth ? (
         <details className="track-inspector__macros">
           <summary>かんたん音色調整</summary>
@@ -433,6 +436,34 @@ function TrackInspectorForm({
         <DeleteTrackDialog track={track} onClose={() => setDeleteOpen(false)} />
       ) : null}
     </section>
+  );
+}
+
+function PresetBrowserControl({ track }: Readonly<{ track: Track }>) {
+  const [open, setOpen] = useState(false);
+  const id = useId();
+  const trigger = useRef<HTMLButtonElement>(null);
+
+  return (
+    <div className="preset-browser-control" onKeyDown={(event) => {
+      if (!open || event.key !== 'Escape' || event.nativeEvent.isComposing) return;
+      event.preventDefault();
+      event.stopPropagation();
+      setOpen(false);
+      trigger.current?.focus();
+    }}>
+      <button
+        ref={trigger}
+        type="button"
+        className="mini-btn"
+        aria-expanded={open}
+        aria-controls={open ? id : undefined}
+        onClick={() => setOpen(!open)}
+      >
+        プリセットブラウザ
+      </button>
+      {open && <PresetBrowserPopover id={id} track={track} />}
+    </div>
   );
 }
 

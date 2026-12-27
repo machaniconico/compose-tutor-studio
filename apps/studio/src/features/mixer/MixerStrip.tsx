@@ -186,17 +186,21 @@ const loadSpectrumMeterPanel: DeferredFeatureLoader<SpectrumMeterPanelProps> = (
 const SPECTRUM_FRAME_MS = 60;
 
 /** Poll the master analyser only while `active`; otherwise keep the last frame. */
-function useMasterSpectrum(active: boolean): MasterSpectrumSnapshot {
-  const [snapshot, setSnapshot] = useState(SILENT_SPECTRUM);
+function useMasterSpectrum(active: boolean): MasterSpectrumSnapshot & { deltaMs: number } {
+  const [snapshot, setSnapshot] = useState({ ...SILENT_SPECTRUM, deltaMs: 0 });
 
   useEffect(() => {
     if (!active || typeof window.requestAnimationFrame !== 'function') return;
     let raf = 0;
-    let last = -Infinity;
+    let last: number | null = null;
     const tick = (now: number) => {
-      if (now - last >= SPECTRUM_FRAME_MS) {
+      const elapsed = last === null ? SPECTRUM_FRAME_MS : now - last;
+      if (elapsed >= SPECTRUM_FRAME_MS) {
         last = now;
-        setSnapshot(readMasterSpectrumSnapshot());
+        const frame = readMasterSpectrumSnapshot();
+        // A delayed animation frame (e.g. a background tab) cannot represent the entire gap.
+        const deltaMs = frame === SILENT_SPECTRUM ? 0 : Math.min(elapsed, 2 * SPECTRUM_FRAME_MS);
+        setSnapshot({ ...frame, deltaMs });
       }
       raf = window.requestAnimationFrame(tick);
     };
@@ -208,9 +212,15 @@ function useMasterSpectrum(active: boolean): MasterSpectrumSnapshot {
 }
 
 // 計測値の更新でミキサー全体が再描画されないように、フックはこの子に閉じ込める。
-function MasterSpectrum({ expanded }: { expanded: boolean }) {
+function MasterSpectrum({ visible }: { visible: boolean }) {
   const playing = useStore((s) => s.transport.phase !== 'stopped');
-  const snapshot = useMasterSpectrum(expanded && playing);
+  const snapshot = useMasterSpectrum(visible && playing);
+  const [hasOpened, setHasOpened] = useState(visible);
+  useEffect(() => {
+    if (visible) setHasOpened(true);
+  }, [visible]);
+
+  if (!visible && !hasOpened) return null;
   return (
     <DeferredFeature
       load={loadSpectrumMeterPanel}
@@ -254,6 +264,7 @@ export function MixerStrip(props: MixerStripProps = {}) {
   const contentRef = useRef<HTMLDivElement | null>(null);
   const [expanded, setExpanded] = useState(shouldStartWithExpandedMixer);
   const spectrumId = useId();
+  const activationId = useStore((s) => s.saveState.activationId);
   const spectrumOpen = useStore((s) => s.editor.spectrumOpen);
   const setSpectrumOpen = useStore((s) => s.setSpectrumOpen);
   const expandRequest = useStore((s) => s.editor.mixerExpandedRequest);
@@ -433,7 +444,7 @@ export function MixerStrip(props: MixerStripProps = {}) {
           data-quick-target="spectrum-meter"
           hidden={!spectrumOpen}
         >
-          {spectrumOpen ? <MasterSpectrum expanded={expanded} /> : null}
+          <MasterSpectrum key={activationId} visible={spectrumOpen && expanded} />
         </div>
       </div>
     </section>

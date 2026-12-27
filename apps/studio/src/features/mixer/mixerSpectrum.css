@@ -85,8 +85,55 @@
     color: var(--text-dim);
   }
 
+  .mastering-meter {
+    display: grid;
+    gap: var(--sp-2);
+    padding-block: var(--sp-2);
+    border-top: 1px solid var(--border-strong);
+    font-size: var(--fs-sm);
+  }
+
+  .mastering-meter :is(h3, dl, p) {
+    margin: 0;
+  }
+
+  .mastering-meter h3 {
+    font-size: inherit;
+  }
+
+  .mastering-meter__readings {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: var(--sp-1) var(--sp-2);
+    align-items: baseline;
+  }
+
+  .mastering-meter__readings dd {
+    margin: 0;
+    text-align: end;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .mastering-meter label {
+    display: grid;
+    gap: var(--sp-1);
+  }
+
+  .mastering-meter select {
+    width: 100%;
+  }
+
+  .mastering-meter :is(small, .mastering-meter__target) {
+    color: var(--text-dim);
+  }
+
+  .mastering-meter button {
+    justify-self: start;
+  }
+
   @media (pointer: coarse) {
-    .mixer-strip__spectrum-toggle {
+    .mixer-strip__spectrum-toggle,
+    .mastering-meter :is(button, select) {
       min-height: 44px;
     }
   }

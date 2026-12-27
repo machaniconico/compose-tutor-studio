@@ -1,0 +1,70 @@
+@layer components {
+  .preset-browser-control,
+  .preset-browser,
+  .preset-browser label {
+    display: grid;
+    gap: var(--sp-2);
+    min-width: 0;
+  }
+
+  .preset-browser-control > button {
+    justify-self: start;
+  }
+
+  .preset-browser {
+    padding: var(--sp-3);
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius-sm);
+    background: var(--bg-panel-2);
+    font-size: var(--fs-sm);
+    overflow-wrap: anywhere;
+  }
+
+  .preset-browser input {
+    min-width: 0;
+    width: 100%;
+  }
+
+  .preset-browser p {
+    margin: 0;
+  }
+
+  .preset-browser__categories,
+  .preset-browser__actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--sp-2);
+  }
+
+  .preset-browser__categories button[aria-pressed='true'] {
+    border-color: var(--accent);
+    font-weight: 700;
+  }
+
+  .preset-browser__results {
+    display: grid;
+    max-block-size: min(19rem, 38vh);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    margin: 0;
+    padding: var(--sp-1);
+    list-style: none;
+    border-block: 1px solid var(--border-strong);
+  }
+
+  .preset-browser__results li {
+    display: grid;
+    gap: var(--sp-1);
+    padding-block: var(--sp-2);
+  }
+
+  .preset-browser__results li + li {
+    border-top: 1px solid var(--border-strong);
+  }
+
+  @media (pointer: coarse) {
+    .preset-browser-control :is(button, input) {
+      min-height: 44px;
+    }
+  }
+}

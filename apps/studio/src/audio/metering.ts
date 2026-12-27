@@ -83,3 +83,147 @@ export function measureRealtimeMeter(samples: ArrayLike<number>): RealtimeMeterR
     clipping: peak >= 0.999,
   };
 }
+
+export const MASTERING_TARGETS = {
+  streaming: { label: '配信向け', lufs: -14.0, peakDbTp: -1.0 },
+  club: { label: 'クラブ・ダンス', lufs: -9.0, peakDbTp: -1.0 },
+  broadcast: { label: '放送・映像', lufs: -23.0, peakDbTp: -1.0 },
+} as const;
+
+export type MasteringTargetId = keyof typeof MASTERING_TARGETS;
+
+export type MasteringMeterReading = Readonly<{
+  shortTermLufs: number | null;
+  integratedLufs: number | null;
+  peakHoldDb: number | null;
+  crestFactorDb: number | null;
+}>;
+
+type EnergyFrame = Readonly<{ power: number; durationMs: number }>;
+
+export type MasteringMeterState = MasteringMeterReading & Readonly<{
+  window: readonly EnergyFrame[];
+  integrated: EnergyFrame;
+}>;
+
+const SHORT_TERM_MS = 3_000;
+const MAX_SHORT_TERM_BUCKETS = 320;
+const LUFS_OFFSET = -0.691;
+const ABSOLUTE_GATE_POWER = 10 ** ((-70 - LUFS_OFFSET) / 10);
+
+function powerToLufs(power: number): number | null {
+  return power > 0 ? 10 * Math.log10(power) + LUFS_OFFSET : null;
+}
+
+function combineEnergy(older: EnergyFrame, newer: EnergyFrame): EnergyFrame {
+  const durationMs = older.durationMs + newer.durationMs;
+  return {
+    durationMs,
+    power: older.power + (newer.power - older.power) * (newer.durationMs / durationMs),
+  };
+}
+
+export function createMasteringMeterState(): MasteringMeterState {
+  return {
+    shortTermLufs: null,
+    integratedLufs: null,
+    peakHoldDb: null,
+    crestFactorDb: null,
+    window: [],
+    integrated: { power: 0, durationMs: 0 },
+  };
+}
+
+/** Approximate loudness from PCM snapshots, weighting frame power by elapsed audio time. */
+export function updateMasteringMeter(
+  state: MasteringMeterState,
+  samples: ArrayLike<number>,
+  deltaMs: number,
+): MasteringMeterState {
+  if (!Number.isFinite(deltaMs) || deltaMs <= 0) return state;
+
+  let power = 0;
+  let count = 0;
+  let peak = 0;
+  for (let i = 0; i < samples.length; i += 1) {
+    const sample = samples[i] ?? NaN;
+    const square = sample * sample;
+    if (!Number.isFinite(square)) continue;
+    count += 1;
+    power += (square - power) / count;
+    peak = Math.max(peak, Math.abs(sample));
+  }
+  if (count === 0) return state;
+
+  const frame = { power, durationMs: deltaMs };
+  const integrated = power >= ABSOLUTE_GATE_POWER
+    ? combineEnergy(state.integrated, frame)
+    : state.integrated;
+
+  const frames = [...state.window];
+  const last = frames.at(-1);
+  if (last?.power === frame.power) {
+    // A constant-power run can be trimmed at any point without losing resolution.
+    frames[frames.length - 1] = { power, durationMs: last.durationMs + deltaMs };
+  } else {
+    frames.push(frame);
+  }
+
+  // Keep the newest 3 seconds, retaining a proportional share of the oldest bucket's energy.
+  let remaining = SHORT_TERM_MS;
+  const window: EnergyFrame[] = [];
+  for (let i = frames.length - 1; i >= 0 && remaining > 0; i -= 1) {
+    const previous = frames[i]!;
+    const durationMs = Math.min(previous.durationMs, remaining);
+    window.push(durationMs === previous.durationMs ? previous : { power: previous.power, durationMs });
+    remaining -= durationMs;
+  }
+  window.reverse();
+  if (window.length > MAX_SHORT_TERM_BUCKETS) {
+    // Preserve silence boundaries when possible. The oldest pair wins ties and is the fallback.
+    let mergeAt = 0;
+    let shortest = Infinity;
+    for (let i = 0; i < window.length - 1; i += 1) {
+      const older = window[i]!;
+      const newer = window[i + 1]!;
+      if ((older.power === 0) !== (newer.power === 0)) continue;
+      const duration = older.durationMs + newer.durationMs;
+      if (duration < shortest) {
+        shortest = duration;
+        mergeAt = i;
+      }
+    }
+    window.splice(mergeAt, 2, combineEnergy(window[mergeAt]!, window[mergeAt + 1]!));
+  }
+  const shortTerm = window.reduce(combineEnergy);
+  const peakDb = peak > 0 ? 20 * Math.log10(peak) : null;
+  return {
+    window,
+    integrated,
+    shortTermLufs: powerToLufs(shortTerm.power),
+    integratedLufs: powerToLufs(integrated.power),
+    peakHoldDb: peakDb === null ? state.peakHoldDb : Math.max(peakDb, state.peakHoldDb ?? peakDb),
+    crestFactorDb: peakDb === null || power === 0 ? null : peakDb - 10 * Math.log10(power),
+  };
+}
+
+export function evaluateMasteringTarget(
+  reading: Pick<MasteringMeterReading, 'integratedLufs' | 'peakHoldDb'>,
+  targetId: MasteringTargetId,
+): Readonly<{ deltaLufs: number | null; peakExceeded: boolean; advice: string }> {
+  const target = MASTERING_TARGETS[targetId];
+  const deltaLufs = reading.integratedLufs === null ? null : reading.integratedLufs - target.lufs;
+  const peakExceeded = reading.peakHoldDb !== null && reading.peakHoldDb > target.peakDbTp;
+  if (peakExceeded) return { deltaLufs, peakExceeded, advice: '音割れに注意。マスター音量を下げて、もう一度計測しましょう。' };
+  if (deltaLufs === null) return { deltaLufs, peakExceeded, advice: '曲を再生すると、目標と音量を比べられます。' };
+  if (Math.abs(deltaLufs) <= 1.5) {
+    return { deltaLufs, peakExceeded, advice: '目標に近い適正な音量です。' };
+  }
+  return {
+    deltaLufs,
+    peakExceeded,
+    advice: deltaLufs > 0
+      ? '目標より音が大きめです。マスター音量を少し下げてみましょう。'
+      : '目標より音が小さめです。ピークに余裕があれば、マスター音量を少し上げてみましょう。',
+  };
+}
