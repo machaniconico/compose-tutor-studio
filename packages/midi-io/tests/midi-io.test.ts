@@ -345,7 +345,7 @@ describe('exportProjectToMidi', () => {
     audioTakeFolders: [],
     automationLanes: [],
     automationReadState: { globalEnabled: true, disabledTrackIds: [] },
-    vcaGroups: [], sidechains: [], trackFreezes: [], trackVersions: [], modulationRoutes: [],
+    vcaGroups: [], sidechains: [], trackFreezes: [], trackVersions: [], modulationRoutes: [], midiTakeFolders: [], expressionMaps: [], liveLoopGrid: { scenes: [], cells: [], defaultLaunchQuantize: 'bar' },
     audioRouting: {
       outputs: [{ sourceTrackId: 'track-1', destination: { type: 'master' } }],
       sends: [],

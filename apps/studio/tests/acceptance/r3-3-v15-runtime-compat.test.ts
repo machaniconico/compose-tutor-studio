@@ -28,7 +28,7 @@ const asProject = (p: unknown) => p as Project;
 
 function accept(value: Wire): Project {
   const result = decodeProject(value);
-  expect(result).toMatchObject({ ok: true, project: { schemaVersion: 15 } });
+  expect(result).toMatchObject({ ok: true, project: { schemaVersion: 16 } });
   if (!result.ok) throw new Error('valid v15 fixture failed to decode');
   return result.project;
 }
@@ -78,7 +78,10 @@ it('v15_metadata_preserves_v14_schedule_wav_and_midi', async () => {
   for (const resolved of [false, true]) {
     const { legacy, pcm } = pcmFixture(resolved);
     const before = accept(legacy);
-    expect(before).toEqual(expectedV15(legacy));
+    expect(before).toEqual({
+      ...expectedV15(legacy), schemaVersion: 16, midiTakeFolders: [], expressionMaps: [],
+      liveLoopGrid: { scenes: [], cells: [], defaultLaunchQuantize: 'bar' },
+    });
     const after = accept(inactive(meaningfulV15(structuredClone(legacy))));
     expect(buildScheduleEvents(before).length).toBeGreaterThanOrEqual(2);
     expect(buildScheduleEvents(after)).toEqual(buildScheduleEvents(before));
@@ -279,7 +282,7 @@ it('studio_gc_protects_snapshot_assets_in_retained_evidence', async () => {
       ? { ...p, tracks: p.tracks.map((t: Wire) => t.id === INST
         ? { ...t, clips: [{ ...t.clips[0], automationLanes: [] }] } : t) }
       : meaningfulV15(fixture('r3-2/base-v14.json'));
-    if (kind === 'future') suspect.schemaVersion = 16;
+    if (kind === 'future') suspect.schemaVersion = 17;
     if (kind === 'dangling') snapshotAudio(suspect).audioAssetId = 'missing';
     vi.spyOn(repository, 'inspectRetainedSnapshots').mockResolvedValue({
       complete: true, problems: [], snapshots: [

@@ -229,7 +229,7 @@ fn stored_payload(path: &Path, write_id: &str) -> Vec<u8> {
 
 #[test]
 fn r3_2_ac_58_schema_version_constants() {
-    assert_eq!(PROJECT_SCHEMA_VERSION, 15);
+    assert_eq!(PROJECT_SCHEMA_VERSION, 16);
     assert_eq!(MIN_PROJECT_SCHEMA_VERSION, 1);
     assert_eq!(DATABASE_SCHEMA_VERSION, 2);
     assert_eq!(LEGACY_MIGRATION_VERSION, 5);
@@ -294,7 +294,7 @@ fn r3_2_ac_62_invalid_input_or_target_is_not_migrated() {
     let mut invalid = corpus_value("base-v13.json");
     invalid["tracks"][0]["pan"] = json!(2);
     assert!(migrate_project_for_legacy_proof(invalid, 14).is_none());
-    assert!(migrate_project_for_legacy_proof(corpus_value("base-v13.json"), 16).is_none());
+    assert!(migrate_project_for_legacy_proof(corpus_value("base-v13.json"), 17).is_none());
     assert!(migrate_project_for_legacy_proof(corpus_value("base-v14.json"), 14).is_none());
 }
 
@@ -349,7 +349,7 @@ fn r3_2_ac_64_older_versions_remain_accepted() {
 #[test]
 fn r3_2_ac_65_future_version_is_unsupported() {
     let mut future = corpus_value("base-v14.json");
-    future["schemaVersion"] = json!(16);
+    future["schemaVersion"] = json!(17);
     assert!(matches!(
         canonical_project_for_validation(future.clone()),
         Err(GenerationIssue::Unsupported)
@@ -392,7 +392,7 @@ fn r3_2_ac_66_audio_checksums_collected_for_v14_only() {
     assert!(reachable.contains(&"a".repeat(64)));
 
     let mut future = corpus_value("base-v14.json");
-    future["schemaVersion"] = json!(16);
+    future["schemaVersion"] = json!(17);
     let bytes = serde_json::to_vec(&future).expect("json");
     assert!(collect_project_audio_checksums(&bytes, &mut HashSet::new()).is_none());
 }
@@ -521,7 +521,7 @@ fn r3_2_ac_69_project_file_validation_accepts_v14_and_rejects_v16() {
     assert!(validate_file_bytes(FileFormat::Project, v14.trim_end().as_bytes()).is_ok());
 
     let mut future = corpus_value("base-v14.json");
-    future["schemaVersion"] = json!(16);
+    future["schemaVersion"] = json!(17);
     let bytes = serde_json::to_vec(&future).expect("json");
     assert!(validate_file_bytes(FileFormat::Project, &bytes).is_err());
 

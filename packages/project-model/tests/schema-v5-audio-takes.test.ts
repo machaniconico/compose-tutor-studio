@@ -113,6 +113,9 @@ function schemaV4Record(project: Project): Record<string, unknown> {
   Reflect.deleteProperty(legacy, 'trackFreezes');
   Reflect.deleteProperty(legacy, 'trackVersions');
   Reflect.deleteProperty(legacy, 'modulationRoutes');
+  Reflect.deleteProperty(legacy, 'midiTakeFolders');
+  Reflect.deleteProperty(legacy, 'expressionMaps');
+  Reflect.deleteProperty(legacy, 'liveLoopGrid');
   delete legacy.swing;
   delete legacy.hiHatChoke;
   delete legacy.audioTakeFolders;
@@ -180,7 +183,7 @@ describe('schema-v5 Audio take folders', () => {
     expect(first).toEqual({
       ...legacy,
       schemaVersion: CURRENT_SCHEMA_VERSION,
-      vcaGroups: [], sidechains: [], trackFreezes: [], trackVersions: [], modulationRoutes: [],
+      vcaGroups: [], sidechains: [], trackFreezes: [], trackVersions: [], modulationRoutes: [], midiTakeFolders: [], expressionMaps: [], liveLoopGrid: { scenes: [], cells: [], defaultLaunchQuantize: 'bar' },
       swing: 0,
       hiHatChoke: false,
       audioTakeFolders: [],

@@ -69,6 +69,22 @@ export function collectProjectEntityIds(project: Project): Set<string> {
       collectClips(version.clips);
     }
   }
+  for (const map of project.expressionMaps) {
+    ids.add(map.id);
+    for (const a of map.articulations) ids.add(a.id);
+  }
+  for (const scene of project.liveLoopGrid.scenes) ids.add(scene.id);
+  for (const f of project.midiTakeFolders) {
+    ids.add(f.id);
+    for (const s of f.compSegments) ids.add(s.id);
+  }
+  for (const item of [...project.liveLoopGrid.cells, ...project.midiTakeFolders.flatMap(f => f.takes)]) {
+    ids.add(item.id);
+    if ('notes' in item) {
+      for (const n of item.notes) ids.add(n.id);
+      for (const c of item.controlEvents ?? []) ids.add(c.id);
+    } else if ('drumEvents' in item) for (const h of item.drumEvents) ids.add(h.id);
+  }
   for (const route of project.modulationRoutes) ids.add(route.id);
   for (const chord of project.chordTrack) ids.add(chord.id);
   for (const section of project.sections) ids.add(section.id);

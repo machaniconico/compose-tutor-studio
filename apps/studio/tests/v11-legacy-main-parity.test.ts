@@ -168,6 +168,9 @@ function corpusProject(index: number): string {
   delete project.trackFreezes;
   delete project.trackVersions;
   delete project.modulationRoutes;
+  delete project.midiTakeFolders;
+  delete project.expressionMaps;
+  delete project.liveLoopGrid;
   delete project.swing;
   delete project.hiHatChoke;
   project.schemaVersion = 10;

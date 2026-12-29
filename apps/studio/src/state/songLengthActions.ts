@@ -188,6 +188,8 @@ const BLOCKER_KIND_LABEL: Record<SongLengthBlockerKind, string> = {
   note: '音符またはドラムの音',
   'note-overrun': '曲の終わりをまたぐ長い音符',
   'audio-take-folder': '録音テイク',
+  'midi-take-folder': 'MIDIテイク',
+  'live-loop-cell': 'ライブループのセル',
   'automation-point': 'オートメーションの点',
   'tempo-event': 'テンポの変化',
   'time-signature-event': '拍子の変化',

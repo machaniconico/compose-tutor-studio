@@ -62,7 +62,7 @@ function projectWithAsset(asset: ReadyAudioAsset): Project {
   return {
     id: 'audio-project',
     schemaVersion: CURRENT_SCHEMA_VERSION,
-    vcaGroups: [], sidechains: [], trackFreezes: [], trackVersions: [], modulationRoutes: [],
+    vcaGroups: [], sidechains: [], trackFreezes: [], trackVersions: [], modulationRoutes: [], midiTakeFolders: [], expressionMaps: [], liveLoopGrid: { scenes: [], cells: [], defaultLaunchQuantize: 'bar' },
     swing: 0,
     hiHatChoke: false,
     title: 'Asset resolver test',

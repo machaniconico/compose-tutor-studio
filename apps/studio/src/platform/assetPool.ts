@@ -5,6 +5,7 @@ export type ProjectAssetSummary = Readonly<{
   asset: AudioAsset;
   clipRefCount: number;
   takeRefCount: number;
+  cellRefCount: number;
   totalRefCount: number;
   durationSeconds: number;
   byteLength: number;
@@ -15,6 +16,10 @@ export type ProjectAssetSummary = Readonly<{
 export function summarizeProjectAssets(project: Project): ProjectAssetSummary[] {
   const clipCounts = new Map<string, number>();
   const samplerCounts = new Map<string, number>();
+  const cellCounts = new Map<string, number>();
+  for (const c of project.liveLoopGrid.cells) {
+    if ('audioAssetId' in c) cellCounts.set(c.audioAssetId, (cellCounts.get(c.audioAssetId) ?? 0) + 1);
+  }
   const takeCounts = new Map<string, number>();
 
   for (const track of project.tracks) {
@@ -37,7 +42,8 @@ export function summarizeProjectAssets(project: Project): ProjectAssetSummary[] 
   return project.audioAssets.map((asset) => {
     const clipRefCount = clipCounts.get(asset.id) ?? 0;
     const takeRefCount = takeCounts.get(asset.id) ?? 0;
-    const totalRefCount = clipRefCount + takeRefCount + (samplerCounts.get(asset.id) ?? 0);
+    const cellRefCount = cellCounts.get(asset.id) ?? 0;
+    const totalRefCount = cellRefCount + clipRefCount + takeRefCount + (samplerCounts.get(asset.id) ?? 0);
     const durationSeconds = asset.availability === 'ready' && asset.sampleRate > 0
       ? asset.frameCount / asset.sampleRate
       : 0;
@@ -46,6 +52,7 @@ export function summarizeProjectAssets(project: Project): ProjectAssetSummary[] 
       asset,
       clipRefCount,
       takeRefCount,
+      cellRefCount,
       totalRefCount,
       durationSeconds,
       byteLength,

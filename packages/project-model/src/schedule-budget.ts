@@ -130,6 +130,13 @@ export function preflightScheduleEventBudget(
   }
 
   if (projection === 'resolved-stored') {
+    for (const container of [...project.midiTakeFolders.flatMap(folder => folder.takes), ...project.liveLoopGrid.cells]) {
+      const count = 'notes' in container ? container.notes.length : 'drumEvents' in container ? container.drumEvents.length : 0;
+      if (count > limit - eventCount) {
+        return { ok: false, code: 'schedule-event-limit-exceeded', reason: 'total', limit, observed: eventCount + count };
+      }
+      eventCount += count;
+    }
     for (const set of project.trackVersions) {
       const owner = project.tracks.find(track => track.id === set.trackId);
       if (!owner) continue;

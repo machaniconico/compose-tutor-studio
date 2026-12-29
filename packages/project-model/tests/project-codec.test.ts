@@ -29,6 +29,9 @@ function legacyProjectRecord(project: Project, schemaVersion: 1 | 2): Record<str
   Reflect.deleteProperty(legacy, 'trackFreezes');
   Reflect.deleteProperty(legacy, 'trackVersions');
   Reflect.deleteProperty(legacy, 'modulationRoutes');
+  Reflect.deleteProperty(legacy, 'midiTakeFolders');
+  Reflect.deleteProperty(legacy, 'expressionMaps');
+  Reflect.deleteProperty(legacy, 'liveLoopGrid');
   delete legacy.swing;
   delete legacy.hiHatChoke;
   delete legacy.lengthBeats;
@@ -138,6 +141,9 @@ describe('canonical project codec', () => {
     Reflect.deleteProperty(legacy, 'trackFreezes');
     Reflect.deleteProperty(legacy, 'trackVersions');
     Reflect.deleteProperty(legacy, 'modulationRoutes');
+    Reflect.deleteProperty(legacy, 'midiTakeFolders');
+    Reflect.deleteProperty(legacy, 'expressionMaps');
+    Reflect.deleteProperty(legacy, 'liveLoopGrid');
     const melody = legacy.tracks.find((track) => track.name === 'Melody');
     if (!melody) throw new Error('Melody fixture is missing');
     melody.clips = Array.from({ length: 6 }, (_, clipIndex) => ({

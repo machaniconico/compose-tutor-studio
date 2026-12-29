@@ -2,7 +2,7 @@
 
 ## 1. 比較条件
 
-- 基準日: 2026-12-28（schema v15・R3-3 / Phase 1〜5A / Stage 1–2 / Phase 6A〜8D 同期）
+- 基準日: 2026-12-28（schema v16・R3-4 / Phase 1〜5A / Stage 1–2 / Phase 6A〜8D 同期）
 - 比較対象: Cubase Pro 15.0.30 / Logic Pro 12.3 / 現在の Compose Tutor Studio リポジトリ
 - Cubase の根拠は Steinberg 公式 Cubase Pro 15.0 マニュアル、Logic Pro の根拠は Apple 公式 Logic Pro ユーザガイドだけを使用する。
 - この表は「競合と同じ画面や全機能を複製する」計画ではない。初心者が曲を完成させる導線を保ちつつ、録音・編集・ミックス・書き出しを壊さず拡張するための差分台帳である。
@@ -29,7 +29,7 @@
 
 | カテゴリ | Cubase Pro 15.0.30 / Logic Pro 12.3 の代表機能 | 現アプリ | 優先度 | 差分と採用方針 | 公式根拠 |
 |---|---|---|---:|---|---|
-| プロジェクト、履歴、素材管理 | 多数のトラック種別、素材参照、プロジェクト内の音声を前提に編集する | **部分** — 現行 schema v15、SQLite 自動保存、クラッシュ復旧、Undo/Redo、`.ctsproj.json` のメタデータ往復、app-owned SHA-256 Audio Asset、Web/native の `.ctsbundle` v1 を備える。Bundle は canonical Project と全 ready object を含み、128 MiB total、512 KiB manifest、16 MiB Project、384 MiB operation 予約を適用する。全 payload 検証後に store し、全 receipt 照合後に fresh-ID adoption を行う。Phase 3 で Asset Pool Browser の `AssetPoolDialog` と Web IndexedDB 世代対応孤立アセット GC の `pruneOrphanWebAudioAssets` を部品として実装済み。Phase 6A で制作画面から Asset Pool を閲覧できるようになり、R3-1（`5e8317f`）で Web IndexedDB 世代対応孤立アセット GC を安全確認・排他制御付きで運用接続した | P0 | 大容量 Bundle の 3OS roundtrip は横断ゲート。業務交換は Phase 11 | [Cubase Pro Help](https://www.steinberg.help/r/cubase-pro/15.0/en), [Logic Pro project basics](https://support.apple.com/en-ie/guide/logicpro/lgcpe9cc47b2/mac) |
+| プロジェクト、履歴、素材管理 | 多数のトラック種別、素材参照、プロジェクト内の音声を前提に編集する | **部分** — 現行 schema v16、SQLite 自動保存、クラッシュ復旧、Undo/Redo、`.ctsproj.json` のメタデータ往復、app-owned SHA-256 Audio Asset、Web/native の `.ctsbundle` v1 を備える。Bundle は canonical Project と全 ready object を含み、128 MiB total、512 KiB manifest、16 MiB Project、384 MiB operation 予約を適用する。全 payload 検証後に store し、全 receipt 照合後に fresh-ID adoption を行う。Phase 3 で Asset Pool Browser の `AssetPoolDialog` と Web IndexedDB 世代対応孤立アセット GC の `pruneOrphanWebAudioAssets` を部品として実装済み。Phase 6A で制作画面から Asset Pool を閲覧できるようになり、R3-1（`5e8317f`）で Web IndexedDB 世代対応孤立アセット GC を安全確認・排他制御付きで運用接続した | P0 | 大容量 Bundle の 3OS roundtrip は横断ゲート。業務交換は Phase 11 | [Cubase Pro Help](https://www.steinberg.help/r/cubase-pro/15.0/en), [Logic Pro project basics](https://support.apple.com/en-ie/guide/logicpro/lgcpe9cc47b2/mac) |
 | トラック管理と音色 | Audio / MIDI / Instrument / Group / FX / Folder などを作成・削除・複製・並べ替えでき、音源やパッチを選べる。Logic は Track Stacks も持つ | **部分** — 制作画面から Instrument / Drum / Audio / stereo Bus の追加、non-Master の複製・並べ替え、一般 Track の削除・改名、内蔵 synth 4 音色選択ができる。学習 Track は role で識別し、改名可能・削除保護、複製先は general。Phase 2 で Track Folder / Group Stack のドメイン操作とコンテンツアドレス型 Track Freeze キャッシュを実装した。Phase 8C で Mixer から楽器・ドラムをフリーズ / 解除でき、再生時にキャッシュを使う。対象の編集で自動解除する。Phase 6H でトラックごとに最大16版を保存・復元できる | P0 | Folder / Stack と Freeze は Phase 6C・6F を参照 | [Cubase Pro Help](https://www.steinberg.help/r/cubase-pro/15.0/en), [Logic Pro Track Stacks](https://support.apple.com/en-ca/guide/logicpro/lgcp9bc4b63d/mac) |
 | MIDI / Drum 編集 | Piano Roll、controller lane、pitch bend、aftertouch、step input、複数 part 編集、expression map、詳細 quantize など | **部分** — Piano Roll のノート編集・量子化・scale snap・ゴーストノート・ノート加工・移調、Drum Step Sequencer のスウィング・確率・チョーク・次小節コピー、ステップ入力、PC 鍵盤 / Web MIDI 演奏、リアルタイム / レトロスペクティブ MIDI 録音、MIDI import/export に対応する。Phase 1 で CC64 Sustain / CC1 Modulation / CC11 Expression / Pitch Bend を TS/Rust schema v13、Piano Roll コントローラーレーン、Web MIDI パーサー、SMF 双方向、live / WAV に接続した | P1 | MPE / Note Expression / Articulation、MIDI Take Folder、高度 transform、複数 part 編集は Phase 7 | [Cubase Key Editor](https://www.steinberg.help/r/cubase-pro/15.0/en/cubase_nuendo/topics/midi_editors/midi_editors_key_editor_r.html), [Cubase Scale Assistant](https://www.steinberg.help/r/cubase-pro/15.0/en/cubase_nuendo/topics/midi_editors/midi_editors_scales_in_key_editor_r.html), [Logic Pro User Guide](https://support.apple.com/guide/logicpro/welcome/mac) |
 | コード、スケール、伴奏支援 | 両製品に Chord Track があり、Cubase は Chord Assistant、Logic は Chord Track と Session Players の連携を持つ | **部分** — Chord Track、機能和声表示、コード候補、scale guide、Bass/Melody Assistant、学習解説、編集可能なコード伴奏に対応する。Stage 2 で「バラード風の分散和音」「ポップ風のずらし弾き」を追加した | P1 | 学習解説と伴奏の編集操作を維持し、コード追従オーディオを Phase 7 で扱う | [Cubase Chord Track](https://www.steinberg.help/r/cubase-pro/15.0/en/cubase_nuendo/topics/chord_functions/chord_functions_chord_track_c.html), [Cubase Chord Assistant](https://www.steinberg.help/r/cubase-pro/15.0/en/cubase_nuendo/topics/chord_functions/chord_functions_chord_assistant_c.html), [Logic Pro chords](https://support.apple.com/en-ie/guide/logicpro/lgcp2633963f/mac), [Logic Pro Session Players](https://support.apple.com/en-ie/guide/logicpro/lgcpbf624405/mac) |
@@ -180,9 +180,13 @@ Batch 4ではmetadata/domain foundationに加え、Automationのlive/offline sch
 - 別ブランチ wave5/desktop(タグ `wave5-desktop-final`)で作った作曲・学習機能を、v10 モデルの上へ移植完了した（クリップ分割、ノート加工、移調、グルーヴ/スウィング v11、ハイハットチョーク v11、プリセット/マクロ、伴奏/コード検出、PC/Web MIDI演奏・録音、ステップ入力、明るさオートメーション v12、24bit/48kHz/LUFS/範囲/バッチステムZIP書き出し、セクション操作、用語集、DAW操作コース、legacy wave5 検出・変換）。
 - 詳細経緯と裁定記録は `docs/14_wave5_port_plan.md` に残す。
 
+### R3-4（schema v16）
+
+MIDI Take Folder、Expression Map、ノート別の表現と奏法参照、Live Loop Grid の保存形式を追加。旧版からの移行、Bundle v1、トラック複製と削除、保存版を含む参照検証、オーディオセルの素材保護を対象とする。詳細は [データモデル](06_data_model.md) を参照。
+
 ### R3-3（schema v15）
 
-Track Version、Region Automation、Modulation Routes の保存、旧版移行、参照検証と素材保護に対応。Phase 6H で版の切替時に作業クリップを退避・復元し、リージョンと変調を再生・書き出しに反映する。保存形式は v15 を維持する。
+Track Version、Region Automation、Modulation Routes の保存、旧版移行、参照検証と素材保護に対応。Phase 6H で版の切替時に作業クリップを退避・復元し、リージョンと変調を再生・書き出しに反映する。この段階での保存形式は v15。
 
 ### R3-2（schema v14）
 
@@ -258,6 +262,7 @@ flowchart LR
 - **Phase 7A 完了** — Section Chain 展開 UI と MIDI Learn の CC 割当を追加した。
 - **Phase 7B 完了（`267c32f`）** — Section Chain の非線形試聴再生（展開前の順番・繰り返し再生、再生中ステップのリアルタイム強調表示、通常再生/録音/編集/unmount/teardown での安全停止と AudioAsset リース解放、プロジェクト・Undo・保存リビジョン不変）を接続した。
 - **Phase 7C 完了（`13825ef`）** — ピアノロールに高度 MIDI 変換 5 種（固定長・倍速/半速・並び反転・高さ反転・和音ストラム、すべて 1 Undo・整数 tick・範囲/重複/ループ周期保護）とマルチパート編集（編集パート直接切替・ゴースト表示トラック絞り込み）を接続した。
+- **Phase 7D の残作業** — v16 の保存データを使う編集 UI、テイク選択とコンプ再生、奏法・ノート表現の適用、MPE 入出力、セルとシーンの同期起動、演奏記録と Arrangement への確定。
 - **対象機能** — MPE / Note Expression / Articulation（Expression Map）、MIDI Take Folder による MIDI テイクコンピング、高度 transform・複数 part 編集、コード追従オーディオ、Live Loops 相当の非線形セル / シーン即興グリッドと Arrangement へのパフォーマンス記録。Section Chain の非線形再生を扱う。
 - **依存関係** — Phase 1 のコントローラーレーン / SMF、Chord Track、Phase 4 の Section Chain、MIDI Learn、トランジェント / warp 解析。コード追従の高度な時間・音程処理には Phase 8 の品質ゲートを適用する。
 - **技術・スキーマ境界 / リスク等級** — マッピングと編集 UI は R2。ノート単位の永続データ、MIDI Take Folder、セル / シーン参照、演奏の確定と時間変換は R3。演奏中の起動キューは runtime に置き、Project は Arrangement 確定時に更新する。SMF で保持できる情報と変換時の損失を明記する。

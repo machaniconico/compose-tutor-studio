@@ -843,7 +843,7 @@ fn r3_3_migration_v14_to_v15_preserves_values_and_provenance() {
         "dangling v14 target"
     );
     assert!(
-        migrate_project_for_legacy_proof(v14, 16).is_none(),
+        migrate_project_for_legacy_proof(v14, 17).is_none(),
         "unsupported migration target"
     );
 
@@ -1111,7 +1111,7 @@ fn r3_3_future_generation_and_draft_block_recovery_and_gc() {
         .unwrap();
     let orphan = store_wav(&generation_case.repository, 1);
     let v15 = generation_case.payload(V15);
-    let future = v15.replacen(r#""schemaVersion":15"#, r#""schemaVersion":16"#, 1);
+    let future = v15.replacen(r#""schemaVersion":15"#, r#""schemaVersion":17"#, 1);
     assert_ne!(future, v15);
     generation_case.repository.close().unwrap();
     replace_generation_payload(&generation_case.db(), "future-generation", &future);

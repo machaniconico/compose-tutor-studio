@@ -1,4 +1,4 @@
-import { collectReferencedAudioAssetIds } from './mixer';
+import { pruneLostAssets } from './performance-mutations';
 // Section-level edits: duplicate a section, swap it with a neighbour, or
 // delete it, together with clips (MIDI, drum, audio), chords, audio take
 // folders, tempo/time-signature maps, and automation lanes in its bars.
@@ -611,14 +611,6 @@ function remapAutomationLanes(
   });
 }
 
-function pruneUnreferencedAudioAssets(project: Project): Project {
-  const referenced = collectReferencedAudioAssetIds(project);
-  const audioAssets = project.audioAssets.filter((asset) => referenced.has(asset.id));
-  return audioAssets.length === project.audioAssets.length
-    ? project
-    : { ...project, audioAssets };
-}
-
 function finalizeCandidate(original: Project, candidate: Project): SectionEditResult {
   if (validateProject(candidate).errors.length > 0) {
     return fail(original, 'invalidResult');
@@ -972,7 +964,7 @@ export function deleteSection(
         return length > 0 ? [{ ...s, startBar, lengthBars: length }] : [];
       });
 
-  const candidate = pruneUnreferencedAudioAssets({
+  const candidate = pruneLostAssets(project, {
     ...unlinked,
     lengthBars: newLengthBars,
     lengthBeats: newLengthBeats,

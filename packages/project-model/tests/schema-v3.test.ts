@@ -26,6 +26,9 @@ function toLegacyRecord(project: Project, schemaVersion: 1 | 2): Record<string, 
   Reflect.deleteProperty(legacy, 'trackFreezes');
   Reflect.deleteProperty(legacy, 'trackVersions');
   Reflect.deleteProperty(legacy, 'modulationRoutes');
+  Reflect.deleteProperty(legacy, 'midiTakeFolders');
+  Reflect.deleteProperty(legacy, 'expressionMaps');
+  Reflect.deleteProperty(legacy, 'liveLoopGrid');
   delete legacy.swing;
   delete legacy.hiHatChoke;
   delete legacy.lengthBeats;
@@ -367,6 +370,9 @@ describe('schema-v3 audio and automation', () => {
     Reflect.deleteProperty(legacy, 'trackFreezes');
     Reflect.deleteProperty(legacy, 'trackVersions');
     Reflect.deleteProperty(legacy, 'modulationRoutes');
+    Reflect.deleteProperty(legacy, 'midiTakeFolders');
+    Reflect.deleteProperty(legacy, 'expressionMaps');
+    Reflect.deleteProperty(legacy, 'liveLoopGrid');
     delete legacy.swing;
     delete legacy.hiHatChoke;
     delete legacy.audioTakeFolders;

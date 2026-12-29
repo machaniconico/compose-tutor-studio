@@ -42,8 +42,8 @@ const GOLDEN = join(import.meta.dirname, '..', 'golden');
 const text = (...parts: string[]): string => readFileSync(join(FIXTURES, ...parts), 'utf8').trimEnd();
 const json = (...parts: string[]): Json => JSON.parse(text(...parts));
 const base = (): Json => json('base-v14.json');
-const currentBaseText = () => text('base-v14.json').replace('"schemaVersion":14', '"schemaVersion":15')
-  .replace('"trackFreezes":[]', '"trackFreezes":[],"trackVersions":[],"modulationRoutes":[]');
+const currentBaseText = () => text('base-v14.json').replace('"schemaVersion":14', '"schemaVersion":16')
+  .replace('"trackFreezes":[]', '"trackFreezes":[],"trackVersions":[],"modulationRoutes":[],"midiTakeFolders":[],"expressionMaps":[],"liveLoopGrid":{"scenes":[],"cells":[],"defaultLaunchQuantize":"bar"}');
 const baseV13 = (): Json => json('base-v13.json');
 
 const manifest: { cases: { file: string; expect: 'accept' | 'reject'; tsPath?: string }[] } =
@@ -94,10 +94,10 @@ function encoded(project: Project): string {
 
 const m1 = (v13: Json): Json => ({
   ...v13,
-  schemaVersion: 15,
+  schemaVersion: 16,
   vcaGroups: [],
   sidechains: [],
-  trackFreezes: [], trackVersions: [], modulationRoutes: [],
+  trackFreezes: [], trackVersions: [], modulationRoutes: [], midiTakeFolders: [], expressionMaps: [], liveLoopGrid: { scenes: [], cells: [], defaultLaunchQuantize: 'bar' },
 });
 
 const track = (project: Json, id: string): Json => project.tracks.find((t: Json) => t.id === id);
@@ -205,9 +205,9 @@ const laneIds = (project: Project): string[] => project.automationLanes.map((l) 
 
 describe('R3-2 schema v14: version and migration', () => {
   it('R3-2-AC-01 new projects are v15 with empty mixer arrays and no sampler', () => {
-    expect(CURRENT_SCHEMA_VERSION).toBe(15);
+    expect(CURRENT_SCHEMA_VERSION).toBe(16);
     for (const project of [createEmptyProject(), createDefaultProject()] as Json[]) {
-      expect(project.schemaVersion).toBe(15);
+      expect(project.schemaVersion).toBe(16);
       expect(project.vcaGroups).toEqual([]);
       expect(project.sidechains).toEqual([]);
       expect(project.trackFreezes).toEqual([]);
@@ -221,7 +221,7 @@ describe('R3-2 schema v14: version and migration', () => {
       'id', 'schemaVersion', 'swing', 'hiHatChoke', 'title', 'bpm', 'timeSignature', 'key', 'scale',
       'lengthBars', 'lengthBeats', 'tempoMap', 'timeSignatureMap', 'audioAssets', 'audioTakeFolders',
       'automationLanes', 'automationReadState', 'audioRouting', 'vcaGroups', 'sidechains',
-      'trackFreezes', 'trackVersions', 'modulationRoutes', 'tracks', 'chordTrack', 'sections', 'createdAt', 'updatedAt',
+      'trackFreezes', 'trackVersions', 'modulationRoutes', 'midiTakeFolders', 'expressionMaps', 'liveLoopGrid', 'tracks', 'chordTrack', 'sections', 'createdAt', 'updatedAt',
     ]);
   });
 
@@ -302,7 +302,7 @@ describe('R3-2 schema v14: version and migration', () => {
       if (!result.ok) continue;
       expect(result.migrated, name).toBe(true);
       expect(result.project, name).toMatchObject({
-        schemaVersion: 15, vcaGroups: [], sidechains: [], trackFreezes: [],
+        schemaVersion: 16, vcaGroups: [], sidechains: [], trackFreezes: [],
       });
     }
   });
@@ -346,7 +346,7 @@ describe('R3-2 schema v14: version and migration', () => {
   });
 
   it('R3-2-AC-10 future and malformed schema versions are told apart', () => {
-    for (const version of [16, 99]) {
+    for (const version of [17, 99]) {
       const input = { ...base(), schemaVersion: version };
       expect(() => migrateProject(input)).toThrow(ProjectMigrationError);
       const result = decodeProject(input);

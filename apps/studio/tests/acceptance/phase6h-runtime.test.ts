@@ -21,7 +21,9 @@ function project():Wire{
  const p=baseV15();
  track(p,AUDIO).clips=[];
  p.audioAssets=[];p.automationLanes=[];
- return p;
+  const {tracks,chordTrack,sections,createdAt,updatedAt,...fields}=p;
+  return {...fields,schemaVersion:16,midiTakeFolders:[],expressionMaps:[],
+    liveLoopGrid:{scenes:[],cells:[],defaultLaunchQuantize:'bar'},tracks,chordTrack,sections,createdAt,updatedAt};
 }
 function resolver(p:Project){return createAutomationResolver(p);}
 afterEach(()=>{vi.restoreAllMocks();vi.unstubAllGlobals();midiCcState.clear();});

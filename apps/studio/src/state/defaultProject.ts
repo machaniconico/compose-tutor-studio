@@ -11,7 +11,7 @@ import type {
   Project,
   Track,
 } from '@cts/project-model';
-import { CURRENT_SCHEMA_VERSION } from '@cts/project-model';
+import { CURRENT_SCHEMA_VERSION, emptyPerformanceData } from '@cts/project-model';
 import { PITCH_CLASS } from './music';
 import { nowIso, uid } from './ids';
 
@@ -202,6 +202,7 @@ export function createDefaultProject(title = '最初の1曲'): Project {
   return {
     id: uid('project'),
     vcaGroups: [], sidechains: [], trackFreezes: [], trackVersions: [], modulationRoutes: [],
+    ...emptyPerformanceData(),
     schemaVersion: CURRENT_SCHEMA_VERSION,
     swing: 0,
     hiHatChoke: true,

@@ -48,6 +48,9 @@ export type Project = {
   trackFreezes: TrackFreezeRecord[];
   trackVersions: TrackVersionSet[];
   modulationRoutes: ModulationRoute[];
+  midiTakeFolders: MidiTakeFolder[];
+  expressionMaps: ExpressionMap[];
+  liveLoopGrid: LiveLoopGrid;
   tracks: Track[];
   chordTrack: ChordEvent[];
   sections: Section[];
@@ -305,7 +308,34 @@ export type NoteEvent = {
   startBeat: number;
   durationBeats: number;
   velocity: number;
+  expression?: NoteExpression;
+  articulationId?: string;
 };
+
+export type NoteExpression = { pitchBendCents?: number; timbre?: number; pressure?: number };
+export type Articulation = {
+  id: string; name: string; shortName: string;
+  keyswitchPitch?: number; ccNumber?: number; ccValue?: number; velocityOffset?: number;
+  gateRatio?: number; attackScale?: number; releaseScale?: number;
+};
+export type ExpressionMap = { id: string; name: string; trackId: string; articulations: Articulation[] };
+export type LocalDrumEvent = Omit<DrumEvent, 'stepIndex'> & { beat: number };
+type LocalEvents = { notes: NoteEvent[]; controlEvents?: MidiControlPoint[] } | { drumEvents: LocalDrumEvent[] };
+export type MidiTake = { id: string; name: string } & LocalEvents;
+export type MidiCompSegment = { id: string; takeId: string; offsetBeats: number; lengthBeats: number };
+export type MidiTakeFolder = {
+  id: string; trackId: string; startBeat: number; lengthBeats: number;
+  takes: MidiTake[]; compSegments: MidiCompSegment[];
+};
+export type LaunchQuantize = 'none' | 'beat' | 'half-bar' | 'bar' | 'two-bars';
+export type LiveLoopScene = { id: string; name: string; launchQuantize: LaunchQuantize; color?: string };
+export type LiveLoopCell = {
+  id: string; trackId: string; sceneId: string; loop: boolean; lengthBeats: number; launchQuantize?: LaunchQuantize;
+} & (LocalEvents | {
+  audioAssetId: string; sourceStartFrame: number; sourceFrameCount: number;
+  fadeInFrames: number; fadeOutFrames: number; gainDb: number;
+});
+export type LiveLoopGrid = { scenes: LiveLoopScene[]; cells: LiveLoopCell[]; defaultLaunchQuantize: LaunchQuantize };
 
 export type ChordEvent = {
   id: string;
@@ -321,9 +351,9 @@ export type ChordEvent = {
 };
 ```
 
-### 2.1 Project schema v15（current）
+### 2.1 Project schema v16（current）
 
-- `schemaVersion`のcurrent valueは`15`。decodeはversionごとにrequired field、unknown field、型、有限値、整数、範囲を厳密検証し、`v1 → v2 → v3 → v4 → v5 → v6 → v7 → v8 → v9 → v10 → v11 → v12 → v13 → v14 → v15`の順にpureかつ決定的にmigrationする。
+- `schemaVersion`のcurrent valueは`16`。decodeはversionごとにrequired field、unknown field、型、有限値、整数、範囲を厳密検証し、`v1 → v2 → v3 → v4 → v5 → v6 → v7 → v8 → v9 → v10 → v11 → v12 → v13 → v14 → v15 → v16`の順にpureかつ決定的にmigrationする。
 - v3では`Project.lengthBeats`を曲長の正本、`tempoMap` / `timeSignatureMap`を時間変換の正本とする。mapはbeat 0から始まり、IDを含む昇順event列として保存する。`bpm`、`timeSignature`、`lengthBars`は旧consumer用の互換mirrorであり、それぞれ先頭tempo、先頭拍子、拍子mapから算出した実小節数と一致しなければならない。
 - `compileMusicalTime`でimmutable indexを作り、`beatToSecondsAt` / `secondsToBeatAt` / `secondsBetweenBeats` / `barToBeatAt` / `beatToBarPosition`を共通変換境界とする。従来の固定tempo用`beatToSeconds(bpm)`は互換APIとして残す。
 - Trackの意味は`role`が正本であり、runtimeで名前から推測しない。`general`は予約名を含め自由に改名でき、改名でroleは変わらない。学習role Trackの削除は保護し、Track複製時のroleは`general`にする。
@@ -341,7 +371,29 @@ export type ChordEvent = {
 - v11→v12は`schemaVersion`だけを更新する。v12からinstrument Trackだけに`track-filter-cutoff`を許容し、v11以前のpayloadにこのtargetがあれば拒否する。
 - v11では`swing`（0〜60 の有限数、単位はパーセント）と`hiHatChoke`（boolean）が必須。新規プロジェクトは`swing: 0`、`hiHatChoke: true`。v10→v11は版番号を進め、`swing: 0`、`hiHatChoke: false`を追加する。v10にこれらのキーがあれば拒否する。
 - 再生・WAV・MIDIは2つのmodeを持つ。**legacy mode**(`swing === 0 && hiHatChoke === false`)はv10から移行した全Projectの設定で、live・WAV・MIDIはmain(v10)のcode pathをそのまま使い、schedule・WAV tail・SMF bytesがmainと一致する(beat単位のclip終端dropを含む。新しいtick規則は適用しない)。**resolved mode**(`swing > 0 || hiHatChoke === true`)では3経路とも`groove-schedule.ts`の共通resolverから発音・省略・終端を受け取る。値はそれぞれ一度だけ480 PPQの整数tickへ丸め、`onsetTick >= min(clipEndTick, songEndTick)`の発音を省く。realized chordはvoiceごとに自身の終端を同じ規則に使う。MIDIは480 PPQの決定を出力PPQへ換算するだけで、省略を判定し直さない。曲のスウィングは絶対位置の奇数番目(0始まり)の1/16グリッド上の発音を`0.25 × swing / 100`拍遅らせる。ドラムクリップに正の`drumGroove.swing`があればクリップの値だけを使う。drumのprobability・humanize・`voiceSeed`は、resolved modeでもスウィング前の作成時の拍(`authoredBeat`)から引くので、legacy modeと同じ打点が同じ強さで鳴り、変わるのは発音時刻だけになる。その後で、同じtrack・lane・tickのdrum hitは元の順で最後の1件に統合し、WAVとMIDIの発音数を揃える。チョークを有効にすると、同じトラックで後に鳴る最初のクローズドハットがオープンハットを止める。オープンハットはチョーク時刻まで変化せず、その時刻の値から短いfadeで0へ下げる。ライブのtransport loopはスウィング後の発音位置でループ区間を判定し、区間内に発音がなければwindowごとの走査をせずに返す。
-- TypeScript codecとnative Rust境界は同じcanonical schema v15 JSONを検証・migration・保存する。AudioAsset binary、Elastic Audioの解析候補 / 表示用waveform / pitch frame、派生PCM cache、A/B状態はJSONへ埋め込まず、保存済み`audioWarp`はchecksum / byte lengthでapp-owned repositoryのimmutable objectを参照する。
+- TypeScript codecとnative Rust境界は同じcanonical schema v16 JSONを検証・migration・保存する。AudioAsset binary、Elastic Audioの解析候補 / 表示用waveform / pitch frame、派生PCM cache、A/B状態はJSONへ埋め込まず、保存済み`audioWarp`はchecksum / byte lengthでapp-owned repositoryのimmutable objectを参照する。
+
+### R3-4 永続化契約（v16）
+
+v15 → v16 では版番号を更新し、`modulationRoutes` と `tracks` の間に次の 3 項目を順に加える。新規作成でも同じ初期値を使う。日時、既存 ID、配列順、保存版、任意キーの有無を変えない。
+
+```json
+{
+  "midiTakeFolders": [],
+  "expressionMaps": [],
+  "liveLoopGrid": { "scenes": [], "cells": [], "defaultLaunchQuantize": "bar" }
+}
+```
+
+- **MIDI Take Folder** は最大 1,024 件。楽器またはドラムのトラック、開始拍、長さの組を一意にし、曲内に収める。各フォルダに 2〜128 テイクを保存する。1〜4,096 個の区間が先頭から末尾まで隙間も重なりもなく覆い、隣同士は異なるテイクを参照する。無音テイクも選べる。
+- **Expression Map** は楽器トラックごとに最大 1 件、全体で最大 128 件。各マップに最大 128 個の奏法を定義する。CC 番号と値は対で指定する。作業中と全保存版の Clip、テイク、セルのノートは同じトラックの奏法だけを参照できる。`expression` は音程（±4,800 セント）、音色、圧力（ともに 0〜1）のうち少なくとも 1 値を保存する。省略と 0 は区別する。
+- **Live Loop Grid** は最大 64 シーン、512 セル。トラックとシーンの組は一意。セルの起動単位を省略した場合はシーンの値を使う。グリッドの既定値は新しいシーンにだけ適用する。オーディオセルの再生範囲とフェードは Audio Clip と同じフレーム境界を守る。未解決素材では 4 つのフレーム値をすべて 0 にする。
+- テイクとセルの長さは 1/960〜8,192 拍で曲長以内。楽器は最大 20,000 音と任意の `controlEvents`（最大 1,024 点）、ドラムは最大 20,000 打を持つ。ドラムの位置はローカル拍で保存する。ドラムでは空の `controlEvents` も禁止する。
+- ID は Project 全体で一意。トラック複製では所有データに新しい ID を割り当て、奏法とテイク参照を付け替える。シーンと素材は共有する。削除時は失われた参照のうち他に参照元のない素材だけをプールから外す。保存版、サンプラー、全テイクとセルも参照元になる。履歴、分岐、ドラフトを含む保持データの検証に失敗した場合、GC はファイルを削除しない。
+- 保存項目総数と参照解決後のイベント数はそれぞれ 200,000 以下。前者には新しい配列の各要素を 1 回ずつ加える。後者には従来の作業中と保存版のリンク展開分に加え、未選択分を含む全テイクと全セルの音符・打音を数える。ループ展開、区間選択、コントローラーは後者に加算しない。
+- 新しい文字列は UTF-16 で 1〜4,096 単位（短縮名は 32 まで）。制御文字と孤立サロゲートを禁止する。新しい数値は有限で負のゼロを禁止する。旧版のノート本体には従来の数値規則を適用する。v16 JSON はエスケープを解いた後の重複キーを全階層で拒否する。旧版に新しいルートやノートのキーを混入できない。
+- Bundle v1 は v10〜v16 の元の canonical Project を移行前の 16 MiB 上限で検証する。書き出しは v16。未使用分を含む全 ready 素材を SHA-256 ごとにまとめ、未解決素材は拒否する。SQLite の user_version は 2、旧データ移行版は 5、ドラフト形式は 1 のまま。
+- 再生、WAV、Freeze、SMF は作業中の Arrangement を使う。新しい奏法や表現を SMF に展開せず、読み込みでも推測しない。コンピングの音声化、MPE、同期起動、演奏記録は Phase 7D の範囲。起動キュー、再生位置、録音待機と録音バッファは Project やドラフトに保存しない。
 
 ### R3-3 永続化契約（v15）
 
@@ -374,9 +426,9 @@ v12→v13 は版番号を更新し、任意の MIDI `controlPoints`、テンポ�
 
 削除したトラック、送信、エフェクトへの参照を取り除き、空の VCA は残す。素材の剪定では clip、take、sampler の参照を合算する。新項目はライブ再生と WAV の評価対象外。
 
-v13 以前に新配列、sampler、新 target 種別や追加キーが混入した場合は拒否する。v16 以降は未対応として復元と GC を中止する。v15 保存後は旧版で開けない。Bundle v1 は v10〜v14 も移行後に旧版の canonical JSON を再構成してバイト一致した場合に読める。SQLite は版2、legacy 移行版は5を維持する。
+v13 以前に新配列、sampler、新 target 種別や追加キーが混入した場合は拒否する。v17 以降は未対応として復元と GC を中止する。v16 保存後は旧版で開けない。Bundle v1 は v10〜v15 も移行後に旧版の canonical JSON を再構成してバイト一致した場合に読める。SQLite は版2、legacy 移行版は5を維持する。
 
-linked Clipのv2契約はcurrent v15でも次のとおり維持する。
+linked Clipのv2契約はcurrent v16でも次のとおり維持する。
 
 - v2の`aliasOf`はMIDI / Drum Clipだけが持てる。同じTrack・同じtype・同じ`lengthBeats`の非alias正本Clipを直接参照し、自己参照、dangling、別Track/type、chain/cycleを禁止する。
 - 正本だけが`notes`または`drumEvents` / `stepsPerBar` / `drumGroove`を所有する。aliasはこれらと`audioAssetId`を省略し、`id` / `trackId` / `type` / `startBeat` / `lengthBeats` / `loop` / `aliasOf`だけを保存する。
@@ -520,7 +572,7 @@ production Editorが変更する正本は既存の`Project.tempoMap`と`Project.
 - Track削除は所有folderをcascade除去し、Track複製はfolder / take / segmentへfresh IDを発行してassetを共有する。AudioAsset GCはAudio Clipだけでなく全take参照もrootとして数える
 - liveとoffline WAVはfolderを一時的なAudio regionへ正規化して既存Audio Clip plannerへ渡す。選択takeだけを鳴らし、spliceは`crossfadeMs`を境界中心に半分ずつ延長したlinear overlap、persist済みtake fadeはslice長へ再正規化せずtake-local時間のままtruncateする
 - MIDI exportはtake audioを出力しないが、壊れたv5 aggregateを無視せず独立validationで`invalid-project`として拒否する
-- fixed-pass Audio cycleとbounded Auto Punchのexact-window folder生成はv5で導入されcurrent schema v15へ継承された同じtake aggregateを使う。Quick Punch、automatic input monitoring、cycleとの併用、disk streaming、arbitrary overlaps、MIDI comping、multi-input、named comps、flatten / bounceはschema / UIの対応済み範囲に含めない
+- fixed-pass Audio cycleとbounded Auto Punchのexact-window folder生成はv5で導入されcurrent schema v16へ継承された同じtake aggregateを使う。Quick Punch、automatic input monitoring、cycleとの併用、disk streaming、arbitrary overlaps、MIDI comping、multi-input、named comps、flatten / bounceはschema / UIの対応済み範囲に含めない
 
 ### 2.6.5 Audio Clip timing / monophonic pitch編集（schema v10）
 
@@ -533,7 +585,7 @@ production Editorが変更する正本は既存の`Project.tempoMap`と`Project.
 - left / right trimは残るsource windowへmarker / regionをcropし、始終点をexactに作り直す。splitは左右へpartitionして両Clipのsource frame / target beatをrebaseする。audioWarp付きClipのloop化、take folder化、Auto Punchのspanning Clip変換はmetadataの意味を保てないため候補をatomicに拒否する
 - accepted editはAudio Clipの`audioWarp`だけを含むcandidate全体をcanonical codecで検証し、1 gesture = 1 Project change / 1 Undo / 1 save revisionとする。解析だけ、semantic no-op、invalid / busy / staleではProject参照と履歴を変えない
 - live、全体WAV、選択Track WAVは保存済みmetadataとAudioAsset checksumから同じversioned派生PCM requestを作る。派生PCMは永続正本ではなく再生成可能なcontent-addressed cacheである
-- manual formant editing、vibrato editing、polyphonic pitch、take folder / loop-cycle warp、phase-coherent multitrack stretch、audio quantize / groove extraction、audio follow / Smart Tempoのfieldはcurrent schema v15に定義しない。off / preserveの実声品質、unsupported rate、極端なpitch shiftは別品質gateでありschema fieldではない
+- manual formant editing、vibrato editing、polyphonic pitch、take folder / loop-cycle warp、phase-coherent multitrack stretch、audio quantize / groove extraction、audio follow / Smart Tempoのfieldはcurrent schema v16に定義しない。off / preserveの実声品質、unsupported rate、極端なpitch shiftは別品質gateでありschema fieldではない
 
 ### 2.7 Track管理とpreset（schema v4）
 
@@ -626,7 +678,7 @@ exact snapshotから特定projectらしいbytesだけを抜くと、snapshot che
 
 `schemaVersion: 3` の Project は、ルート自身にある `lengthBeats`、`tempoMap`、`timeSignatureMap`、`audioAssets`、`automationLanes` の5キーで判定する。5個そろっていれば通常の v3、0個なら未公開版 wave5 の v3、1〜4個なら `invalid-project` とする。wave5 v3 は `legacy-wave5-format` を返し、通常の移行には進まない。
 
-明示的なファイル読み込みで `convertWave5Project` を呼ぶと、wave5 の読み込み時のリンク修復、重なり分割、小節上限を反映した上で現行 v15 を生成する。BPM と拍子は beat 0 の map に、繰り返し部分は編集できるイベントに、対応するセンドは post-fader に、明るさの倍率はオクターブ差に変換する。音声参照は未解決の Audio Asset とする。変換結果には現行 Project と変更の報告が含まれる。変換は決定的で、現行 codec の検証と再生上限（2万イベント、0.75拍あたり256イベント）を通った場合に成功する。
+明示的なファイル読み込みで `convertWave5Project` を呼ぶと、wave5 の読み込み時のリンク修復、重なり分割、小節上限を反映した上で現行 v16 を生成する。BPM と拍子は beat 0 の map に、繰り返し部分は編集できるイベントに、対応するセンドは post-fader に、明るさの倍率はオクターブ差に変換する。音声参照は未解決の Audio Asset とする。変換結果には現行 Project と変更の報告が含まれる。変換は決定的で、現行 codec の検証と再生上限（2万イベント、0.75拍あたり256イベント）を通った場合に成功する。
 
 ## 5. Validationルール
 

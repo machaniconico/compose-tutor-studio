@@ -1,3 +1,4 @@
+import { CURRENT_SCHEMA_VERSION } from './factories';
 import { collectProjectEntityIds, makeId } from './ids';
 import { encodeProjectJson, type ProjectCodecIssue } from './project-codec';
 import { preflightScheduleEventBudget, MAX_PERSISTED_EFFECTIVE_SCHEDULE_EVENTS } from './schedule-budget';
@@ -45,7 +46,7 @@ function check(project: Project, input: boolean) {
 export function edit<T>(p: Project, ids: IdOptions | undefined,
   build: (next: (kind: string) => string) => [Project, T]): V15Result<T> {
   try {
-    if (p.schemaVersion !== 15) reject('invalid-project','このバージョンでは編集できません。');
+    if (p.schemaVersion !== CURRENT_SCHEMA_VERSION) reject('invalid-project','このバージョンでは編集できません。');
     check(p, true);
     let used: Set<string> | undefined;
     const [project, details] = build(kind => {

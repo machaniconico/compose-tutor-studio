@@ -225,7 +225,7 @@ function maximumAutomationLaneProject(): Project {
     }],
     vcaGroups: [],
     sidechains: [],
-    trackFreezes: [], trackVersions: [], modulationRoutes: [],
+    trackFreezes: [], trackVersions: [], modulationRoutes: [], midiTakeFolders: [], expressionMaps: [], liveLoopGrid: { scenes: [], cells: [], defaultLaunchQuantize: 'bar' },
     audioRouting: {
       outputs: [{ sourceTrackId: trackId, destination: { type: 'master' } }],
       sends: [],

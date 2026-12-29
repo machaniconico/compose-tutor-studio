@@ -8,7 +8,7 @@ export * from './factories';
 export * from './templates';
 export * from './serialization';
 export * from './project-codec';
-export * from './migrations';
+export { ProjectMigrationError, type ProjectMigrationErrorCode } from './migrations';
 export * from './mutations';
 export * from './clip-content';
 export * from './chord-realization';
@@ -64,5 +64,7 @@ export {
 export * from './mixer-mutations';
 export type { IdOptions, V15Result, V15ErrorCode } from './v15-mutation';
 export * from './track-version-mutations';
+export { createTrackVersion as captureTrackVersion } from './track-version-mutations';
+export { deleteLiveLoopCell, deleteLiveLoopScene } from './performance-mutations';
 export * from './modulation-mutations';
 export * from './region-automation';

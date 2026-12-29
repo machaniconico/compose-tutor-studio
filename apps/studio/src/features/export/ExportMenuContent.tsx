@@ -670,7 +670,7 @@ export function ExportMenuContent({
 
   const adoptProject = async (decoded: Project) => {
     const importedProject = cloneProjectForImport(decoded, uid('project'));
-    if (!(await replaceProject(importedProject))) {
+    if (!(await replaceProject(importedProject, { requireAudioAssets: true }))) {
       pushToast('現在のプロジェクトを保存できないため、読み込みを中止しました。', 'error');
       return;
     }
@@ -798,7 +798,7 @@ export function ExportMenuContent({
       replaceProject: (importedProject) => {
         const state = useStore.getState();
         if (state.project !== expectedProject) return Promise.resolve(false);
-        return replaceProject(importedProject);
+        return replaceProject(importedProject, { requireAudioAssets: true });
       },
       reservation,
     });

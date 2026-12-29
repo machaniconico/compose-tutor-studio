@@ -10,7 +10,11 @@ import {TrackInspector} from '../src/features/tracklist/TrackInspector';
 import {MidiKeyboardControl} from '../src/features/tracklist/MidiKeyboardControl';
 import {midiCcState} from '../src/audio/midiCcState';
 import {readFileSync} from 'node:fs';
-const baseV15=()=>expectedV15(JSON.parse(readFileSync('../../packages/project-model/tests/fixtures/r3-2/base-v14.json','utf8')));
+const baseV15=():Wire=>{
+  const {tracks,chordTrack,sections,createdAt,updatedAt,...fields}=expectedV15(JSON.parse(readFileSync('../../packages/project-model/tests/fixtures/r3-2/base-v14.json','utf8')));
+  return {...fields,schemaVersion:16,midiTakeFolders:[],expressionMaps:[],
+    liveLoopGrid:{scenes:[],cells:[],defaultLaunchQuantize:'bar'},tracks,chordTrack,sections,createdAt,updatedAt};
+};
 const initial=useStore.getState();
 const state=useStore.getState;
 const target={type:'track-pan',trackId:INST} as const;

@@ -1,6 +1,11 @@
 import { expect,it } from 'vitest';
 import * as m from '../../src';
 import { baseV15,meaningfulV15,richV14,track,INST,AUDIO,DRUM,route as fixtureRoute,lfo,midiCc,region,point,versions,resolvedStoredProject,totalItemsProject,midiClip,note,type Wire } from './r3-3-fixtures';
+function currentProject({ tracks, chordTrack, sections, createdAt, updatedAt, ...fields }: Wire): Wire {
+  return { ...fields, schemaVersion: 16, midiTakeFolders: [], expressionMaps: [], liveLoopGrid: { scenes: [], cells: [], defaultLaunchQuantize: 'bar' },
+    tracks, chordTrack, sections, createdAt, updatedAt };
+}
+
 const route=(id:string,source:Wire=lfo()):Wire=>fixtureRoute(id,source);
 function ok<T>(r:m.V15Result<T>){
   if(!r.ok) throw Error(JSON.stringify(r.error));
@@ -13,7 +18,7 @@ function freeze(p:Wire) {
 }
 const error=(code:string)=>({ok:false,error:{code}});
 it.each([INST,DRUM,AUDIO])('D1 restores working IDs and content for %s',id=>{
- const p=freeze(meaningfulV15(richV14()));
+ const p=freeze(currentProject(meaningfulV15(richV14())));
  const a=ok(m.createTrackVersion(p,id,' A '));
  expect(track(a.project,id).clips).toBe(track(p,id).clips);
  const b=ok(m.createTrackVersion(a.project,id,'A'));
@@ -35,7 +40,7 @@ it.each([INST,DRUM,AUDIO])('D1 restores working IDs and content for %s',id=>{
  expect(m.decodeProject(restored.project)).toMatchObject({ok:true,project:restored.project});
 });
 it('D2 limits, atomic allocation and deletion order',()=>{
- let p=freeze(baseV15());
+ let p=freeze(currentProject(baseV15()));
  for(const name of [' ','\ud800','x'.repeat(4097)]) expect(m.createTrackVersion(p,INST,name)).toMatchObject(error('invalid-name'));
  let i=0;
  expect(m.createTrackVersion(p,INST,'a',{idFactory:()=>{if(i++)throw Error();return 'a'}})).toMatchObject(error('id-factory-failed'));
@@ -48,7 +53,7 @@ it('D2 limits, atomic allocation and deletion order',()=>{
  expect(last.activeVersionId).toBe(vs[14].id);
  p=ok(m.switchTrackVersion(last.project,INST,vs[2].id)).project;
  expect(ok(m.removeTrackVersion(p,INST,vs[2].id)).activeVersionId).toBe(vs[3].id);
- p=baseV15();
+ p=currentProject(baseV15());
  for(let j=0;j<127;j++){
  const id='eligible'+j;
  p.tracks.push({...track(p,'track-inst-b'),id});
@@ -62,10 +67,10 @@ it('D2 limits, atomic allocation and deletion order',()=>{
  expect(removed.project.tracks).toBe(p.tracks);
 });
 it('D2 independent budgets',()=>{
- const full=totalItemsProject();
+ const full=currentProject(totalItemsProject());
  full.modulationRoutes=[];
  expect(m.addModulationRoute(ok(m.addModulationRoute(full,route('r'))).project,route('s'))).toMatchObject(error('project-limit'));
- const p=resolvedStoredProject();
+ const p=currentProject(resolvedStoredProject());
  const clips=p.trackVersions[0].versions[0].clips;
  clips.pop();
  track(p,INST).clips=[{...midiClip('new'),notes:Array.from({length:100},(_,i)=>note('n'+i))}];
@@ -76,7 +81,7 @@ it('D2 independent budgets',()=>{
  expect(m.createTrackVersion(p,INST,'b')).toMatchObject(error('schedule-budget'));
 });
 it('D3 local beat boundaries, conflicts and cleanup',()=>{
- const p=baseV15();
+ const p=currentProject(baseV15());
  track(p,INST).clips=[midiClip('c')];
  delete track(p,INST).clips[0].notes;
  const lane=ok(m.addRegionAutomationLane(p,'c',{type:'track-pan',trackId:INST}));
@@ -96,11 +101,11 @@ it('D3 local beat boundaries, conflicts and cleanup',()=>{
  const dense=structuredClone(zero.project);
  track(dense,INST).clips[0].automationLanes[0].points=Array.from({length:1024},(_,i)=>point('p'+i,i/1024));
  expect(add(dense,3)).toMatchObject(error('point-limit'));
- expect(m.addRegionAutomationLane(meaningfulV15(richV14()),'legacy-alias',region('r').target as Wire)).toMatchObject(error('ineligible-clip'));
+ expect(m.addRegionAutomationLane(currentProject(meaningfulV15(richV14())),'legacy-alias',region('r').target as Wire)).toMatchObject(error('ineligible-clip'));
  expect(m.addRegionAutomationLane(p,'c',{type:'track-insert-param',trackId:INST,effectId:'fx-3',param:'lowGain'})).toMatchObject(error('invalid-target'));
 });
 it('D4 validates disabled sources and replaces union branches in place',()=>{
- const p=baseV15();
+ const p=currentProject(baseV15());
  p.modulationRoutes=Array.from({length:255},(_,i)=>route('r'+i));
  const {project,routeId}=ok(m.addModulationRoute(p,route('last',{...lfo(),rateHz:.01})));
  expect(m.addModulationRoute(project,route('x'))).toMatchObject(error('route-limit'));
@@ -117,7 +122,7 @@ it('D4 validates disabled sources and replaces union branches in place',()=>{
 });
 
 it('rejects malformed updates without dispatching an add or removal',()=>{
- const p=baseV15();
+ const p=currentProject(baseV15());
  const cc=route('cc',midiCc());
  p.modulationRoutes=[cc];
  freeze(p);
@@ -130,7 +135,7 @@ it('rejects malformed updates without dispatching an add or removal',()=>{
 
 it('validates damaged projects before looking up routes, clips or versions',()=>{
  for(const modulationRoutes of [{},null,[null]]){
-   const p={...baseV15(),modulationRoutes};
+   const p={...currentProject(baseV15()),modulationRoutes};
    expect(m.setModulationRouteEnabled(p,'cc',true)).toMatchObject(error('invalid-project'));
    expect(m.updateModulationRoute(p,'cc',{})).toMatchObject(error('invalid-project'));
    expect(m.removeModulationRoute(p,'cc')).toMatchObject(error('invalid-project'));

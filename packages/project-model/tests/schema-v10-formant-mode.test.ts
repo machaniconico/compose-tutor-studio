@@ -67,6 +67,9 @@ describe('schema-v10 formantMode', () => {
     Reflect.deleteProperty(v9, 'trackFreezes');
     Reflect.deleteProperty(v9, 'trackVersions');
     Reflect.deleteProperty(v9, 'modulationRoutes');
+    Reflect.deleteProperty(v9, 'midiTakeFolders');
+    Reflect.deleteProperty(v9, 'expressionMaps');
+    Reflect.deleteProperty(v9, 'liveLoopGrid');
     delete v9.swing;
     delete v9.hiHatChoke;
     const legacyWarp = warpRecord(v9 as unknown as ReturnType<typeof currentProject>);
@@ -74,7 +77,7 @@ describe('schema-v10 formantMode', () => {
     const before = structuredClone(v9);
 
     const migrated = migrateProject(v9);
-    expect(CURRENT_SCHEMA_VERSION).toBe(15);
+    expect(CURRENT_SCHEMA_VERSION).toBe(16);
     expect(v9).toEqual(before);
     expect(warpRecord(migrated as unknown as ReturnType<typeof currentProject>).formantMode)
       .toBe('off');

@@ -29,8 +29,10 @@ import {
   PPQ,
   beatTick,
   clipContentOwnerId,
+  collectProjectEntityIds,
   midiClipNaturalPatternLength,
   resolveClipContent,
+  validVersionText,
   type Clip,
   type NoteEvent,
   type Project,
@@ -46,7 +48,15 @@ import { buildScheduleEvents, type SchedulePayload } from '../audio/events';
 import type { ScheduledEvent } from '../audio/scheduler';
 import { publishAppEvent } from './appEvents';
 import { uid } from './ids';
-import { getNoteClipboard, setNoteClipboard, type ClipboardNote, type NoteClipboard } from './noteClipboard';
+import {
+  copyNotePerformance,
+  getNoteClipboard,
+  isExpressionInRange,
+  readNoteExpression,
+  setNoteClipboard,
+  type ClipboardNote,
+  type NoteClipboard,
+} from './noteClipboard';
 import { useStore } from './store';
 
 /** 移調できる量。半音は 1 オクターブ、度数は 7 段まで。 */
@@ -360,6 +370,7 @@ export function copyNotesFromProject(project: Project, clipId: string, noteIds: 
     .sort((x, y) => x.start - y.start || x.note.pitch - y.note.pitch)
     .map(({ note, start, duration }) => ({
       pitch: note.pitch,
+      ...copyNotePerformance(note),
       offsetTicks: start - originTicks,
       durationTicks: duration,
       velocity: note.velocity,
@@ -395,6 +406,32 @@ export function cutNotesInProject(project: Project, clipId: string, noteIds: rea
 }
 
 /**
+ * 貼り付ける音の表情と奏法を、貼り付け先のトラックで使えるか確かめてから写す。
+ * 別の曲でコピーした奏法もあるので、奏法は貼り付け先の定義にあるものだけ認める。
+ * 使えないものがあれば null。
+ */
+function performanceForTrack(
+  project: Project,
+  track: Track,
+  entry: ClipboardNote,
+): Pick<NoteEvent, 'expression' | 'articulationId'> | null {
+  const expression = readNoteExpression(entry);
+  if (expression === null) return null;
+  if (expression && (track.type !== 'instrument' || !isExpressionInRange(expression))) return null;
+  const articulation = Object.getOwnPropertyDescriptor(entry, 'articulationId');
+  if (!articulation) return expression ? { expression } : {};
+  const articulationId: unknown = articulation.value;
+  if (
+    typeof articulationId !== 'string'
+    || !project.expressionMaps.some((map) =>
+      map.trackId === track.id && map.articulations.some(({ id }) => id === articulationId))
+  ) {
+    return null;
+  }
+  return { ...(expression ? { expression } : {}), articulationId };
+}
+
+/**
  * クリップボードの音を、いちばん早い音がクリップ内の `anchorTicks` に来るように貼る。
  * クリップか曲の終わりを超える音、同じ高さの音と重なる音が 1 つでもあれば全体を断る。
  */
@@ -420,6 +457,8 @@ export function pasteNotesIntoProject(
     return refuse(`1 つのクリップに置ける音は ${MAX_EVENTS_PER_CLIP} 個までのため、貼り付けられません。`);
   }
   const added: NoteEvent[] = [];
+  // id は曲全体で 1 つだけ。既存の id に加え、今回足す音どうしの重複もここで断る。
+  const usedIds = collectProjectEntityIds(project);
   for (const entry of clipboard.notes) {
     const { pitch, offsetTicks, durationTicks, velocity } = entry;
     if (
@@ -431,9 +470,19 @@ export function pasteNotesIntoProject(
     ) {
       return refuse('クリップボードの中身を読み取れないため、貼り付けられません。もう一度コピーしてください。');
     }
+    const performance = performanceForTrack(project, target.ownerTrack, entry);
+    if (performance === null) {
+      return refuse('貼り付け先のトラックで使えない奏法などがあるため、貼り付けられません。');
+    }
+    const id: unknown = makeId();
+    if (typeof id !== 'string' || !validVersionText(id) || usedIds.has(id)) {
+      return refuse('新しい音の識別子を用意できないため、貼り付けられません。もう一度お試しください。');
+    }
+    usedIds.add(id);
     const note: NoteEvent = {
-      id: makeId(),
+      id,
       pitch,
+      ...performance,
       startBeat: (anchorTicks + offsetTicks) / PPQ,
       durationBeats: durationTicks / PPQ,
       velocity,
@@ -492,8 +541,12 @@ export function stepInsertNoteInProject(
   if (existing.length + 1 > MAX_EVENTS_PER_CLIP) {
     return refuse(`1 つのクリップに置ける音は ${MAX_EVENTS_PER_CLIP} 個までのため、入力できません。`);
   }
+  const id: unknown = makeId();
+  if (typeof id !== 'string' || !validVersionText(id) || collectProjectEntityIds(project).has(id)) {
+    return refuse('新しい音の識別子を用意できないため、入力できません。もう一度お試しください。');
+  }
   const note: NoteEvent = {
-    id: makeId(),
+    id,
     pitch,
     startBeat: cursorTicks / PPQ,
     durationBeats: stepTicks / PPQ,

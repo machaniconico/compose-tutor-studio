@@ -46,16 +46,16 @@ function expectRejected(input: unknown, path: string): void {
 describe('schema-v8 effective-Master volume automation', () => {
   it('migrates v7 with the v11 groove defaults', () => {
     const { project } = projectWithCompatibilityMaster();
-    const { swing, hiHatChoke, vcaGroups, sidechains, trackFreezes, trackVersions, modulationRoutes, ...legacy } = structuredClone(project);
+    const { swing, hiHatChoke, vcaGroups, sidechains, trackFreezes, trackVersions, modulationRoutes, midiTakeFolders, expressionMaps, liveLoopGrid, ...legacy } = structuredClone(project);
     const v7 = { ...legacy, schemaVersion: 7 };
     const migrated = migrateProject(v7);
-    expect(CURRENT_SCHEMA_VERSION).toBe(15);
-    expect(migrated).toEqual({ ...v7, schemaVersion: 15, vcaGroups: [], sidechains: [], trackFreezes: [], trackVersions: [], modulationRoutes: [], swing: 0, hiHatChoke: false });
+    expect(CURRENT_SCHEMA_VERSION).toBe(16);
+    expect(migrated).toEqual({ ...v7, schemaVersion: 16, vcaGroups: [], sidechains: [], trackFreezes: [], trackVersions: [], modulationRoutes: [], midiTakeFolders: [], expressionMaps: [], liveLoopGrid: { scenes: [], cells: [], defaultLaunchQuantize: 'bar' }, swing: 0, hiHatChoke: false });
   });
 
   it('rejects every Master automation lane and Read id during legacy-v7 inspection', () => {
     const { project, effectiveMaster, compatibilityMaster } = projectWithCompatibilityMaster();
-    const { swing, hiHatChoke, vcaGroups, sidechains, trackFreezes, trackVersions, modulationRoutes, ...legacy } = structuredClone(project);
+    const { swing, hiHatChoke, vcaGroups, sidechains, trackFreezes, trackVersions, modulationRoutes, midiTakeFolders, expressionMaps, liveLoopGrid, ...legacy } = structuredClone(project);
     for (const master of [effectiveMaster, compatibilityMaster]) {
       expectRejected({
         ...legacy,
@@ -72,7 +72,7 @@ describe('schema-v8 effective-Master volume automation', () => {
 
   it('accepts only effective-Master volume and its canonical Read gate in v8', () => {
     const { project, effectiveMaster, compatibilityMaster } = projectWithCompatibilityMaster();
-    const { swing, hiHatChoke, vcaGroups, sidechains, trackFreezes, trackVersions, modulationRoutes, ...legacy } = project;
+    const { swing, hiHatChoke, vcaGroups, sidechains, trackFreezes, trackVersions, modulationRoutes, midiTakeFolders, expressionMaps, liveLoopGrid, ...legacy } = project;
     const canonical = {
       ...legacy,
       schemaVersion: 8,

@@ -692,3 +692,20 @@ export function removeTimeSignatureMapEvent(
     }, 'time-signature', current.id, true);
   });
 }
+
+/** Change the opening meter, keeping all local event offsets and complete bars. */
+export function setProjectTimeSignature(project: Project, [numerator, denominator]: Project['timeSignature']): TempoMapMutationResult {
+  return runMutation(project, () => {
+    const anchor = project.timeSignatureMap[0]!;
+    const issue = validateTimeSignature(project, numerator, denominator);
+    if (issue) return issue;
+    if (project.timeSignatureMap.length > 1) {
+      return updateTimeSignatureMapEvent(project, anchor.id, { numerator, denominator });
+    }
+    const lengthBeats = project.lengthBars * numerator * 4 / denominator;
+    return success({
+      ...project, lengthBeats, timeSignature: [numerator, denominator],
+      timeSignatureMap: [{ ...anchor, numerator, denominator }],
+    }, 'time-signature', anchor.id, numerator !== anchor.numerator || denominator !== anchor.denominator);
+  });
+}

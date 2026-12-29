@@ -35,15 +35,18 @@ describe('schema-v7 Automation Read state', () => {
     Reflect.deleteProperty(v6, 'trackFreezes');
     Reflect.deleteProperty(v6, 'trackVersions');
     Reflect.deleteProperty(v6, 'modulationRoutes');
+    Reflect.deleteProperty(v6, 'midiTakeFolders');
+    Reflect.deleteProperty(v6, 'expressionMaps');
+    Reflect.deleteProperty(v6, 'liveLoopGrid');
     delete v6.swing;
     delete v6.hiHatChoke;
     delete v6.automationReadState;
     const before = structuredClone(v6);
 
-    expect(CURRENT_SCHEMA_VERSION).toBe(15);
+    expect(CURRENT_SCHEMA_VERSION).toBe(16);
     expect(migrateProject(v6)).toEqual({
       ...v6,
-      schemaVersion: 15, vcaGroups: [], sidechains: [], trackFreezes: [], trackVersions: [], modulationRoutes: [],
+      schemaVersion: 16, vcaGroups: [], sidechains: [], trackFreezes: [], trackVersions: [], modulationRoutes: [], midiTakeFolders: [], expressionMaps: [], liveLoopGrid: { scenes: [], cells: [], defaultLaunchQuantize: 'bar' },
       swing: 0,
       hiHatChoke: false,
       automationReadState: { globalEnabled: true, disabledTrackIds: [] },
@@ -57,6 +60,9 @@ describe('schema-v7 Automation Read state', () => {
     Reflect.deleteProperty(v1, 'trackFreezes');
     Reflect.deleteProperty(v1, 'trackVersions');
     Reflect.deleteProperty(v1, 'modulationRoutes');
+    Reflect.deleteProperty(v1, 'midiTakeFolders');
+    Reflect.deleteProperty(v1, 'expressionMaps');
+    Reflect.deleteProperty(v1, 'liveLoopGrid');
     delete v1.swing;
     delete v1.hiHatChoke;
     for (const key of [
@@ -97,6 +103,9 @@ describe('schema-v7 Automation Read state', () => {
     Reflect.deleteProperty(smuggled, 'trackFreezes');
     Reflect.deleteProperty(smuggled, 'trackVersions');
     Reflect.deleteProperty(smuggled, 'modulationRoutes');
+    Reflect.deleteProperty(smuggled, 'midiTakeFolders');
+    Reflect.deleteProperty(smuggled, 'expressionMaps');
+    Reflect.deleteProperty(smuggled, 'liveLoopGrid');
     delete smuggled.swing;
     delete smuggled.hiHatChoke;
     issue(smuggled, 'automationReadState', 'unknown-key');
@@ -152,6 +161,9 @@ describe('schema-v7 Automation Read state', () => {
     Reflect.deleteProperty(masterLane, 'trackFreezes');
     Reflect.deleteProperty(masterLane, 'trackVersions');
     Reflect.deleteProperty(masterLane, 'modulationRoutes');
+    Reflect.deleteProperty(masterLane, 'midiTakeFolders');
+    Reflect.deleteProperty(masterLane, 'expressionMaps');
+    Reflect.deleteProperty(masterLane, 'liveLoopGrid');
     delete masterLane.swing;
     delete masterLane.hiHatChoke;
     masterLane.automationLanes = [{
@@ -175,6 +187,9 @@ describe('schema-v7 Automation Read state', () => {
     Reflect.deleteProperty(masterRead, 'trackFreezes');
     Reflect.deleteProperty(masterRead, 'trackVersions');
     Reflect.deleteProperty(masterRead, 'modulationRoutes');
+    Reflect.deleteProperty(masterRead, 'midiTakeFolders');
+    Reflect.deleteProperty(masterRead, 'expressionMaps');
+    Reflect.deleteProperty(masterRead, 'liveLoopGrid');
     delete masterRead.swing;
     delete masterRead.hiHatChoke;
     masterRead.automationReadState = {
@@ -191,6 +206,9 @@ describe('schema-v7 Automation Read state', () => {
     Reflect.deleteProperty(missingRead, 'trackFreezes');
     Reflect.deleteProperty(missingRead, 'trackVersions');
     Reflect.deleteProperty(missingRead, 'modulationRoutes');
+    Reflect.deleteProperty(missingRead, 'midiTakeFolders');
+    Reflect.deleteProperty(missingRead, 'expressionMaps');
+    Reflect.deleteProperty(missingRead, 'liveLoopGrid');
     delete missingRead.swing;
     delete missingRead.hiHatChoke;
     delete missingRead.automationReadState;

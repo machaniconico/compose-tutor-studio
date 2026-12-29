@@ -6,6 +6,11 @@ import {
   INST, ROOT_KEYS, expectedV15, fixture, meaningfulV15, midiClip, note, sampler,
   snapshotAudio, track, type Wire,
 } from '../../project-model/tests/acceptance/r3-3-fixtures';
+function currentProject({ tracks, chordTrack, sections, createdAt, updatedAt, ...fields }: Wire): Wire {
+  return { ...fields, schemaVersion: 16, midiTakeFolders: [], expressionMaps: [], liveLoopGrid: { scenes: [], cells: [], defaultLaunchQuantize: 'bar' },
+    tracks, chordTrack, sections, createdAt, updatedAt };
+}
+
 
 const SHA = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex');
 const bytes = (value: string) => Buffer.from(value, 'utf8');
@@ -74,7 +79,7 @@ const piecesFor = (version: number) => version < 14 ? unpack(LEGACY) : ({
 });
 
 function currentBundleProject(): Wire {
-  const p = meaningfulV15(legacyProject(14));
+  const p: Wire = currentProject(meaningfulV15(legacyProject(14)));
   p.audioAssets[1].checksumSha256 = SHA(snapshotSample);
   p.audioAssets[1].byteLength = snapshotSample.length;
   p.audioAssets.push({ ...p.audioAssets[1], id: 'snapshot-asset-copy' });
@@ -124,7 +129,7 @@ it('bundle_reads_canonical_v10_through_v14', async () => {
     const decoded = await decodePortableProjectBundle(pack(JSON.stringify(legacy), manifest.assets, payload));
     const defaults = version === 14 ? {} : { vcaGroups: [], sidechains: [], trackFreezes: [] };
     const swing = version === 10 ? { swing: 0, hiHatChoke: false } : {};
-    expect(decoded.project, `schema ${version}`).toEqual(expectedV15({ ...legacy, ...defaults, ...swing }));
+    expect(decoded.project, `schema ${version}`).toEqual(currentProject(expectedV15({ ...legacy, ...defaults, ...swing })));
     expect(Buffer.concat(decoded.payloads.map(p => p.bytes))).toEqual(Buffer.from(payload));
   }
   const legacy = legacyProject(14);
@@ -174,7 +179,7 @@ it('bundle_uses_source_byte_limit_before_legacy_expansion', async () => {
   expect(text.length).toBeLessThan(16_777_216);
   const { manifest, payload } = piecesFor(14);
   const result = await decodePortableProjectBundle(pack(text, manifest.assets, payload));
-  expect(result.project).toMatchObject({ schemaVersion: 15, trackVersions: [], modulationRoutes: [] });
+  expect(result.project).toMatchObject({ schemaVersion: 16, trackVersions: [], modulationRoutes: [], midiTakeFolders: [], expressionMaps: [], liveLoopGrid: { scenes: [], cells: [], defaultLaunchQuantize: 'bar' } });
   await expect(encodePortableProjectBundle(result.project, { read: async () => sample }))
     .rejects.toMatchObject(new PortableProjectBundleError('too-large'));
   await rejects(pack(text.replace('R3-2 Base', 'R3-2 Base!'), manifest.assets, payload), 'too-large');
@@ -185,7 +190,7 @@ it('bundle_distinguishes_noncanonical_invalid_and_future_project', async () => {
     const p = version === 15 ? expectedV15(legacyProject(14)) : legacyProject(version);
     const { manifest, payload } = piecesFor(version);
     const canonical = JSON.stringify(p);
-    expect((await decodePortableProjectBundle(pack(canonical, manifest.assets, payload))).project.schemaVersion).toBe(15);
+    expect((await decodePortableProjectBundle(pack(canonical, manifest.assets, payload))).project.schemaVersion).toBe(16);
     const { id, ...remaining } = p;
     for (const bad of [canonical.replace(':', ': '), JSON.stringify({ ...remaining, id }),
       canonical.replace('"volume":1,', '"volume":1.0,'), '\uFEFF' + canonical]) {
@@ -205,7 +210,7 @@ it('bundle_distinguishes_noncanonical_invalid_and_future_project', async () => {
     await rejects(pack(JSON.stringify(p), manifest.assets, payload), 'invalid-project');
   }
   const { manifest, payload } = piecesFor(14);
-  await rejects(pack(JSON.stringify({ ...expectedV15(legacyProject(14)), schemaVersion: 16 }), manifest.assets, payload), 'unsupported-version');
+  await rejects(pack(JSON.stringify({ ...expectedV15(legacyProject(14)), schemaVersion: 17 }), manifest.assets, payload), 'unsupported-version');
 });
 
 it('bundle_validates_snapshot_payloads_before_adoption', async () => {

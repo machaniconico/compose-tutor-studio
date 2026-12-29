@@ -46,6 +46,8 @@ export type NoteEvent = {
   startBeat: number;
   durationBeats: number;
   velocity: number;
+  expression?: NoteExpression;
+  articulationId?: string;
 };
 
 export type MidiControlType = 'sustain' | 'modulation' | 'expression' | 'pitchBend';
@@ -368,6 +370,31 @@ export type AudioRouting = {
   sends: AudioSend[];
 };
 
+export type NoteExpression = { pitchBendCents?: number; timbre?: number; pressure?: number };
+export type Articulation = {
+  id: string; name: string; shortName: string;
+  keyswitchPitch?: number; ccNumber?: number; ccValue?: number; velocityOffset?: number;
+  gateRatio?: number; attackScale?: number; releaseScale?: number;
+};
+export type ExpressionMap = { id: string; name: string; trackId: string; articulations: Articulation[] };
+export type LocalDrumEvent = Omit<DrumEvent, 'stepIndex'> & { beat: number };
+type LocalEvents = { notes: NoteEvent[]; controlEvents?: MidiControlPoint[] } | { drumEvents: LocalDrumEvent[] };
+export type MidiTake = { id: string; name: string } & LocalEvents;
+export type MidiCompSegment = { id: string; takeId: string; offsetBeats: number; lengthBeats: number };
+export type MidiTakeFolder = {
+  id: string; trackId: string; startBeat: number; lengthBeats: number;
+  takes: MidiTake[]; compSegments: MidiCompSegment[];
+};
+export type LaunchQuantize = 'none' | 'beat' | 'half-bar' | 'bar' | 'two-bars';
+export type LiveLoopScene = { id: string; name: string; launchQuantize: LaunchQuantize; color?: string };
+export type LiveLoopCell = {
+  id: string; trackId: string; sceneId: string; loop: boolean; lengthBeats: number; launchQuantize?: LaunchQuantize;
+} & (LocalEvents | {
+  audioAssetId: string; sourceStartFrame: number; sourceFrameCount: number;
+  fadeInFrames: number; fadeOutFrames: number; gainDb: number;
+});
+export type LiveLoopGrid = { scenes: LiveLoopScene[]; cells: LiveLoopCell[]; defaultLaunchQuantize: LaunchQuantize };
+
 export type Project = {
   id: string;
   schemaVersion: number;
@@ -394,6 +421,9 @@ export type Project = {
   trackFreezes: TrackFreezeRecord[];
   trackVersions: TrackVersionSet[];
   modulationRoutes: ModulationRoute[];
+  midiTakeFolders: MidiTakeFolder[];
+  expressionMaps: ExpressionMap[];
+  liveLoopGrid: LiveLoopGrid;
   tracks: Track[];
   chordTrack: ChordEvent[];
   sections: Section[];

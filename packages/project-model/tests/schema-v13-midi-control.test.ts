@@ -49,7 +49,7 @@ function projectWithMidiClip() {
 
 describe('schema v13: MIDI controlPoints (CC64 sustain / CC1 mod / CC11 expr / pitchBend)', () => {
   it('migrates v12 cleanly to v13 and rejects pre-v13 controlPoints smuggling', () => {
-    expect(CURRENT_SCHEMA_VERSION).toBe(15);
+    expect(CURRENT_SCHEMA_VERSION).toBe(16);
     const v12 = structuredClone(createEmptyProject({ clock: fixedClock })) as unknown as Record<string, unknown>;
     v12.schemaVersion = 12;
     Reflect.deleteProperty(v12, 'vcaGroups');
@@ -57,8 +57,11 @@ describe('schema v13: MIDI controlPoints (CC64 sustain / CC1 mod / CC11 expr / p
     Reflect.deleteProperty(v12, 'trackFreezes');
     Reflect.deleteProperty(v12, 'trackVersions');
     Reflect.deleteProperty(v12, 'modulationRoutes');
+    Reflect.deleteProperty(v12, 'midiTakeFolders');
+    Reflect.deleteProperty(v12, 'expressionMaps');
+    Reflect.deleteProperty(v12, 'liveLoopGrid');
     const migrated = migrateProject(v12);
-    expect(migrated.schemaVersion).toBe(15);
+    expect(migrated.schemaVersion).toBe(16);
 
     const smuggled = structuredClone(projectWithMidiClip().project) as unknown as Record<string, unknown>;
     smuggled.schemaVersion = 12;
@@ -67,6 +70,9 @@ describe('schema v13: MIDI controlPoints (CC64 sustain / CC1 mod / CC11 expr / p
     Reflect.deleteProperty(smuggled, 'trackFreezes');
     Reflect.deleteProperty(smuggled, 'trackVersions');
     Reflect.deleteProperty(smuggled, 'modulationRoutes');
+    Reflect.deleteProperty(smuggled, 'midiTakeFolders');
+    Reflect.deleteProperty(smuggled, 'expressionMaps');
+    Reflect.deleteProperty(smuggled, 'liveLoopGrid');
     const tracks = smuggled.tracks as Array<{ clips: Array<Record<string, unknown>> }>;
     tracks[0]!.clips[0]!.controlPoints = [
       { id: 'cp1', control: 'sustain', beat: 0, value: 1 },
@@ -79,6 +85,9 @@ describe('schema v13: MIDI controlPoints (CC64 sustain / CC1 mod / CC11 expr / p
   it.each([13, 14, 15])('requires normalized modulation in v%i', schemaVersion => {
     const { project } = projectWithMidiClip();
     const input = { ...project, schemaVersion };
+    Reflect.deleteProperty(input, 'midiTakeFolders');
+    Reflect.deleteProperty(input, 'expressionMaps');
+    Reflect.deleteProperty(input, 'liveLoopGrid');
     if (schemaVersion < 15) {
       Reflect.deleteProperty(input, 'trackVersions');
       Reflect.deleteProperty(input, 'modulationRoutes');

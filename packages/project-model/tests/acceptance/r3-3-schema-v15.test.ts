@@ -9,6 +9,11 @@ import {
   meaningfulV15, midiCc, midiClip, note, point, region, resolvedStoredProject, richV14,
   route, sendTarget, syncLfo, totalItemsProject, track, versions, volume, type Wire,
 } from './r3-3-fixtures';
+function currentProject({ tracks, chordTrack, sections, createdAt, updatedAt, ...fields }: Wire): Wire {
+  return { ...fields, schemaVersion: 16, midiTakeFolders: [], expressionMaps: [], liveLoopGrid: { scenes: [], cells: [], defaultLaunchQuantize: 'bar' },
+    tracks, chordTrack, sections, createdAt, updatedAt };
+}
+
 
 type Change = (p: Wire) => void;
 const asProject = (value: unknown): Project => value as Project;
@@ -24,7 +29,7 @@ const changed = (original: Wire, change: Change): Wire => {
 
 function accept(p: Wire, label = 'valid v15'): Project {
   const object = decodeProject(p);
-  expect(object, label).toMatchObject({ ok: true, sourceSchemaVersion: 15, migrated: false });
+  expect(object, label).toMatchObject({ ok: true, sourceSchemaVersion: 16, migrated: false });
   if (!object.ok) throw new Error(label);
   expect(object.project, label).toEqual(p);
   expect(decodeProjectJson(JSON.stringify(p)), label).toEqual(object);
@@ -74,7 +79,7 @@ it('migration_v14_adds_only_two_empty_arrays', () => {
   const input = richV14();
   const before = structuredClone(input);
   freeze(input);
-  const expected = expectedV15(before);
+  const expected = currentProject(expectedV15(before));
   const migrated = migrateProject(input);
   expect(migrated).toEqual(expected);
   expect(input).toEqual(before);
@@ -83,12 +88,12 @@ it('migration_v14_adds_only_two_empty_arrays', () => {
     ok: true, sourceSchemaVersion: 14, migrated: true, project: expected,
   });
   for (const make of [createDefaultProject, createEmptyProject]) {
-    expect(make()).toMatchObject({ schemaVersion: 15, trackVersions: [], modulationRoutes: [] });
+    expect(make()).toMatchObject({ schemaVersion: 16, trackVersions: [], modulationRoutes: [], midiTakeFolders: [], expressionMaps: [], liveLoopGrid: { scenes: [], cells: [], defaultLaunchQuantize: 'bar' } });
   }
 });
 
 it('canonical_v15_json_is_byte_stable', () => {
-  const expected = meaningfulV15();
+  const expected = currentProject(meaningfulV15());
   const lead = track(expected, INST);
   const { automationLanes, ...plain } = lead.clips[0];
   lead.clips[0] = { ...plain, controlPoints: [{ id: 'canonical-cc', control: 'modulation', beat: 1, value: 0.5 }], automationLanes };
@@ -121,7 +126,7 @@ it('legacy_smuggling_and_future_versions_are_distinct', () => {
       : version === 14 ? fixture('r3-2/base-v14.json')
         : { ...fixture('r3-2/base-v13.json'), schemaVersion: version };
     expect(decodeProject(input), `v${version} control`).toMatchObject({
-      ok: true, migrated: true, sourceSchemaVersion: version, project: { schemaVersion: 15 },
+      ok: true, migrated: true, sourceSchemaVersion: version, project: { schemaVersion: 16 },
     });
     for (const value of [[], null, false]) {
       for (const key of ['trackVersions', 'modulationRoutes']) {
@@ -131,9 +136,9 @@ it('legacy_smuggling_and_future_versions_are_distinct', () => {
         'tracks[0].clips[0].automationLanes', 'unknown-key', `v${version} clip`);
     }
   }
-  const v15 = baseV15();
-  for (const schemaVersion of [16, 9_007_199_254_740_991, undefined, null, '15', 0, 15.5, 9_007_199_254_740_992]) {
-    const code = schemaVersion === 16 || schemaVersion === 9_007_199_254_740_991
+  const v15 = currentProject(baseV15());
+  for (const schemaVersion of [17, 9_007_199_254_740_991, undefined, null, '15', 0, 15.5, 9_007_199_254_740_992]) {
+    const code = schemaVersion === 17 || schemaVersion === 9_007_199_254_740_991
       ? 'future-schema-version' : 'invalid-schema-version';
     const p = { ...v15, schemaVersion };
     if (schemaVersion === undefined) delete p.schemaVersion;
@@ -143,11 +148,11 @@ it('legacy_smuggling_and_future_versions_are_distinct', () => {
   }
   const legacy = fixture('r3-2/base-v14.json');
   legacy.tracks[0].instrument.params = { trackVersions: 1, modulationRoutes: 0, automationLanes: 0 };
-  expect(decodeProject(legacy)).toMatchObject({ ok: true, project: expectedV15(legacy) });
+  expect(decodeProject(legacy)).toMatchObject({ ok: true, project: currentProject(expectedV15(legacy)) });
 });
 
 it('required_optional_and_unknown_fields_are_closed', () => {
-  const p = meaningfulV15();
+  const p = currentProject(meaningfulV15());
   const scope: [string, (p: Wire) => Wire, string[]][] = [
     ['', x => x, ['trackVersions', 'modulationRoutes']],
     ['tracks[0].clips[0]', work, ['id', 'trackId', 'type', 'startBeat', 'lengthBeats', 'loop', 'notes']],
@@ -214,7 +219,7 @@ it('required_optional_and_unknown_fields_are_closed', () => {
 });
 
 it('track_versions_validate_scope_and_caps', () => {
-  const p = baseV15();
+  const p = currentProject(baseV15());
   p.trackVersions = [
     versions(INST, 'lead-version', [midiClip('other-work')]),
     versions(DRUM, 'drum-version', [{ ...track(p, DRUM).clips[0], id: 'saved-drums', drumEvents: [] }]),
@@ -238,7 +243,7 @@ it('track_versions_validate_scope_and_caps', () => {
       id: 'wrong-kind', trackId: INST, drumEvents: [] }]; },
     ...[BUS, MASTER, 'missing-track'].map(id => (q: Wire) => { q.trackVersions.push(versions(id, 'bad-owner')); }),
   ]) reject(changed(p, change));
-  const cap = baseV15();
+  const cap = currentProject(baseV15());
   cap.trackVersions = [];
   for (let i = 0; i < 129; i += 1) {
     const trackId = `eligible-${i}`;
@@ -251,7 +256,7 @@ it('track_versions_validate_scope_and_caps', () => {
 });
 
 it('snapshot_clip_validation_matches_clip_contract', () => {
-  const p = baseV15();
+  const p = currentProject(baseV15());
   p.trackVersions = [versions(AUDIO, 'audio-version', [{
     ...track(p, AUDIO).clips[0], id: 'saved-audio',
     startBeat: 16 - 1 / 960, lengthBeats: 1 / 960,
@@ -274,7 +279,7 @@ it('snapshot_clip_validation_matches_clip_contract', () => {
 });
 
 it('ids_are_global_and_aliases_are_collection_local', () => {
-  const p = meaningfulV15();
+  const p = currentProject(meaningfulV15());
   const set = p.trackVersions[0];
   set.versions[0].clips.unshift(alias('alias-first', set.versions[0].clips[0]));
   set.versions[1].clips = [midiClip('another-version-source')];
@@ -290,7 +295,7 @@ it('ids_are_global_and_aliases_are_collection_local', () => {
     (q: Wire) => { q.trackVersions[0].versions[0].clips.push(alias('chain', first(q))); },
     (q: Wire) => { const clips = q.trackVersions[0].versions[0].clips; clips[1] = alias(clips[1].id, first(q)); },
   ]) reject(changed(p, change));
-  const ids = meaningfulV15();
+  const ids = currentProject(meaningfulV15());
   snapshot(ids).controlPoints = [{ id: 'saved-cc', control: 'modulation', beat: 1, value: 0.5 }];
   ids.trackVersions.push(versions(DRUM, 'saved-drum-version', [{
     ...track(ids, DRUM).clips[0], id: 'saved-drum-clip',
@@ -309,7 +314,7 @@ it('ids_are_global_and_aliases_are_collection_local', () => {
 });
 
 it('new_strings_use_utf16_lengths_without_rewriting', () => {
-  const p = meaningfulV15();
+  const p = currentProject(meaningfulV15());
   const version = (q: Wire) => q.trackVersions[0].versions[0];
   const fields: [string, (q: Wire, s: string) => void][] = [
     ['version id', (q, s) => { version(q).id = s; q.trackVersions[0].activeVersionId = s; }],
@@ -344,7 +349,7 @@ it('new_strings_use_utf16_lengths_without_rewriting', () => {
 
 it('region_automation_is_clip_local_and_bounded', () => {
   for (const [owner, index] of [[INST, 0], [DRUM, 2], [AUDIO, 3]] as const) {
-    const p = baseV15();
+    const p = currentProject(baseV15());
     const clip = track(p, owner).clips[0];
     Object.assign(clip, { startBeat: 4, lengthBeats: 4, automationLanes: [region('region', volume(owner), [
       { ...point('p-0', 0, 0, 'hold'), curve: -1 },
@@ -360,7 +365,7 @@ it('region_automation_is_clip_local_and_bounded', () => {
       reject(changed(p, q => { points(q)[0].curve = curve; }), `tracks[${index}].clips[0].automationLanes[0].points[0].curve`);
     }
   }
-  const p = baseV15();
+  const p = currentProject(baseV15());
   work(p).automationLanes = [];
   accept(p);
   const atPointCap = changed(p, q => {
@@ -399,7 +404,7 @@ const insertParams = {
 };
 
 it('region_targets_use_exact_values_and_lane_scope', () => {
-  const p = baseV15();
+  const p = currentProject(baseV15());
   const lead = track(p, INST);
   p.audioRouting.sends[0].enabled = false;
   const targets: { target: ReturnType<typeof volume>; min: number; max: number }[] = [
@@ -448,7 +453,7 @@ it('region_targets_use_exact_values_and_lane_scope', () => {
 });
 
 it('lfo_source_validates_xor_and_scalar_bounds', () => {
-  const p = baseV15();
+  const p = currentProject(baseV15());
   p.modulationRoutes = [route('lfo')];
   for (const waveform of ['sine', 'triangle', 'saw', 'square', 'randomHold']) {
     accept(changed(p, q => { source(q).waveform = waveform; }));
@@ -480,7 +485,7 @@ it('lfo_source_validates_xor_and_scalar_bounds', () => {
 });
 
 it('midi_cc_source_validates_integer_and_mapping_bounds', () => {
-  const p = baseV15();
+  const p = currentProject(baseV15());
   p.modulationRoutes = [route('cc', midiCc())];
   for (const channel of [0, 15, 'any']) {
     for (const ccNumber of [0, 127]) {
@@ -503,7 +508,7 @@ it('midi_cc_source_validates_integer_and_mapping_bounds', () => {
 });
 
 it('route_targets_and_project_cap_are_enforced', () => {
-  const p = baseV15();
+  const p = currentProject(baseV15());
   p.modulationRoutes = Array.from({ length: 256 }, (_, i) => route(`route-${i}`));
   accept(p);
   reject(changed(p, q => { q.modulationRoutes.push(route('route-over')); }), 'modulationRoutes');
@@ -527,7 +532,7 @@ it('route_targets_and_project_cap_are_enforced', () => {
 });
 
 it('total_items_counts_snapshot_regions_and_routes', () => {
-  const p = totalItemsProject();
+  const p = currentProject(totalItemsProject());
   accept(p, '200000 total items');
   for (const add of [
     (q: Wire) => { q.chordTrack[1].notes.push(60); },
@@ -538,7 +543,7 @@ it('total_items_counts_snapshot_regions_and_routes', () => {
 
 it('resolved_stored_counts_all_versions_and_local_aliases', () => {
   for (const drum of [false, true]) {
-    const p = resolvedStoredProject(drum);
+    const p = currentProject(resolvedStoredProject(drum));
     accept(p, '200 * (1 + 999) = 200000 resolved items');
     const withRegion = changed(p, q => {
       for (const clip of q.trackVersions[0].versions[0].clips) clip.loop = true;
@@ -561,7 +566,7 @@ function mutationResult(result: Wire): Wire {
 }
 
 it('mutation_cascades_preserve_other_owners_and_ids', () => {
-  const raw = meaningfulV15();
+  const raw = currentProject(meaningfulV15());
   const audio = track(raw, AUDIO).clips[0];
   audio.audioAssetId = 'snapshot-asset';
   audio.automationLanes = [region('audio-work-region', volume(AUDIO))];
@@ -613,7 +618,7 @@ it('mutation_cascades_preserve_other_owners_and_ids', () => {
 });
 
 it('clip_reshaping_with_region_lanes_is_lossless_or_rejected', () => {
-  const raw = meaningfulV15();
+  const raw = currentProject(meaningfulV15());
   track(raw, AUDIO).clips[0].automationLanes = [region('trim-region', volume(AUDIO), [point('end-point', 1)])];
   const p = accept(raw);
   const before = structuredClone(p);

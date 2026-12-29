@@ -55,6 +55,9 @@ function legacyRecord(project: Project, schemaVersion: 1 | 2 | 3 | 4 | 5) {
   Reflect.deleteProperty(legacy, 'trackFreezes');
   Reflect.deleteProperty(legacy, 'trackVersions');
   Reflect.deleteProperty(legacy, 'modulationRoutes');
+  Reflect.deleteProperty(legacy, 'midiTakeFolders');
+  Reflect.deleteProperty(legacy, 'expressionMaps');
+  Reflect.deleteProperty(legacy, 'liveLoopGrid');
   delete legacy.swing;
   delete legacy.hiHatChoke;
   delete legacy.automationReadState;
@@ -101,8 +104,8 @@ describe('schema-v6 Automation lane bypass', () => {
   it('keeps schema-v6 lane bypass in the current schema and creates every new lane active', () => {
     const project = projectWithLane();
 
-    expect(CURRENT_SCHEMA_VERSION).toBe(15);
-    expect(project.schemaVersion).toBe(15);
+    expect(CURRENT_SCHEMA_VERSION).toBe(16);
+    expect(project.schemaVersion).toBe(16);
     expect(project.automationLanes).toEqual([{
       id: 'schema-v6-lane',
       bypassed: false,
@@ -124,8 +127,8 @@ describe('schema-v6 Automation lane bypass', () => {
     const legacy = legacyRecord(current, 5);
     const before = structuredClone(legacy);
     const expected = structuredClone(legacy);
-    expected.schemaVersion = 15;
-    Object.assign(expected, { vcaGroups: [], sidechains: [], trackFreezes: [], trackVersions: [], modulationRoutes: [] });
+    expected.schemaVersion = 16;
+    Object.assign(expected, { vcaGroups: [], sidechains: [], trackFreezes: [], trackVersions: [], modulationRoutes: [], midiTakeFolders: [], expressionMaps: [], liveLoopGrid: { scenes: [], cells: [], defaultLaunchQuantize: 'bar' } });
     expected.swing = 0;
     expected.hiHatChoke = false;
     expected.automationReadState = { globalEnabled: true, disabledTrackIds: [] };
@@ -151,7 +154,7 @@ describe('schema-v6 Automation lane bypass', () => {
     expect(decoded.ok).toBe(true);
     if (!decoded.ok) return;
     expect(decoded).toMatchObject({ sourceSchemaVersion: 1, migrated: true });
-    expect(decoded.project.schemaVersion).toBe(15);
+    expect(decoded.project.schemaVersion).toBe(16);
     expect(decoded.project.automationLanes).toEqual([]);
     expect(decoded.project.automationReadState).toEqual({
       globalEnabled: true,

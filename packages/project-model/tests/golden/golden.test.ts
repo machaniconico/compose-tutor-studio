@@ -18,13 +18,13 @@ const cases = goldenCases();
 
 describe('golden: v13 encodeProjectJson bytes', () => {
   beforeAll(() => {
-    expect(CURRENT_SCHEMA_VERSION).toBe(15);
+    expect(CURRENT_SCHEMA_VERSION).toBe(16);
   });
 
   it.each(cases.map((c) => [c.name, c] as const))('%s: encoded bytes are pinned', (name, c) => {
     const encoded = encodeProjectJson(buildCase(c));
     if (!encoded.ok) throw new Error(`encode failed: ${JSON.stringify(encoded.error)}`);
-    expect(JSON.parse(encoded.json).schemaVersion).toBe(15);
+    expect(JSON.parse(encoded.json).schemaVersion).toBe(16);
     checkGolden(join(EXPECTED_DIR, `${name}.json`), `${encoded.json}\n`);
     const sha = createHash('sha256').update(encoded.json).digest('hex');
     checkGolden(join(EXPECTED_DIR, `${name}.sha256`), `${sha}\n`);

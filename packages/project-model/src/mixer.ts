@@ -33,9 +33,10 @@ export function collectPlaybackAudioAssetIds({ tracks, audioTakeFolders }: Asset
 }
 
 export function collectReferencedAudioAssetIds(
-  project: AssetOwners & Partial<Pick<Project, 'trackVersions'>>,
+  project: AssetOwners & Partial<Pick<Project, 'trackVersions' | 'liveLoopGrid'>>,
 ): Set<string> {
   const ids = new Set<string>();
+  for (const cell of project.liveLoopGrid?.cells ?? []) if ('audioAssetId' in cell) ids.add(cell.audioAssetId);
   for (const clip of storedClips(project)) {
     if (clip.type === 'audio' && clip.audioAssetId) ids.add(clip.audioAssetId);
   }

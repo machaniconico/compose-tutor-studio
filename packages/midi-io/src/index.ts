@@ -51,3 +51,5 @@ export type {
   MidiParseLimits,
   MidiParseOptions,
 } from './import.js';
+
+export * from './project-import.js';

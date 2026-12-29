@@ -89,12 +89,15 @@ describe('schema-v9 Audio Warp', () => {
     Reflect.deleteProperty(v8, 'trackFreezes');
     Reflect.deleteProperty(v8, 'trackVersions');
     Reflect.deleteProperty(v8, 'modulationRoutes');
+    Reflect.deleteProperty(v8, 'midiTakeFolders');
+    Reflect.deleteProperty(v8, 'expressionMaps');
+    Reflect.deleteProperty(v8, 'liveLoopGrid');
     delete v8.swing;
     delete v8.hiHatChoke;
     const tracks = v8.tracks as Array<{ clips: Array<Record<string, unknown>> }>;
     delete tracks.at(-1)!.clips[0]!.audioWarp;
-    expect(CURRENT_SCHEMA_VERSION).toBe(15);
-    expect(migrateProject(v8)).toEqual({ ...v8, schemaVersion: 15, vcaGroups: [], sidechains: [], trackFreezes: [], trackVersions: [], modulationRoutes: [], swing: 0, hiHatChoke: false });
+    expect(CURRENT_SCHEMA_VERSION).toBe(16);
+    expect(migrateProject(v8)).toEqual({ ...v8, schemaVersion: 16, vcaGroups: [], sidechains: [], trackFreezes: [], trackVersions: [], modulationRoutes: [], midiTakeFolders: [], expressionMaps: [], liveLoopGrid: { scenes: [], cells: [], defaultLaunchQuantize: 'bar' }, swing: 0, hiHatChoke: false });
 
     tracks.at(-1)!.clips[0]!.audioWarp = {};
     const smuggled = decodeProject(v8);

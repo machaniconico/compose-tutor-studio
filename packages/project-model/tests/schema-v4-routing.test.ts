@@ -50,6 +50,9 @@ function schemaV3Record(project: Project): Record<string, unknown> {
   Reflect.deleteProperty(legacy, 'trackFreezes');
   Reflect.deleteProperty(legacy, 'trackVersions');
   Reflect.deleteProperty(legacy, 'modulationRoutes');
+  Reflect.deleteProperty(legacy, 'midiTakeFolders');
+  Reflect.deleteProperty(legacy, 'expressionMaps');
+  Reflect.deleteProperty(legacy, 'liveLoopGrid');
   delete legacy.swing;
   delete legacy.hiHatChoke;
   delete legacy.audioRouting;

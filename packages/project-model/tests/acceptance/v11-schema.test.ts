@@ -48,6 +48,9 @@ function v11Record(): Record<string, unknown> {
   Reflect.deleteProperty(record, 'trackFreezes');
   Reflect.deleteProperty(record, 'trackVersions');
   Reflect.deleteProperty(record, 'modulationRoutes');
+  Reflect.deleteProperty(record, 'midiTakeFolders');
+  Reflect.deleteProperty(record, 'expressionMaps');
+  Reflect.deleteProperty(record, 'liveLoopGrid');
   return record;
 }
 
@@ -60,6 +63,9 @@ function v10Record(): Record<string, unknown> {
   Reflect.deleteProperty(record, 'trackFreezes');
   Reflect.deleteProperty(record, 'trackVersions');
   Reflect.deleteProperty(record, 'modulationRoutes');
+  Reflect.deleteProperty(record, 'midiTakeFolders');
+  Reflect.deleteProperty(record, 'expressionMaps');
+  Reflect.deleteProperty(record, 'liveLoopGrid');
   delete record.swing;
   delete record.hiHatChoke;
   return record;

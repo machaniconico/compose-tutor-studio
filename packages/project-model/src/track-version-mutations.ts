@@ -1,3 +1,4 @@
+import { pruneLostAssets } from './performance-mutations';
 import type { Project, Clip } from './types';
 import { validVersionText } from './validation';
 import { MAX_TRACK_VERSION_SETS, MAX_VERSIONS_PER_TRACK, MAX_CLIPS_PER_TRACK } from './limits';
@@ -63,7 +64,7 @@ function change(p: Project, trackId: string, action: Action, ids?: IdOptions) {
     const trackVersions = [...p.trackVersions];
     trackVersions.splice(set ? trackVersions.indexOf(set) : trackVersions.length, set ? 1 : 0,
       ...(versions.length ? [{ trackId, activeVersionId, versions }] : []));
-    return [{ ...p, tracks, trackVersions }, { trackId, versionId, activeVersionId: versions.length ? activeVersionId : null }];
+    return [pruneLostAssets(p, { ...p, tracks, trackVersions }), { trackId, versionId, activeVersionId: versions.length ? activeVersionId : null }];
   });
 }
 export const createTrackVersion = (p: Project, t: string, name: string, ids?: IdOptions) => change(p,t,{kind:'create', name},ids);

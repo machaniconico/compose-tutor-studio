@@ -1,3 +1,4 @@
+import { validatePerformance } from './performance-validation';
 // Project validation. Enforces docs/06_data_model.md section 5 plus structural
 // integrity checks (unique ids, clip.trackId references an existing track).
 
@@ -1525,6 +1526,7 @@ export function validateProject(project: Project): ValidationResult {
     }
   });
 
+  validatePerformance(project, markId, push);
   const scheduleBudget = preflightScheduleEventBudget(
     project,
     {

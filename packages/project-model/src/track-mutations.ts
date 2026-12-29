@@ -1,5 +1,6 @@
 import { cloneRegionLanes } from './region-automation';
-import { collectReferencedAudioAssetIds, reconcileMixerReferences } from './mixer';
+import { clonePerformance, pruneLostAssets } from './performance-mutations';
+import { reconcileMixerReferences } from './mixer';
 // Pure, immutable track-management mutations. These helpers deliberately do
 // not stamp Project.updatedAt; the application store owns revision timestamps.
 
@@ -39,7 +40,7 @@ export type TrackEntityIdKind =
   | 'send'
   | 'folder'
   | 'take'
-  | 'segment';
+  | 'segment' | 'map' | 'articulation' | 'cell';
 export type TrackIdFactory = (kind: TrackEntityIdKind) => string;
 
 export type TrackMutationErrorCode =
@@ -562,6 +563,11 @@ export function duplicateTrack(
     return success({
       ...project,
       tracks,
+      ...clonePerformance(project, source.id, duplicate, kind => {
+        const result = allocateId(kind, idFactory, reserved);
+        if (!result.ok) throw new Error('Could not allocate a fresh ID.');
+        return result.id;
+      }),
       audioTakeFolders: [...project.audioTakeFolders, ...audioTakeFolders],
       audioRouting: {
         outputs,
@@ -626,16 +632,6 @@ export function removeTrack(project: Project, trackId: string): TrackMutationRes
     const audioTakeFolders = project.audioTakeFolders.filter(
       (folder) => folder.trackId !== trackId,
     );
-    const removedAudioAssetIds = collectReferencedAudioAssetIds({
-      trackVersions: project.trackVersions.filter(set => set.trackId === trackId),
-      tracks: [track], audioTakeFolders: project.audioTakeFolders.filter(folder => folder.trackId === trackId),
-    });
-    const remainingAudioAssetIds = collectReferencedAudioAssetIds({
-      tracks, audioTakeFolders, trackVersions: project.trackVersions.filter(set => set.trackId !== trackId),
-    });
-    const audioAssets = project.audioAssets.filter(
-      (asset) => !removedAudioAssetIds.has(asset.id) || remainingAudioAssetIds.has(asset.id),
-    );
     const audioRouting = {
       outputs: project.audioRouting.outputs
         .filter((output) => output.sourceTrackId !== trackId)
@@ -648,15 +644,17 @@ export function removeTrack(project: Project, trackId: string): TrackMutationRes
         (send) => send.sourceTrackId !== trackId && send.targetBusId !== trackId,
       ),
     };
-    return success(reconcileMixerReferences({
+    return success(pruneLostAssets(project, reconcileMixerReferences({
       ...project,
       tracks,
       automationLanes,
       automationReadState: reconcileAutomationReadState(project, tracks),
       audioTakeFolders,
-      audioAssets,
+      midiTakeFolders: project.midiTakeFolders.filter(f => f.trackId !== trackId),
+      expressionMaps: project.expressionMaps.filter(m => m.trackId !== trackId),
+      liveLoopGrid: { ...project.liveLoopGrid, cells: project.liveLoopGrid.cells.filter(c => c.trackId !== trackId) },
       audioRouting,
-    }), trackId, true);
+    })), trackId, true);
   });
 }
 

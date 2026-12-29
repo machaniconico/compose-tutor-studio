@@ -1,4 +1,4 @@
-import { CURRENT_SCHEMA_VERSION } from './factories';
+import { CURRENT_SCHEMA_VERSION, emptyPerformanceData } from './factories';
 import { detectProjectFormat, LEGACY_WAVE5_FORMAT_MESSAGE } from './project-format';
 
 /** A single, consecutive project-schema migration. */
@@ -346,6 +346,7 @@ export const MIGRATIONS: readonly Migration[] = Object.freeze([
   { from: 14, to: 15, migrate: project => ({
     ...project, schemaVersion: 15, trackVersions: [], modulationRoutes: [],
   }) },
+  { from: 15, to: 16, migrate: project => ({ ...project, schemaVersion: 16, ...emptyPerformanceData() }) },
 ]);
 
 export type ProjectMigrationErrorCode =

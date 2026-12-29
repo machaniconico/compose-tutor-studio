@@ -586,7 +586,7 @@ export function commitNoteUpdates(
     const current = currentById.get(update.id);
     if (!current) return [];
     const candidate: NoteEvent = {
-      id: current.id,
+      ...current,
       pitch: update.patch.pitch ?? current.pitch,
       startBeat: update.patch.startBeat ?? current.startBeat,
       durationBeats: update.patch.durationBeats ?? current.durationBeats,
@@ -649,7 +649,7 @@ export function duplicateNotesAt(
 
   const sourceById = new Map((clip.notes ?? []).map((note) => [note.id, note]));
   const seen = new Set<string>();
-  const validated: Array<Omit<NoteEvent, 'id'>> = [];
+  const validated: NoteEvent[] = [];
   for (const placement of placements) {
     if (seen.has(placement.sourceId)) return [];
     seen.add(placement.sourceId);
@@ -657,19 +657,12 @@ export function duplicateNotesAt(
     const source = sourceById.get(placement.sourceId);
     if (!source) return [];
     const candidate: NoteEvent = {
-      id: source.id,
+      ...structuredClone(source),
       pitch: placement.pitch,
       startBeat: placement.startBeat,
-      durationBeats: source.durationBeats,
-      velocity: source.velocity,
     };
     if (!isValidNoteForClip(candidate, clip)) return [];
-    validated.push({
-      pitch: candidate.pitch,
-      startBeat: candidate.startBeat,
-      durationBeats: candidate.durationBeats,
-      velocity: candidate.velocity,
-    });
+    validated.push(candidate);
   }
 
   const duplicates: NoteEvent[] = validated.map((note) => ({ ...note, id: uid('note') }));

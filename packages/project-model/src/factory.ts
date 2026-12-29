@@ -4,7 +4,7 @@
 
 import { makeId } from './ids';
 import {
-  CURRENT_SCHEMA_VERSION,
+  CURRENT_SCHEMA_VERSION, emptyPerformanceData,
   createMidiClip,
   createDrumClip,
 } from './factories';
@@ -134,6 +134,7 @@ export function createDefaultProject(opts: CreateDefaultProjectOpts = {}): Proje
   return {
     id: makeId('project'),
     vcaGroups: [], sidechains: [], trackFreezes: [], trackVersions: [], modulationRoutes: [],
+    ...emptyPerformanceData(),
     schemaVersion: CURRENT_SCHEMA_VERSION,
     swing: 0,
     hiHatChoke: true,

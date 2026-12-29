@@ -18,9 +18,9 @@ const CORPUS = join(import.meta.dirname, '..', '..', 'project-model', 'tests', '
 const text = (name: string): string => readFileSync(join(CORPUS, name), 'utf8').trimEnd();
 const V13 = text('base-v13.json');
 const V14 = text('base-v14.json');
-const V15 = V14.replace('"schemaVersion":14', '"schemaVersion":15')
-  .replace('"trackFreezes":[]', '"trackFreezes":[],"trackVersions":[],"modulationRoutes":[]');
-const V16 = JSON.stringify({ ...JSON.parse(V14), schemaVersion: 16 });
+const V15 = V14.replace('"schemaVersion":14', '"schemaVersion":16')
+  .replace('"trackFreezes":[]', '"trackFreezes":[],"trackVersions":[],"modulationRoutes":[],"midiTakeFolders":[],"expressionMaps":[],"liveLoopGrid":{"scenes":[],"cells":[],"defaultLaunchQuantize":"bar"}');
+const V16 = JSON.stringify({ ...JSON.parse(V14), schemaVersion: 17 });
 const ID = 'r3-2-base';
 
 function decode(json: string): Project {
@@ -113,7 +113,7 @@ describe('R3-2 persistence v14', () => {
     const inspection = await repository.inspectRetainedSnapshots();
     expect(inspection.complete).toBe(true);
     expect(inspection.snapshots.length).toBeGreaterThan(0);
-    for (const snapshot of inspection.snapshots) expect((snapshot.project as Json).schemaVersion).toBe(15);
+    for (const snapshot of inspection.snapshots) expect((snapshot.project as Json).schemaVersion).toBe(16);
   });
 
   it('R3-2-AC-54 saves canonical v15 and keeps the older generation readable', async () => {
@@ -131,7 +131,7 @@ describe('R3-2 persistence v14', () => {
     expect(reloaded.ok && reloaded.value!.project).toEqual(JSON.parse(V15));
     const inspection = await repository.inspectRetainedSnapshots();
     expect(inspection.complete).toBe(true);
-    for (const snapshot of inspection.snapshots) expect((snapshot.project as Json).schemaVersion).toBe(15);
+    for (const snapshot of inspection.snapshots) expect((snapshot.project as Json).schemaVersion).toBe(16);
   });
 
   it('R3-2-AC-55 reports a v16 generation as unsupported without writing', async () => {

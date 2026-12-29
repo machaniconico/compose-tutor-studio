@@ -1,6 +1,6 @@
 import {
   DEFAULT_MAX_PROJECT_JSON_BYTES,
-  MAX_AUDIO_ASSETS,
+  MAX_AUDIO_ASSETS, makeId, collectProjectEntityIds,
   decodeProjectJson,
   encodeProjectJson,
   type Project,
@@ -203,14 +203,26 @@ function serializePortableProject(
 }
 
 /** Compare the source bytes using the canonical key order of that build. */
-function serializeLegacyPortableProject(project: Project, version: number): string | null {
-  if (version < 10 || version > 14 || project.trackVersions.length || project.modulationRoutes.length
-    || project.tracks.some(track => track.clips.some(clip => Object.hasOwn(clip, 'automationLanes')))) return null;
+function serializeLegacyPortableProject(project: Project, version: number, source: string): string | null {
+  const grid = project.liveLoopGrid;
+  if (version < 10 || version > 15 || project.midiTakeFolders.length || project.expressionMaps.length
+    || grid.cells.length || grid.scenes.length || grid.defaultLaunchQuantize !== 'bar') return null;
+  for (const owner of [...project.tracks, ...project.trackVersions.flatMap(set => set.versions)]) {
+    if (owner.clips.some(clip => clip.notes?.some(note =>
+      Object.hasOwn(note, 'expression') || Object.hasOwn(note, 'articulationId')))) return null;
+  }
   // The size limit applies to the original bytes, before migration adds fields.
   // decodeProjectJson has already validated and rebuilt nested objects in source order.
   const current: Record<string, unknown> = { ...project };
-  delete current.trackVersions;
-  delete current.modulationRoutes;
+  delete current.midiTakeFolders;
+  delete current.expressionMaps;
+  delete current.liveLoopGrid;
+  if (version < 15) {
+    if (project.trackVersions.length || project.modulationRoutes.length
+      || project.tracks.some(track => track.clips.some(clip => Object.hasOwn(clip, 'automationLanes')))) return null;
+    delete current.trackVersions;
+    delete current.modulationRoutes;
+  }
   if (version < 14) {
     if (project.vcaGroups.length || project.sidechains.length || project.trackFreezes.length) return null;
     delete current.vcaGroups;
@@ -221,6 +233,16 @@ function serializeLegacyPortableProject(project: Project, version: number): stri
     if (project.swing !== 0 || project.hiHatChoke !== false) return null;
     delete current.swing;
     delete current.hiHatChoke;
+  }
+  if (version === 14 && project.tracks.some(track => track.sampler)) {
+    // Archived v14 Projects can place sampler after effects. Preserve only this
+    // placement from the validated source, rebuilding every other field as usual.
+    const original = JSON.parse(source) as { tracks: object[] };
+    current.tracks = project.tracks.map((track, index) => {
+      if (!track.sampler || Object.keys(original.tracks[index]!).at(-1) !== 'sampler') return track;
+      const { sampler, ...rest } = track;
+      return { ...rest, sampler };
+    });
   }
   current.schemaVersion = version;
   return JSON.stringify(current);
@@ -581,9 +603,10 @@ export async function decodePortableProjectBundle(
     );
   }
   const normalizedProject = canonicalProject(decodedProject.project);
+  if (decodedProject.sourceSchemaVersion < 10) throw new PortableProjectBundleError('non-canonical');
   const expectedAssets = distinctReadyAssets(normalizedProject);
   if (decodedProject.migrated) {
-    if (serializeLegacyPortableProject(normalizedProject, decodedProject.sourceSchemaVersion) !== projectText) {
+    if (serializeLegacyPortableProject(normalizedProject, decodedProject.sourceSchemaVersion, projectText) !== projectText) {
       throw new PortableProjectBundleError('non-canonical');
     }
   } else if (serializePortableProject(normalizedProject) !== projectText) {
@@ -612,3 +635,25 @@ export async function decodePortableProjectBundle(
 
 export const encodeProjectBundle = encodePortableProjectBundle;
 export const decodeProjectBundle = decodePortableProjectBundle;
+
+export async function importPortableProjectBundle(data: Uint8Array, options: {
+  store: (payload: PortableProjectBundlePayload) => Promise<PortableProjectBundleAssetReference>;
+  adopt: (project: Project) => void | Promise<void>;
+  signal: AbortSignal;
+}): Promise<void> {
+  const { signal, store, adopt } = options;
+  signal.throwIfAborted();
+  const { project, payloads } = await decodePortableProjectBundle(data);
+  const used = collectProjectEntityIds(project);
+  let id = makeId('project');
+  while (used.has(id)) id = makeId('project');
+  for (const payload of payloads) {
+    signal.throwIfAborted();
+    const receipt = await store({ ...payload });
+    if (receipt.checksumSha256 !== payload.checksumSha256 || receipt.byteLength !== payload.byteLength) {
+      throw new PortableProjectBundleError('checksum-mismatch');
+    }
+  }
+  signal.throwIfAborted();
+  await adopt({ ...project, id });
+}

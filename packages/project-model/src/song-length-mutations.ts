@@ -21,6 +21,8 @@ export type SongLengthBlockerKind =
   /** A note that starts before the new end but keeps sounding past it. */
   | 'note-overrun'
   | 'audio-take-folder'
+  | 'midi-take-folder'
+  | 'live-loop-cell'
   | 'automation-point'
   | 'tempo-event'
   | 'time-signature-event';
@@ -258,6 +260,13 @@ function findOtherBlockers(
         if (clip.startBeat + clip.lengthBeats > newEndBeat) add('clip', version.name, clip.startBeat);
       }
     }
+  }
+  const names = new Map(project.tracks.map(t => [t.id, t.name]));
+  for (const folder of project.midiTakeFolders) {
+    if (folder.startBeat + folder.lengthBeats > newEndBeat) add('midi-take-folder', names.get(folder.trackId) ?? '', folder.startBeat);
+  }
+  for (const cell of project.liveLoopGrid.cells) {
+    if (cell.lengthBeats > newEndBeat) add('live-loop-cell', names.get(cell.trackId) ?? '', 0);
   }
   for (const folder of project.audioTakeFolders) {
     if (folder.startBeat + folder.lengthBeats > newEndBeat) {

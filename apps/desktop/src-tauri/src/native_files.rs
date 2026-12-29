@@ -11,7 +11,9 @@ use tauri::{
 };
 use tauri_plugin_dialog::DialogExt;
 
-use crate::native_persistence::{check_project_file_json, ProjectFileIssue};
+use crate::native_persistence::{
+    bundle_assets, check_project_file_json, valid_sha256, GenerationIssue, ProjectFileIssue,
+};
 
 const MAIN_WINDOW_LABEL: &str = "main";
 const SUGGESTED_FILENAME_HEADER: &str = "x-cts-suggested-filename";
@@ -882,7 +884,7 @@ fn source_audio_magic_matches(format: SourceAudioFormat, bytes: &[u8]) -> bool {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct ProjectBundleManifest<'a> {
     format: &'a str,
@@ -893,7 +895,7 @@ struct ProjectBundleManifest<'a> {
     assets: Vec<ProjectBundleAssetDescriptor<'a>>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct ProjectBundleProjectDescriptor<'a> {
     byte_length: usize,
@@ -901,7 +903,7 @@ struct ProjectBundleProjectDescriptor<'a> {
     _checksum_sha256: &'a str,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct ProjectBundleAssetDescriptor<'a> {
     #[serde(rename = "checksumSha256")]
@@ -979,8 +981,24 @@ fn validate_project_bundle_bytes(bytes: &[u8]) -> FileResult<()> {
     if manifest.format != "ctsbundle"
         || manifest.version != PROJECT_BUNDLE_VERSION
         || manifest.project.byte_length != project_length
+        || !valid_sha256(manifest.project._checksum_sha256)
         || manifest.assets.len() != project_bundle_u32(header, 20) as usize
         || payload_end != Some(bytes.len())
+    {
+        return Err(NativeFileErrorDto::new(NativeFileErrorCode::InvalidFile));
+    }
+    let expected = bundle_assets(&bytes[manifest_end..project_end]).map_err(|issue| {
+        NativeFileErrorDto::new(match issue {
+            GenerationIssue::Unsupported => NativeFileErrorCode::UnsupportedVersion,
+            GenerationIssue::Corrupt => NativeFileErrorCode::InvalidFile,
+        })
+    })?;
+    if expected.len() != manifest.assets.len()
+        || expected.iter().zip(&manifest.assets).any(|((sha, size), entry)| {
+            sha != entry._checksum_sha256 || *size != entry.byte_length
+        })
+        || serde_json::to_vec(&manifest).ok().as_deref()
+            != Some(&bytes[PROJECT_BUNDLE_HEADER_BYTES..manifest_end])
     {
         return Err(NativeFileErrorDto::new(NativeFileErrorCode::InvalidFile));
     }
@@ -1681,8 +1699,15 @@ mod tests {
         header
     }
 
-    fn project_bundle_with_manifest(manifest: serde_json::Value) -> Vec<u8> {
-        let project = b"{}";
+    fn project_bundle_with_manifest(mut manifest: serde_json::Value) -> Vec<u8> {
+        use sha2::{Digest, Sha256};
+
+        let project = include_str!("../../../../packages/project-model/tests/golden/expected/default-empty.json")
+            .trim_end()
+            .as_bytes();
+        manifest["project"]["byteLength"] = serde_json::json!(project.len());
+        manifest["project"]["checksumSha256"] =
+            serde_json::json!(format!("{:x}", Sha256::digest(project)));
         let asset_count = manifest["assets"].as_array().unwrap().len();
         let payload_length = manifest["assets"]
             .as_array()
@@ -1711,10 +1736,7 @@ mod tests {
         project_bundle_with_manifest(serde_json::json!({
             "format": "ctsbundle",
             "version": 1,
-            "project": {
-                "byteLength": 2,
-                "checksumSha256": "0".repeat(64),
-            },
+            "project": {},
             "assets": [],
         }))
     }
@@ -1811,30 +1833,20 @@ mod tests {
             serde_json::json!({
                 "format": "ctsbundle",
                 "version": 1,
-                "project": {
-                    "byteLength": 2,
-                    "checksumSha256": "0".repeat(64),
-                },
+                "project": {},
                 "assets": [],
                 "unexpected": true,
             }),
             serde_json::json!({
                 "format": "ctsbundle",
                 "version": 1,
-                "project": {
-                    "byteLength": 2,
-                    "checksumSha256": "0".repeat(64),
-                    "unexpected": true,
-                },
+                "project": {"unexpected": true},
                 "assets": [],
             }),
             serde_json::json!({
                 "format": "ctsbundle",
                 "version": 1,
-                "project": {
-                    "byteLength": 2,
-                    "checksumSha256": "0".repeat(64),
-                },
+                "project": {},
                 "assets": [{
                     "checksumSha256": "1".repeat(64),
                     "byteLength": 1,

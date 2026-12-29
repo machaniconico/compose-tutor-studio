@@ -43,7 +43,12 @@ const AUDIO_ASSET_STAGING_DIRECTORY: &str = ".staging";
 const ERASE_MARKER_VERSION: u64 = 1;
 const MAX_ERASE_MARKER_BYTES: u64 = 4 * 1024;
 pub(super) const DATABASE_SCHEMA_VERSION: i64 = 2;
-pub(super) const PROJECT_SCHEMA_VERSION: u64 = 15;
+#[path = "bundle_project.rs"]
+mod bundle_project;
+pub(crate) use bundle_project::bundle_assets;
+#[path = "performance.rs"]
+mod performance;
+pub(super) const PROJECT_SCHEMA_VERSION: u64 = 16;
 const MAX_STRING_CHARS: usize = 4_096;
 const MAX_VCA_GROUPS: usize = 32;
 const MAX_SIDECHAIN_ROUTES: usize = 128;
@@ -336,7 +341,7 @@ enum ValidatedGeneration {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) enum GenerationIssue {
+pub(crate) enum GenerationIssue {
     Corrupt,
     Unsupported,
 }
@@ -344,7 +349,6 @@ pub(super) enum GenerationIssue {
 #[derive(Clone, Debug)]
 struct ResolvedActive {
     generation: GenerationRow,
-    project: Value,
     head_version: Option<String>,
     recovered: bool,
     recovery_reason: Option<ProjectRecoveryReason>,
@@ -608,6 +612,13 @@ struct ProjectDto {
     track_freezes: Option<Vec<TrackFreezeDto>>,
     track_versions: Option<Vec<TrackVersionSetDto>>,
     modulation_routes: Option<Vec<ModulationRouteDto>>,
+    // Validated directly from the raw value, preserving numeric and optional-key semantics.
+    #[serde(rename = "midiTakeFolders")]
+    _folders: Option<serde::de::IgnoredAny>,
+    #[serde(rename = "expressionMaps")]
+    _maps: Option<serde::de::IgnoredAny>,
+    #[serde(rename = "liveLoopGrid")]
+    _grid: Option<serde::de::IgnoredAny>,
     tracks: Vec<TrackDto>,
     chord_track: Vec<ChordDto>,
     sections: Vec<SectionDto>,
@@ -967,6 +978,10 @@ struct AudioPitchRegionDto {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct NoteDto {
+    #[serde(rename = "expression")]
+    _expression: Option<serde::de::IgnoredAny>,
+    #[serde(rename = "articulationId")]
+    _articulation: Option<serde::de::IgnoredAny>,
     id: String,
     pitch: i64,
     start_beat: f64,
@@ -1273,7 +1288,7 @@ impl NativeRepository {
             ensure_sqlite_wal_file_identity(&connection, after_configuration.identities[1])?;
         }
         configuration?;
-        replay_crash_drafts(&mut connection)?;
+        replay_crash_drafts(&mut connection, parent)?;
         garbage_collect_audio_assets(&connection, parent)?;
         runtime.connection = Some(connection);
         runtime.vfs_boundary = Some(vfs_boundary);
@@ -2455,7 +2470,10 @@ impl NativeRepository {
             project_json,
             RepositoryOperation::Save,
             Some(&request.project_id),
-        )?;
+        ).map_err(|error| if error.code == PersistenceErrorCode::InvalidProject
+            && performance::parse(project_json.as_bytes()).is_ok_and(|v| v["schemaVersion"] == 16) {
+            migration_failure(RepositoryOperation::Save, RetryPolicy::Never)
+        } else { error })?;
         if canonical.project_id != request.project_id {
             return Err(persistence_error(
                 RepositoryOperation::Save,
@@ -3640,8 +3658,8 @@ fn legacy_project_matches_migrated(source: &str, expected: &str) -> bool {
         return true;
     }
     let (Ok(source), Ok(expected)) = (
-        serde_json::from_str::<Value>(source),
-        serde_json::from_str::<Value>(expected),
+        performance::parse(source.as_bytes()),
+        performance::parse(expected.as_bytes()),
     ) else {
         return false;
     };
@@ -3651,6 +3669,10 @@ fn legacy_project_matches_migrated(source: &str, expected: &str) -> bool {
     let Some(target_version) = expected_record.get("schemaVersion").and_then(Value::as_u64) else {
         return false;
     };
+    // Already-current evidence must have matched byte for byte above.
+    if source["schemaVersion"].as_u64() == Some(target_version) {
+        return false;
+    }
     migrate_project_for_legacy_proof(source, target_version).is_some_and(|value| value == expected)
 }
 
@@ -3668,7 +3690,7 @@ pub(super) fn migrate_project_for_legacy_proof(
         return None;
     }
     if !(MIN_PROJECT_SCHEMA_VERSION..=PROJECT_SCHEMA_VERSION).contains(&target_version)
-        || version >= target_version
+        || version > target_version || (version == target_version && version != PROJECT_SCHEMA_VERSION)
     {
         return None;
     }
@@ -3721,6 +3743,15 @@ pub(super) fn migrate_project_for_legacy_proof(
                     map.insert(key.to_owned(), Value::Array(Vec::new()));
                 }
                 map.insert("schemaVersion".to_owned(), Value::from(15));
+                validate_project(&project).ok()?;
+                project
+            }
+            15 => {
+                let map = project.as_object_mut()?;
+                map.insert("schemaVersion".into(), Value::from(16));
+                map.insert("midiTakeFolders".into(), serde_json::json!([]));
+                map.insert("expressionMaps".into(), serde_json::json!([]));
+                map.insert("liveLoopGrid".into(), serde_json::json!({"scenes":[],"cells":[],"defaultLaunchQuantize":"bar"}));
                 validate_project(&project).ok()?;
                 project
             }
@@ -6276,7 +6307,7 @@ fn branch_summaries(
     Ok(summaries)
 }
 
-fn replay_crash_drafts(connection: &mut Connection) -> Result<(), PersistenceErrorDto> {
+fn replay_crash_drafts(connection: &mut Connection, app_directory: &Path) -> Result<(), PersistenceErrorDto> {
     let transaction = connection
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(initialize_sql_error)?;
@@ -6321,9 +6352,10 @@ fn replay_crash_drafts(connection: &mut Connection) -> Result<(), PersistenceErr
         }
 
         for draft in &project_drafts {
-            validate_crash_draft(draft).map_err(|issue| {
+            let validated = validate_crash_draft(draft).map_err(|issue| {
                 crash_draft_issue_error(issue, RepositoryOperation::Initialize, &project_id)
             })?;
+            verify_project_audio_assets(app_directory, &validated.value, &project_id)?;
         }
 
         let mut unresolved = Vec::with_capacity(project_drafts.len());
@@ -6781,7 +6813,7 @@ fn loaded_project_result(
         .map_err(|error| read_sql_error(error, RepositoryOperation::Load, Some(project_id)))?
     {
         ProjectResolution::Active(active) => Ok(Some(LoadedProjectDto {
-            project_json: serde_json::to_string(&active.project).map_err(|_| {
+            project_json: String::from_utf8(active.generation.payload_json.unwrap_or_default()).map_err(|_| {
                 persistence_error(
                     RepositoryOperation::Load,
                     PersistenceErrorCode::SerializationFailed,
@@ -6886,11 +6918,10 @@ fn resolve_project(
             );
         }
         return match validate_generation(&generation) {
-            Ok(ValidatedGeneration::Save { project }) => {
+            Ok(ValidatedGeneration::Save { .. }) => {
                 let interrupted = head.head_version.starts_with("sqlite:v1:interrupted-save:");
                 Ok(ProjectResolution::Active(Box::new(ResolvedActive {
                     generation,
-                    project,
                     head_version: Some(head.head_version),
                     recovered: interrupted,
                     recovery_reason: interrupted.then_some(ProjectRecoveryReason::InterruptedSave),
@@ -6952,10 +6983,9 @@ fn recover_generation(
             continue;
         }
         match validate_generation(&generation) {
-            Ok(ValidatedGeneration::Save { project }) => {
+            Ok(ValidatedGeneration::Save { .. }) => {
                 return Ok(ProjectResolution::Active(Box::new(ResolvedActive {
                     generation,
-                    project,
                     head_version: None,
                     recovered: true,
                     recovery_reason: Some(reason),
@@ -7506,9 +7536,7 @@ fn validate_generation(generation: &GenerationRow) -> Result<ValidatedGeneration
             {
                 return Err(GenerationIssue::Corrupt);
             }
-            let value: Value =
-                serde_json::from_slice(payload).map_err(|_| GenerationIssue::Corrupt)?;
-            let canonical = canonical_project_for_validation(value)?;
+            let canonical = validated_project(performance::parse(payload)?, payload)?;
             if canonical.project_id != generation.project_id
                 || canonical.title != *title
                 || canonical.updated_at != *updated_at
@@ -7565,9 +7593,7 @@ fn validate_crash_draft(draft: &CrashDraftRow) -> Result<CanonicalProject, Gener
     if draft.record_crc32 != digest_crc32(&digest) {
         return Err(GenerationIssue::Corrupt);
     }
-    let value: Value =
-        serde_json::from_slice(&draft.payload_json).map_err(|_| GenerationIssue::Corrupt)?;
-    let canonical = canonical_project_for_validation(value)?;
+    let canonical = validated_project(performance::parse(&draft.payload_json)?, &draft.payload_json)?;
     if canonical.project_id != draft.project_id
         || canonical.title != draft.title
         || canonical.updated_at != draft.updated_at
@@ -7600,10 +7626,11 @@ fn crash_draft_issue_error(
 
 fn canonical_project(
     value: Value,
+    bytes: &[u8],
     operation: RepositoryOperation,
 ) -> Result<CanonicalProject, PersistenceErrorDto> {
     let project_id = value.get("id").and_then(Value::as_str).map(str::to_owned);
-    canonical_project_for_validation(value).map_err(|issue| match issue {
+    validated_project(value, bytes).map_err(|issue| match issue {
         GenerationIssue::Unsupported => persistence_error(
             operation,
             PersistenceErrorCode::UnsupportedVersion,
@@ -7632,7 +7659,7 @@ fn canonical_project_json(
             project_id,
         ));
     }
-    let value: Value = serde_json::from_str(project_json).map_err(|_| {
+    let value: Value = performance::parse(project_json.as_bytes()).map_err(|_| {
         persistence_error(
             operation,
             PersistenceErrorCode::InvalidProject,
@@ -7640,10 +7667,7 @@ fn canonical_project_json(
             project_id,
         )
     })?;
-    let mut canonical = canonical_project(value, operation)?;
-    canonical.json = project_json.as_bytes().to_vec();
-    canonical.payload_crc32 = crc32(&canonical.json);
-    Ok(canonical)
+    canonical_project(value, project_json.as_bytes(), operation)
 }
 
 pub(crate) enum ProjectFileIssue {
@@ -7657,7 +7681,7 @@ pub(crate) fn check_project_file_json(bytes: &[u8]) -> Result<(), ProjectFileIss
         return Err(ProjectFileIssue::InvalidProject);
     }
     let value: Value =
-        serde_json::from_slice(bytes).map_err(|_| ProjectFileIssue::InvalidProject)?;
+        performance::parse(bytes).map_err(|_| ProjectFileIssue::InvalidProject)?;
     if value.as_object().is_some_and(|record| {
         record.get("schemaVersion").and_then(Value::as_f64) == Some(3.0)
             && V3_PROJECT_FIELDS
@@ -7666,7 +7690,7 @@ pub(crate) fn check_project_file_json(bytes: &[u8]) -> Result<(), ProjectFileIss
     }) {
         return Err(ProjectFileIssue::LegacyWave5Format);
     }
-    canonical_project_for_validation(value)
+    validated_project(value, bytes)
         .map(|_| ())
         .map_err(|_| ProjectFileIssue::InvalidProject)
 }
@@ -7676,14 +7700,23 @@ fn validate_project_file_json(bytes: &[u8]) -> bool {
     check_project_file_json(bytes).is_ok()
 }
 
+#[cfg(test)]
 pub(super) fn canonical_project_for_validation(
     value: Value,
 ) -> Result<CanonicalProject, GenerationIssue> {
+    let bytes = serde_json::to_vec(&value).map_err(|_| GenerationIssue::Corrupt)?;
+    validated_project(value, &bytes)
+}
+
+// Preserve the submitted representation for lengths, replay and CRC. Only the
+// portable Bundle boundary requires canonical re-emission for byte comparison.
+fn validated_project(value: Value, bytes: &[u8]) -> Result<CanonicalProject, GenerationIssue> {
     let record = value.as_object().ok_or(GenerationIssue::Corrupt)?;
     let schema_version = record
         .get("schemaVersion")
         .and_then(Value::as_u64)
         .ok_or(GenerationIssue::Corrupt)?;
+    if schema_version > JS_MAX_SAFE_INTEGER { return Err(GenerationIssue::Corrupt); }
     if schema_version > PROJECT_SCHEMA_VERSION {
         return Err(GenerationIssue::Unsupported);
     }
@@ -7708,14 +7741,13 @@ pub(super) fn canonical_project_for_validation(
         .filter(|value| !value.is_empty())
         .ok_or(GenerationIssue::Corrupt)?
         .to_owned();
-    let json = serde_json::to_vec(&value).map_err(|_| GenerationIssue::Corrupt)?;
-    if json.len() > MAX_PROJECT_JSON_BYTES {
+    if bytes.len() > MAX_PROJECT_JSON_BYTES {
         return Err(GenerationIssue::Corrupt);
     }
-    let payload_crc32 = crc32(&json);
+    let payload_crc32 = crc32(bytes);
     Ok(CanonicalProject {
         value,
-        json,
+        json: bytes.to_vec(),
         project_id,
         title,
         updated_at,
@@ -8864,7 +8896,10 @@ fn validate_project(value: &Value) -> Result<(), GenerationIssue> {
         return Err(GenerationIssue::Corrupt);
     }
 
-    let mut effective_schedule_events = 0usize;
+    let mut effective_schedule_events = performance::validate(
+        value, schema_version, project_length_beats, &track_kinds_by_id,
+        &audio_assets_by_id, &mut ids, &mut total_items,
+    )?;
     for (track, clips) in collections {
         let mut clip_index = HashMap::new();
         for clip in clips {
@@ -9551,7 +9586,7 @@ fn valid_track_color(value: &str) -> bool {
     matches!(hex.len(), 3 | 4 | 6 | 8) && hex.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
-fn valid_sha256(value: &str) -> bool {
+pub(crate) fn valid_sha256(value: &str) -> bool {
     value.len() == 64
         && value
             .bytes()
@@ -11678,7 +11713,7 @@ pub(super) fn collect_project_audio_checksums(
     if bytes.len() > MAX_PROJECT_JSON_BYTES {
         return None;
     }
-    let value: Value = serde_json::from_slice(bytes).ok()?;
+    let value = performance::parse(bytes).ok()?;
     validate_project(&value).ok()?;
     let record = value.as_object()?;
     let Some(assets) = record.get("audioAssets") else {

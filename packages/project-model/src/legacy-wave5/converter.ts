@@ -1,4 +1,4 @@
-import { CURRENT_SCHEMA_VERSION } from '../factories';
+import { CURRENT_SCHEMA_VERSION, emptyPerformanceData } from '../factories';
 import { MAX_CLIPS_PER_TRACK } from '../limits';
 import { decodeProject } from '../project-codec';
 import { assertScheduleEventBudget, MAX_RUNTIME_SCHEDULE_EVENTS, ScheduleEventLimitError } from '../schedule-budget';
@@ -105,6 +105,7 @@ function convert(input: LegacyProject): Wave5ConvertResult {
   const assetsByReference = new Map<string, string>();
   const project: Project = {
     vcaGroups: [], sidechains: [], trackFreezes: [], trackVersions: [], modulationRoutes: [],
+    ...emptyPerformanceData(),
     schemaVersion: CURRENT_SCHEMA_VERSION, swing: legacy.swing ?? 0, hiHatChoke: true,
     id, title, key, scale, bpm, timeSignature, lengthBars, lengthBeats, createdAt, updatedAt,
     tempoMap: [{ id: ids.make(`${id}-tempo`), beat: 0, bpm }],

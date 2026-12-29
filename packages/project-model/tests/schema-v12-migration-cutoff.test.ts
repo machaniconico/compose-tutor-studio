@@ -26,6 +26,9 @@ function v11WithCutoffLane(): Record<string, unknown> {
   Reflect.deleteProperty(input, 'trackFreezes');
   Reflect.deleteProperty(input, 'trackVersions');
   Reflect.deleteProperty(input, 'modulationRoutes');
+  Reflect.deleteProperty(input, 'midiTakeFolders');
+  Reflect.deleteProperty(input, 'expressionMaps');
+  Reflect.deleteProperty(input, 'liveLoopGrid');
   return input;
 }
 

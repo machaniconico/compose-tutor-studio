@@ -1,6 +1,8 @@
 import { automationTargetExtraKeys, type InsertAutomationParam } from './automation-targets';
 import { MAX_PROJECT_STRING_LENGTH } from './limits';
-import { CURRENT_SCHEMA_VERSION } from './factories';
+import { MIDI_CONTROL_TYPES } from './midi-control';
+import { performanceReaders } from './performance-codec';
+import { CURRENT_SCHEMA_VERSION, emptyPerformanceData } from './factories';
 import { migrateProject, ProjectMigrationError } from './migrations';
 import { detectProjectFormat, LEGACY_WAVE5_FORMAT_MESSAGE } from './project-format';
 import type {
@@ -131,11 +133,11 @@ const AUTOMATION_TARGET_TYPES = [...LEGACY_AUTOMATION_TARGET_TYPES, 'track-filte
 const AUTOMATION_INTERPOLATIONS = ['hold', 'linear'] as const;
 const AUDIO_SEND_POSITIONS = ['pre-fader', 'post-fader'] as const;
 const AUDIO_WARP_ALGORITHMS = ['wsola-v1'] as const;
-const MIDI_CONTROL_TYPES = ['sustain', 'modulation', 'expression', 'pitchBend'] as const;
 const TEMPO_CURVES = ['step', 'linear'] as const;
 const ISO_UTC_TIMESTAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
 
-class StructureDecoder {
+export class StructureDecoder {
+  readonly performance = performanceReaders(this, DRUM_LANES);
   constructor(readonly sourceVersion: number = CURRENT_SCHEMA_VERSION) {}
 
   readonly issues: ProjectCodecIssue[] = [];
@@ -154,7 +156,7 @@ class StructureDecoder {
     }
     const record = value as UnknownRecord;
     const allowed = new Set(allowedKeys);
-    for (const key of Object.keys(record)) {
+    for (const key of Object.getOwnPropertyNames(record)) {
       if (!allowed.has(key)) {
         this.issue(path ? `${path}.${key}` : key, 'unknown-key', 'unknown property');
       }
@@ -284,22 +286,28 @@ function decodeNumberRecord(decoder: StructureDecoder, value: unknown, path: str
     return {};
   }
   const result: Record<string, number> = {};
-  const entries = Object.entries(value);
-  if (entries.length > 2_048) {
+  // Read values through descriptors: a getter must never run, even on rejected input.
+  const keys = Object.keys(value);
+  if (keys.length > 2_048) {
     decoder.issue(path, 'out-of-range', 'parameter map exceeds 2048 entries');
   }
   // Older bundle writers preserved the insertion order of free parameter maps.
-  if (decoder.sourceVersion >= 15 && entries.length <= 2_048) {
-    entries.sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0);
+  if (decoder.sourceVersion >= 15 && keys.length <= 2_048) {
+    keys.sort((a, b) => a < b ? -1 : a > b ? 1 : 0);
   }
-  const count = decoder.takeItems(entries.length, 2_048, path);
-  for (const [key, item] of entries.slice(0, count)) {
+  const count = decoder.takeItems(keys.length, 2_048, path);
+  for (const key of keys.slice(0, count)) {
     if (key.length > MAX_PROJECT_STRING_LENGTH) {
       decoder.issue(`${path}.${key.slice(0, 32)}`, 'out-of-range', 'parameter name is too long');
       continue;
     }
+    const desc = Object.getOwnPropertyDescriptor(value, key);
+    if (!desc || !('value' in desc)) {
+      decoder.issue(`${path}.${key}`, 'invalid-type', 'accessor properties are not allowed');
+      continue;
+    }
     Object.defineProperty(result, key, {
-      value: decoder.number(item, `${path}.${key}`),
+      value: decoder.number(desc.value, `${path}.${key}`),
       enumerable: true,
       configurable: true,
       writable: true,
@@ -335,7 +343,8 @@ function decodeEffect(decoder: StructureDecoder, value: unknown, path: string): 
 }
 
 function decodeNote(decoder: StructureDecoder, value: unknown, path: string): NoteEvent {
-  const record = decoder.record(value, path, ['id', 'pitch', 'startBeat', 'durationBeats', 'velocity']) ?? {};
+  const record = decoder.record(value, path, ['id', 'pitch', 'startBeat', 'durationBeats', 'velocity',
+    ...(decoder.sourceVersion >= 16 ? ['expression', 'articulationId'] : [])]) ?? {};
   return {
     id: decoder.string(decoder.required(record, 'id', `${path}.id`), `${path}.id`),
     pitch: decoder.number(decoder.required(record, 'pitch', `${path}.pitch`), `${path}.pitch`),
@@ -345,6 +354,12 @@ function decodeNote(decoder: StructureDecoder, value: unknown, path: string): No
       `${path}.durationBeats`,
     ),
     velocity: decoder.number(decoder.required(record, 'velocity', `${path}.velocity`), `${path}.velocity`),
+    ...(Object.hasOwn(record, 'expression') ? {
+      expression: decoder.performance.extensions.expression(record.expression, path + '.expression'),
+    } : {}),
+    ...(Object.hasOwn(record, 'articulationId') ? {
+      articulationId: decoder.performance.extensions.articulationId(record.articulationId, path + '.articulationId'),
+    } : {}),
   };
 }
 
@@ -1344,6 +1359,7 @@ function decodeCurrentProject(input: unknown, sourceVersion: number): ProjectDec
       'automationReadState',
       'audioRouting',
       'vcaGroups', 'sidechains', 'trackFreezes', 'trackVersions', 'modulationRoutes',
+      ...(sourceVersion === 15 ? [] : ['midiTakeFolders', 'expressionMaps', 'liveLoopGrid']),
       'tracks',
       'chordTrack',
       'sections',
@@ -1368,9 +1384,11 @@ function decodeCurrentProject(input: unknown, sourceVersion: number): ProjectDec
       ];
     }
 
+    const tracks = decoder.array(decoder.required(record, 'tracks', 'tracks'), 'tracks',
+      (item, path) => decodeTrack(decoder, item, path));
     const project: Project = {
       id: decoder.string(decoder.required(record, 'id', 'id'), 'id'),
-      schemaVersion: decoder.positiveSafeInteger(
+      schemaVersion: sourceVersion === 15 ? CURRENT_SCHEMA_VERSION : decoder.positiveSafeInteger(
         decoder.required(record, 'schemaVersion', 'schemaVersion'),
         'schemaVersion',
       ),
@@ -1460,11 +1478,8 @@ function decodeCurrentProject(input: unknown, sourceVersion: number): ProjectDec
           target: decodeAutomationTarget(decoder, decoder.required(route, 'target', `${path}.target`), `${path}.target`) as ModulationTarget,
         };
       }),
-      tracks: decoder.array(
-        decoder.required(record, 'tracks', 'tracks'),
-        'tracks',
-        (item, itemPath) => decodeTrack(decoder, item, itemPath),
-      ),
+      ...(sourceVersion === 15 ? emptyPerformanceData() : decoder.performance.roots(record, tracks)),
+      tracks,
       chordTrack: decoder.array(
         decoder.required(record, 'chordTrack', 'chordTrack'),
         'chordTrack',
@@ -1768,7 +1783,7 @@ function decodeProjectValue(input: unknown): ProjectDecodeResult {
   }
 
   let current: unknown = input;
-  if (version.version < CURRENT_SCHEMA_VERSION) {
+  if (version.version < 15) {
     const legacyIssues = inspectLegacyProjectStructure(
       input,
       version.version as 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14,
@@ -1794,6 +1809,30 @@ function decodeProjectValue(input: unknown): ProjectDecodeResult {
     sourceSchemaVersion: version.version,
     migrated: version.version !== CURRENT_SCHEMA_VERSION,
   };
+}
+
+// JSON.parse already checked syntax. Scan strings once, unescaping only member names.
+function hasDuplicateMembers(json: string): boolean {
+  const stack: Set<string>[] = [];
+  for (let i = 0; i < json.length; i++) {
+    if (json[i] === '{') stack.push(new Set());
+    else if (json[i] === '}') stack.pop();
+    else if (json[i] === '"') {
+      const start = i++;
+      while (json[i] !== '"') {
+        if (json[i] === '\\') i++;
+        i++;
+      }
+      let end = i + 1;
+      while (/\s/.test(json[end] ?? '')) end++;
+      if (json[end] !== ':') continue;
+      const name = JSON.parse(json.slice(start, i + 1)) as string;
+      const members = stack[stack.length - 1]!;
+      if (members.has(name)) return true;
+      members.add(name);
+    }
+  }
+  return false;
 }
 
 /** Parse and decode untrusted project JSON with a bounded input size. */
@@ -1827,6 +1866,10 @@ export function decodeProjectJson(
     parsed = JSON.parse(normalized) as unknown;
   } catch {
     return { ok: false, error: { code: 'invalid-json', issues: [] } };
+  }
+  if (parsed && typeof parsed === 'object' && (parsed as UnknownRecord).schemaVersion === 16
+    && hasDuplicateMembers(normalized)) {
+    return { ok: false, error: { code: 'invalid-project', issues: [{ path: '', code: 'unknown-key', message: 'Repeated JSON member.' }] } };
   }
   return decodeProject(parsed);
 }

@@ -104,6 +104,7 @@ import {
   type MidiRecordingStarted,
   type MidiRecordingStopped,
 } from './midiRecording';
+import { copyDataProperties, readNoteExpression, sameNoteExpression } from './noteClipboard';
 import { noteExceedsRepeatLimitReason } from './repeatClipLimit';
 
 export type EditorView =
@@ -617,7 +618,7 @@ export type StoreState = {
   /** Open a retained recovery/intent branch as a fresh project copy. */
   recoverProjectBranch: (projectId: string, branchId: string) => Promise<boolean>;
   /** Replace the whole project (e.g. template instantiation / file import). */
-  replaceProject: (project: Project) => Promise<boolean>;
+  replaceProject: (project: Project, options?: { requireAudioAssets: boolean }) => Promise<boolean>;
   clearPersistenceNotice: () => void;
   refreshAudioAssetIssues: () => Promise<void>;
   /** Permanently seals this renderer and removes every native/local datum. */
@@ -1871,6 +1872,16 @@ export function createStudioStore(
     }
   };
 
+  // A cascade restores its saved aggregate exactly. Ordinary edits retain
+  // the autosave convention of advancing the timestamp on undo and redo.
+  const historySnapshot = (snapshot: Project, current: Project): Project => {
+    const aggregate = snapshot.modulationRoutes.length > current.modulationRoutes.length
+      || snapshot.trackVersions.length > current.trackVersions.length
+      || [snapshot, current].some(p =>
+        p.midiTakeFolders.length || p.expressionMaps.length || p.liveLoopGrid.scenes.length);
+    return aggregate ? snapshot : { ...snapshot, updatedAt: nowIso() };
+  };
+
   const inspectAudioAssetIssues = async (
     project: Project,
   ): Promise<Readonly<Record<string, AudioAssetRuntimeIssue>>> => {
@@ -3009,7 +3020,8 @@ export function createStudioStore(
       if (midiRecordingActive) return false;
       const next = fn(project);
       // Guarded timeline edits signal rejection by returning the original snapshot.
-      if (next === project && (project.trackVersions.length ||
+      if (next === project && (project.trackVersions.length || project.midiTakeFolders.length
+        || project.expressionMaps.length || project.liveLoopGrid.scenes.length ||
         project.tracks.some(t => t.clips.some(c => c.automationLanes?.length)))) return false;
       return commitProject(next);
     },
@@ -3186,19 +3198,18 @@ export function createStudioStore(
     },
 
     // --- notes ---
-    addNote: (clipId, note) => {
+    addNote: (clipId, input) => {
+      // 呼び出し元のオブジェクトを共有しない。getter を持つ入力や読めない形の表情は、実行せずに断る。
+      const note = copyDataProperties(input);
+      if (!note) return;
       const project = get().project;
       const track = trackOfClip(project, clipId);
       const ownerId = clipContentOwnerId(project, clipId);
       if (!track || !ownerId) return;
       if (noteExceedsRepeatLimitReason(project, clipId, note.startBeat, note.durationBeats) !== null) return;
-      const newNote: NoteEvent = {
-        id: note.id ?? uid('note'),
-        pitch: note.pitch,
-        startBeat: note.startBeat,
-        durationBeats: note.durationBeats,
-        velocity: note.velocity,
-      };
+      const expression = readNoteExpression(note);
+      if (expression === null) return;
+      const newNote: NoteEvent = { ...note, ...(expression && { expression }), id: note.id ?? uid('note') };
       const committed = commitProject(
         mapTracks(project, (t) => ({
           ...t,
@@ -3220,7 +3231,9 @@ export function createStudioStore(
         },
       });
     },
-    updateNote: (clipId, noteId, patch) => {
+    updateNote: (clipId, noteId, input) => {
+      const patch = copyDataProperties(input);
+      if (!patch) return;
       const project = get().project;
       const track = trackOfClip(project, clipId);
       const instance = findProjectClip(project, clipId)?.clip;
@@ -3228,12 +3241,16 @@ export function createStudioStore(
       const ownerId = clipContentOwnerId(project, clipId);
       const current = effective?.notes?.find((note) => note.id === noteId);
       if (!track || !ownerId || !current) return;
-      const updated = { ...current, ...patch };
+      const expression = readNoteExpression(patch);
+      if (expression === null) return;
+      const updated: NoteEvent = { ...current, ...patch, ...(expression && { expression }) };
       if (
         updated.pitch === current.pitch &&
         updated.startBeat === current.startBeat &&
         updated.durationBeats === current.durationBeats &&
-        updated.velocity === current.velocity
+        updated.velocity === current.velocity &&
+        updated.articulationId === current.articulationId &&
+        sameNoteExpression(updated.expression, current.expression)
       ) {
         return;
       }
@@ -4236,10 +4253,7 @@ export function createStudioStore(
       const { past, project, future } = get();
       const previous = past[past.length - 1];
       if (!previous) return;
-      // A mixer cascade restores the entire saved snapshot, including its timestamp.
-      const restored = previous.modulationRoutes.length > project.modulationRoutes.length
-        || previous.trackVersions.length > project.trackVersions.length
-        ? previous : { ...previous, updatedAt: nowIso() };
+      const restored = historySnapshot(previous, project);
       const revision = get().saveState.revision + 1;
       if (!scheduleSave(restored, revision)) return;
       const topologyChanged = hasPlaybackTopologyChanged(project, restored);
@@ -4270,7 +4284,7 @@ export function createStudioStore(
       const { past, project, future } = get();
       const next = future[0];
       if (!next) return;
-      const restored = { ...next, updatedAt: nowIso() };
+      const restored = historySnapshot(next, project);
       const revision = get().saveState.revision + 1;
       if (!scheduleSave(restored, revision)) return;
       const topologyChanged = hasPlaybackTopologyChanged(project, restored);
@@ -4619,12 +4633,17 @@ export function createStudioStore(
       });
       return true;
     }),
-    replaceProject: (project) => runProjectOperation(async () => {
+    replaceProject: (project, options) => runProjectOperation(async () => {
       const decoded = decodeProject(project);
       if (!decoded.ok) return false;
       const audioIssues = await inspectAudioAssetIssues(decoded.project);
       const assetNotice = audioAssetIssueNotice(audioIssues);
-      if (assetNotice) {
+      // Saved versions can still be inspected and edited offline. Keep the
+      // missing markers visible and never accept corrupt or unverifiable bytes.
+      const offlineVersions = !options?.requireAudioAssets && decoded.project.trackVersions.length > 0
+        && Object.values(audioIssues).every(issue => issue === 'missing')
+        && decoded.project.audioAssets.every(asset => asset.availability === 'ready');
+      if (assetNotice && !offlineVersions) {
         set({
           persistenceNotice: {
             kind: 'warning',
@@ -4634,7 +4653,7 @@ export function createStudioStore(
         return false;
       }
       if (!(await prepareProjectSwitch())) return false;
-      const stamped = { ...decoded.project, updatedAt: nowIso() };
+      const stamped = decoded.project;
       const existing = await callRepository('load', () => repository.load(stamped.id), stamped.id);
       if (!existing.ok) {
         set({
@@ -4647,6 +4666,7 @@ export function createStudioStore(
       }
       if (!activateProject(stamped, existing.value, audioIssues)) return false;
       if (!(await persistActivatedProject(stamped))) return false;
+      if (assetNotice) set({ persistenceNotice: assetNotice });
       publishAppEvent({
         type: 'project.created',
         payload: { key: stamped.key, bpm: stamped.bpm },
