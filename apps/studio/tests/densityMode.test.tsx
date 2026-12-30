@@ -58,12 +58,20 @@ describe('EditorArea simple density tabs', () => {
     useStore.getState().setActiveView('pianoRoll');
   });
 
-  it('keeps arrow-key navigation inside the three simple tabs', () => {
+  it('keeps arrow-key navigation inside the four simple tabs', () => {
     setUiPreferences({ densityMode: 'simple' });
     render(<EditorArea />);
 
     const tabs = screen.getAllByRole('tab').map((tab) => tab.id);
-    expect(tabs).toEqual(['editor-tab-pianoRoll', 'editor-tab-drums', 'editor-tab-arranger']);
+    expect(tabs).toEqual([
+      'editor-tab-pianoRoll', 'editor-tab-drums', 'editor-tab-liveLoops', 'editor-tab-arranger',
+    ]);
+
+    const drums = screen.getByRole('tab', { name: 'ドラム' });
+    fireEvent.click(drums);
+    fireEvent.keyDown(drums, { key: 'ArrowRight' });
+    expect(useStore.getState().editor.activeView).toBe('liveLoops');
+    expect(document.activeElement?.id).toBe('editor-tab-liveLoops');
 
     const arranger = screen.getByRole('tab', { name: 'アレンジ' });
     fireEvent.click(arranger);

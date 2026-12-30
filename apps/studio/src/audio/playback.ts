@@ -70,6 +70,7 @@ import {
 } from './audioClipPlanner';
 import { AudioClipVoiceManager } from './audioClipVoice';
 import { createNoiseBuffer, DrumVoiceManager } from './drums';
+import type { DynamicAudition, LaunchGroup } from './liveLoopRuntime';
 import { getAudioEngine } from './engine';
 import { buildScheduleEvents, type NoteScheduleEvent, type SchedulePayload } from './events';
 import {
@@ -77,7 +78,7 @@ import {
   applyReadScalarMixState,
   applyRoutingMixState,
   AudioRoutingGraphError,
-  assertRoutingGraphNodeBudget,
+  assertRoutingGraphNodeBudget, MAX_ROUTING_GRAPH_NODES,
   buildTrackGraphs,
   configureSidechains,
   scheduleSidechains,
@@ -128,6 +129,7 @@ import {
 import { instrumentVoiceManager, type ActiveSamplerVoice } from './sampler';
 import type { SynthVoiceHandle } from './synth';
 import {
+  type AudioTailSource,
   DEFAULT_AUDIO_TAIL_SAMPLE_RATE,
   FINAL_TAIL_FADE_SECONDS,
   planAudioTail,
@@ -276,6 +278,7 @@ export function stopRuntimeAudition(): void {
 }
 
 type RuntimeAudition = {
+  dynamic?: DynamicAudition;
   project: Project;
   signal: AbortSignal;
   onPosition: (beat: number) => void;
@@ -286,10 +289,13 @@ export function startRuntimeAudition(
   project: Project,
   onPosition: (beat: number) => void,
   onStop: (issue?: string) => void,
+  dynamic?: DynamicAudition,
 ): (() => void) | null {
   const controller = bridge.controller;
   if (!bridge.installed || !controller) return null;
   const before = useStore.getState();
+  if (dynamic && (dynamic.project !== before.project || dynamic.activationId !== before.saveState.activationId ||
+      before.transport.phase !== 'stopped' || before.transport.positionBeat >= project.lengthBeats)) return null;
   if (runtimeAuditionBlockReason(before)) return null;
   if (before.transport.phase !== 'stopped') before.stop();
   const initial = useStore.getState();
@@ -305,6 +311,7 @@ export function startRuntimeAudition(
     state.project === initial.project
     && state.saveState.activationId === initial.saveState.activationId
     && state.transport.phase === 'stopped'
+    && (!dynamic || state.transport === initial.transport)
     && state.transport.playbackRequestId === requestId
     && runtimeAuditionBlockReason(state) === null;
 
@@ -322,7 +329,11 @@ export function startRuntimeAudition(
     if (stopActiveAudition === stop) stopActiveAudition = null;
     unsubscribe();
     abort.abort();
-    session?.dispose();
+    try {
+      dynamic?.dispose(useStore.getState().saveState.activationId !== initial.saveState.activationId);
+    } finally {
+      session?.dispose();
+    }
     onStop(issue);
   };
   const unsubscribe = useStore.subscribe(() => {
@@ -335,8 +346,9 @@ export function startRuntimeAudition(
   };
   const onEnd = () => {
     if (!session || !isCurrent()) return;
-    onPosition(project.lengthBeats);
     try {
+      dynamic?.seal();
+      onPosition(project.lengthBeats);
       if (session.beginNaturalDrain) session.beginNaturalDrain(stop);
       else stop();
     } catch {
@@ -345,7 +357,7 @@ export function startRuntimeAudition(
   };
   void createRuntimeSessionImpl(
     requestId, { onEnd, onInterrupted }, isCurrent, null,
-    { project, signal: abort.signal, onPosition },
+    { project, signal: abort.signal, onPosition, dynamic },
   ).then(candidate => {
     if (!isCurrent()) {
       candidate.dispose();
@@ -891,6 +903,7 @@ export function planRuntimeAudioTail(
   sampleRate: number = DEFAULT_AUDIO_TAIL_SAMPLE_RATE,
   everAudibleEdgeIds?: ReadonlySet<string>,
   latestAudioRouting: AudioRouting = projectSnapshot.audioRouting,
+  additionalSources: readonly AudioTailSource[] = [],
 ): ReturnType<typeof planAudioTail> {
   const latestById = new Map(latestTracks.map((track) => [track.id, track]));
   const planningTracks = projectSnapshot.tracks.map((snapshotTrack) => {
@@ -931,7 +944,7 @@ export function planRuntimeAudioTail(
     startBeat,
     endBeat,
     sampleRate,
-    audioSources,
+    [...audioSources, ...additionalSources],
     {
       plan: compiled,
       audibleChannelIds: everAudibleTrackIds,
@@ -1685,6 +1698,7 @@ async function acquireRuntimeProjectAudioBuffersForGeneration(
   isCurrent: () => boolean,
   generation: number,
   signal: AbortSignal,
+  currentGeneration = () => useStore.getState().transport.playbackRequestId,
 ): Promise<AudioClipPlaybackBufferLease> {
   const audioAssetCache = getAudioAssetPlaybackCache();
   const derivedCache = getAudioClipBufferCache();
@@ -1700,8 +1714,7 @@ async function acquireRuntimeProjectAudioBuffersForGeneration(
       { assets: [], estimatedDecodedBytes: 0 },
       source,
       context,
-      { signal, generation, currentGeneration: () =>
-        useStore.getState().transport.playbackRequestId },
+      { signal, generation, currentGeneration },
     );
   }
 
@@ -1758,7 +1771,7 @@ async function acquireRuntimeProjectAudioBuffersForGeneration(
         resourceBudget: reservation,
         signal,
         generation,
-        currentGeneration: () => useStore.getState().transport.playbackRequestId,
+        currentGeneration,
       },
     );
     if (!isCurrent()) {
@@ -1846,7 +1859,7 @@ async function createRuntimeSessionImpl(
   }
   const engine = getAudioEngine();
   const routingPlan = requireCompiledRouting(project);
-  assertRoutingGraphNodeBudget(project, routingPlan, 'live');
+  const staticNodes = assertRoutingGraphNodeBudget(project, routingPlan, 'live');
   // Context activation must begin in the originating click/key stack. Asset
   // I/O is asynchronous, so live playback starts this promise immediately and
   // still withholds every TrackGraph/source until preflight and decode succeed.
@@ -1978,7 +1991,7 @@ async function createRuntimeSessionImpl(
   const startupTracks = startupProject.tracks;
   const startupTransport = startupStore.transport;
   const startBeat = (
-    !audition &&
+    (!audition || audition.dynamic) &&
     Number.isFinite(startupTransport.positionBeat) &&
     startupTransport.positionBeat >= 0 &&
     startupTransport.positionBeat < lengthBeats
@@ -2094,7 +2107,7 @@ async function createRuntimeSessionImpl(
     const sidechains = activeSidechains(project);
     if (sidechains.size) configureSidechains(graphs, sidechains);
     let sharedDrumNoise: AudioBuffer | undefined;
-    for (const track of startupTracks) {
+    for (const track of audition?.dynamic ? [] : startupTracks) {
       const graph = graphs.get(track.id);
       if (!graph) continue;
       if (track.type === 'drum') {
@@ -2140,7 +2153,8 @@ async function createRuntimeSessionImpl(
         if (session) {
           session.spend=writeBudget(65536);
           session.horizon=window.endBeat;
-          scheduleAudioForWindow(session, window.startBeat, window.endBeat, due);
+          if (audition?.dynamic) audition.dynamic.schedule(window.startBeat, window.endBeat);
+          else scheduleAudioForWindow(session, window.startBeat, window.endBeat, due);
           scheduleAutomationForWindow(session, window.startBeat, window.endBeat);
         }
         if (session?.metronomeOn) {
@@ -2328,6 +2342,7 @@ async function createRuntimeSessionImpl(
         latestProject.id === project.id
           ? latestProject.audioRouting
           : project.audioRouting,
+        audition?.dynamic?.tailSources(),
       );
     };
     const beginNaturalDrain = (onComplete: () => void): void => {
@@ -2524,6 +2539,63 @@ async function createRuntimeSessionImpl(
       } catch { handlers.onInterrupted(); }
     });
     unsubscribeFreeze = () => { unsubscribe(); unsubscribeAutomation(); unsubscribeCc(); };
+    if (audition?.dynamic) {
+      const dynamic = audition.dynamic;
+      let gates = 0;
+      dynamic.attach({
+        anchorBeat: startBeat, anchorTime, tempo,
+        now: () => engine.now(), frontier: () => scheduler.scheduledThroughBeat,
+        acquire: (projection, signal) => acquireRuntimeProjectAudioBuffersForGeneration(
+          projection, context, () => isCurrent() && !signal.aborted, auditionGeneration, signal, () => auditionGeneration,
+        ),
+        group(track, lease): LaunchGroup {
+          const graph = graphs.get(track.id);
+          const drum = track.type === 'drum';
+          if (!graph || (!drum && staticNodes + gates >= MAX_ROUTING_GRAPH_NODES)) throw new Error('出力の上限に達しました。');
+          const gate = drum ? undefined : context.createGain();
+          const managers: Pick<RuntimeSession, 'synths' | 'drums'> = { synths: new Map(), drums: new Map() };
+          let audio: AudioClipVoiceManager | undefined;
+          let voiceEndTime = -Infinity;
+          let closed = false;
+          if (gate) gates++;
+          const dispose = () => {
+            if (closed) return;
+            closed = true;
+            if (gate) gates--;
+            for (const manager of [...managers.synths.values(), ...managers.drums.values(), audio]) {
+              try { manager?.dispose(); } catch { /* output interrupted */ }
+            }
+            try { gate?.disconnect(); } catch { /* output interrupted */ }
+          };
+          try {
+            gate?.connect(graph.input);
+            const input = gate ?? graph.input;
+            if (track.type === 'instrument') managers.synths.set(track.id,
+              instrumentVoiceManager(context, input, track, dynamic.project, (lease ?? audioBuffers).source));
+            if (drum) managers.drums.set(track.id,
+              new DrumVoiceManager(context, input, sharedDrumNoise ??= createNoiseBuffer(context)));
+            if (track.type === 'audio') audio = new AudioClipVoiceManager(context, input);
+          } catch (e) { dispose(); throw e; }
+          return {
+            dispose,
+            get voiceEndTime() { return managers.drums.get(track.id)?.voiceEndTime ?? voiceEndTime; },
+            cut: time => gate?.gain.setValueAtTime(0, time),
+            fire(events, plans) {
+              voiceEndTime = Math.max(voiceEndTime, fireEvents(runtimeSession, events, managers));
+              const onsets = events.map(e => ({ trackId: track.id, time: e.time }));
+              for (const plan of plans) {
+                const buffer = lease?.bufferForPlan(plan);
+                const time = beatToTime(plan.startBeat, tempo, startBeat, anchorTime);
+                if (!buffer || !audio?.schedule(plan, buffer, time)) throw new Error('音声素材を確認してください。');
+                voiceEndTime = Math.max(voiceEndTime, time + plan.durationSeconds);
+                onsets.push({ trackId: track.id, time });
+              }
+              if (sidechains.size && onsets.length) scheduleSidechains(graphs, sidechains, onsets);
+            },
+          };
+        },
+      });
+    }
     startupAnchorTime = anchorTime;
     try {
       scheduler.startIndexedAt(scheduleIndex, tempo, startBeat, endBeat, anchorTime);
@@ -2668,9 +2740,11 @@ function scheduleAudioForWindow(
   if (onsets.length) scheduleSidechains(session.graphs, configs, onsets);
 }
 
-/** Schedule a batch of due note/drum events for one generation only. */
-function fireEvents(session: RuntimeSession, due: DueEvent[]): void {
+/** Schedule a batch of due events and return the latest source stop time. */
+function fireEvents(session: RuntimeSession, due: DueEvent[],
+  managers: Pick<RuntimeSession, 'synths' | 'drums'> = session): number {
   const now = getAudioEngine().now();
+  let synthEndTime = -Infinity;
   session.firedVoices = session.firedVoices.filter((voice) => voice.endTime >= now);
   if (session.frozenDue?.length) {
     session.frozenDue = session.frozenDue.filter(event =>
@@ -2685,7 +2759,7 @@ function fireEvents(session: RuntimeSession, due: DueEvent[]): void {
     const source = payload.kind === 'note' ? noteSourceOf(session.noteSources, payload) : null;
     const key = scheduleEventKey(payload, event.beat, source);
     if (payload.kind === 'note') {
-      const synth = session.synths.get(payload.trackId);
+      const synth = managers.synths.get(payload.trackId);
       if (!synth) continue;
       const { transportTempo, anchorBeat, anchorTime, loop, tempoChangeBeats } = session;
       const cutoff = session.cutoffLanes.get(payload.trackId);
@@ -2711,6 +2785,7 @@ function fireEvents(session: RuntimeSession, due: DueEvent[]): void {
           );
         } : undefined,
       );
+      if (handle) synthEndTime = Math.max(synthEndTime, handle.stopAt);
       session.firedVoices.push({
         key,
         sourceKey: noteIdentity(payload, event.beat, noteSourceOf(session.noteSources, payload)),
@@ -2724,7 +2799,7 @@ function fireEvents(session: RuntimeSession, due: DueEvent[]): void {
     } else {
       const { anchorBeat, anchorTime, transportTempo } = session;
       let choke: { tick: number } | { stopTime: number } | undefined;
-      if (session.loop) {
+      if (session.loop || managers !== session) {
         // Loop passes can resolve drum probability differently. Choke only
         // when a closed hat actually sounds, including across the loop edge.
         if (session.projectSnapshot.hiHatChoke
@@ -2736,9 +2811,7 @@ function fireEvents(session: RuntimeSession, due: DueEvent[]): void {
           stopTime: beatToTime(payload.chokedAtBeat, transportTempo, anchorBeat, anchorTime),
         };
       }
-      session.drums
-        .get(payload.trackId)
-        ?.trigger(payload.lane, event.time, payload.velocity, payload.voiceSeed, choke);
+      managers.drums.get(payload.trackId)?.trigger(payload.lane, event.time, payload.velocity, payload.voiceSeed, choke);
       session.firedVoices.push({
         key,
         sourceKey: key,
@@ -2750,6 +2823,7 @@ function fireEvents(session: RuntimeSession, due: DueEvent[]): void {
       });
     }
   }
+  return synthEndTime;
 }
 
 /** Stable identity of one schedule event: what sounds, where, at which source beat. */

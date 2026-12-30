@@ -113,6 +113,7 @@ export type EditorView =
   | 'arranger'
   | 'automation'
   | 'tempoMap'
+  | 'liveLoops'
   | 'comping';
 
 export type PianoRollDisplayMode = 'roll' | 'score';

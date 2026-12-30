@@ -1,0 +1,155 @@
+@layer components {
+  .loops,
+  .loops-panel {
+    font: 1rem/1.5 var(--font);
+    font-size: max(12px, var(--fs-md));
+    font-variant-numeric: tabular-nums;
+    line-break: strict;
+    overflow-wrap: anywhere;
+  }
+  .loops {
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-2);
+    min-height: 198px;
+    height: 100%;
+  }
+  .loop-tools,
+  .loops-panel fieldset > div {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: var(--sp-2);
+  }
+  .loops button,
+  .loops-panel button {
+    min-height: 44px;
+    min-width: 44px;
+    padding: var(--sp-1) var(--sp-2);
+    transition: none;
+  }
+  :is(.loops, .loops-panel) button:not(:disabled):active {
+    transform: none;
+    border-color: var(--focus-ring);
+  }
+  :is(.loops, .loops-panel) :focus-visible {
+    outline: 3px solid var(--focus-ring);
+    outline-offset: -3px;
+  }
+  :is(.loops, .loops-panel) button.is-active:focus-visible {
+    outline-color: var(--accent-contrast);
+  }
+  .loop-preview {
+    overflow: auto;
+    max-height: 4.5em;
+    flex: none;
+  }
+  .loop-scroll {
+    overflow: auto;
+    min-height: 128px;
+    scroll-padding: 68px 4px 4px 116px;
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius);
+  }
+  .loop-scroll table {
+    border-spacing: 0;
+    text-align: left;
+    background: var(--bg-canvas);
+  }
+  .loop-scroll :is(td, th) {
+    padding: 3px;
+  }
+  .loop-scroll th {
+    position: sticky;
+    z-index: 1;
+    background: var(--bg-panel-2);
+  }
+  .loop-scroll thead th {
+    top: 0;
+    z-index: 2;
+  }
+  .loop-scroll th:first-child {
+    left: 0;
+    width: 112px;
+    min-width: 112px;
+    max-width: 112px;
+    padding-inline: var(--sp-2);
+  }
+  .loop-scroll thead th:first-child {
+    z-index: 3;
+  }
+  .loop-scroll strong {
+    display: block;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+  .loop-pad {
+    display: flex;
+    gap: 4px;
+  }
+  .loop-pad button:first-child {
+    width: 148px;
+    min-height: 56px;
+  }
+  .loop-pad button:last-child {
+    white-space: nowrap;
+    padding-inline: 4px;
+    background: var(--bg-panel);
+  }
+  .loop-pad strong {
+    border-left: 3px solid transparent;
+  }
+  .loop-pad [data-playing='true'] {
+    border-color: var(--accent);
+    background: var(--role-scale-bg);
+  }
+  .loop-pad [data-pending='true'] {
+    border: 2px dashed var(--accent);
+  }
+  .loop-pad button:not([aria-disabled='true']):hover {
+    background: var(--surface-hover);
+  }
+  .loops-panel fieldset,
+  .loops-panel form {
+    display: grid;
+    gap: var(--sp-3);
+    border: 0;
+    min-width: 0;
+    padding: 0;
+  }
+  .loops-panel form {
+    border-bottom: 1px solid var(--border-strong);
+    padding-bottom: var(--sp-3);
+  }
+  .loops-panel label {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr);
+    align-items: center;
+    gap: 8px;
+    width: 100%;
+  }
+  .loops-panel :is(input, select) {
+    min-width: 0;
+    min-height: 38px;
+  }
+  .loops-panel input[type='checkbox'] {
+    justify-self: start;
+    width: 22px;
+  }
+  .loops-panel p {
+    margin: 0;
+    line-height: var(--leading-body);
+  }
+  .loops-panel [role='alert']:not(:empty) {
+    border-left: 4px solid var(--danger);
+    padding: var(--sp-2);
+  }
+  @media (prefers-reduced-motion: reduce) {
+    :is(.loops, .loops-panel) * {
+      animation: none;
+      transition: none !important;
+      scroll-behavior: auto;
+    }
+  }
+}

@@ -78,3 +78,6 @@ export {
 } from './performance-mutations';
 export * from './midi-comp-projection';
 export * from './midi-take-comp';
+export * from './live-loop-grid';
+export * from './live-loop-projection';
+export * from './live-loop-commit';

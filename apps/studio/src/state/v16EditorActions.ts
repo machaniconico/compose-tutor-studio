@@ -1,3 +1,4 @@
+import { liveLoopSession, loopBlockReason, type LoopSession } from './liveLoopSession';
 import * as model from '@cts/project-model';
 import { useStore, rememberMidiEdit, type StoreState, type MidiFocus } from './store';
 import { action, v15Busy } from './v15EditorActions';
@@ -85,3 +86,39 @@ export const moveMidiCompBoundary = midiAction(model.moveMidiCompBoundary, '切�
 export const deleteUnusedMidiTake = midiAction(model.deleteUnusedMidiTake, '未採用のテイクを削除しました。');
 export const flattenMidiTakeFolder = midiAction(model.flattenMidiTakeFolder, '通常のクリップに戻しました。');
 export const deleteMidiTakeFolder = midiAction(model.deleteMidiTakeFolder, 'テイクフォルダを削除しました。');
+
+export const addLiveLoopScene = action(model.addLiveLoopScene);
+export const reorderLiveLoopScene = action(model.reorderLiveLoopScene);
+export const updateLiveLoopScene = action(model.updateLiveLoopScene);
+export const deleteLiveLoopScene = action(model.deleteLiveLoopScene);
+export const setLiveLoopDefault = action(model.setLiveLoopDefault);
+export const addLiveLoopAudio = action(model.addLiveLoopAudio);
+export const copyClipToLiveLoop = action(model.copyClipToLiveLoop);
+export const moveLiveLoopCell = action(model.moveLiveLoopCell);
+export const duplicateLiveLoopCell = action(model.duplicateLiveLoopCell);
+export const updateLiveLoopCell = action(model.updateLiveLoopCell);
+export const deleteLiveLoopCell = action(model.deleteLiveLoopCell);
+
+export function commitLiveLoops(take: model.LiveLoopTake, ids?: model.IdOptions, session: LoopSession = liveLoopSession()) {
+  const rejected = { ok: false, message: '演奏と録音を停止し、曲が変わった場合は記録し直してください。' } as const;
+  function current() {
+    const s = useStore.getState();
+    const view = session.getSnapshot();
+    return !loopBlockReason(s) && !view.running && !view.armed && !view.stale && view.take === take &&
+      s.project === take.project && s.saveState.activationId === take.activationId;
+  }
+  if (!current()) return rejected;
+  const s = useStore.getState();
+  const result = model.planLiveLoopCommit(s.project, take.activationId, take, ids);
+  if (!result.ok) return { ok: false, ...result.error } as const;
+  const clipId = result.clipIds[0]!;
+  const { track } = model.findClip(result.project, clipId)!;
+  if (!current() || !s.applyProjectChange(p => p === take.project && current() ? result.project : p)) return rejected;
+  session.discard(take);
+  const after = useStore.getState();
+  if (after.saveState.activationId === take.activationId && after.past.at(-1) === s.project) {
+    rememberMidiEdit(s.project, { trackId: s.editor.selectedTrackId ?? track.id, clipId: s.editor.selectedClipId ?? undefined },
+      { trackId: track.id, clipId }, '演奏を曲に配置しました。1回で元に戻せます。');
+  }
+  return { ok: true, clipId } as const;
+}

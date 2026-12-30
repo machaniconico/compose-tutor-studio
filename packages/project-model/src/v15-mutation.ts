@@ -7,6 +7,8 @@ import type { Project } from './types';
 
 export type IdOptions = { idFactory?: (kind: string) => string };
 export type V15ErrorCode =
+  | 'scene-not-found' | 'cell-not-found' | 'slot-occupied' | 'grid-limit' | 'invalid-cell' | 'invalid-audio-range'
+  | 'stale-performance' | 'invalid-performance' | 'empty-performance' | 'placement-conflict' | 'unrepresentable-performance'
   | 'midi-folder-not-found' | 'midi-take-not-found' | 'midi-boundary-not-found'
   | 'invalid-clip-selection' | 'clip-window-mismatch' | 'midi-folder-window-conflict' | 'midi-pack-onset-conflict'
   | 'invalid-comp-range' | 'midi-take-in-use' | 'midi-take-minimum'

@@ -8,7 +8,7 @@
 // Works with any BaseAudioContext (live playback and offline WAV render).
 
 import type { DrumLane } from '@cts/project-model';
-import { DRUM_VOICE_TIMING, HAT_CHOKE_FADE_SECONDS } from './voiceTiming';
+import { DRUM_SOURCE_STOP_SECONDS, DRUM_VOICE_TIMING, HAT_CHOKE_FADE_SECONDS } from './voiceTiming';
 
 /** Seconds of white noise in the shared buffer. Long enough for any one hit. */
 const NOISE_SECONDS = 1;
@@ -115,13 +115,21 @@ export class DrumVoiceManager {
   private readonly output: AudioNode;
   private readonly noise: AudioBuffer;
   private readonly activeSubvoices = new Set<{ cancel: () => void }>();
-  private readonly openHats = new Set<{ tick: number; stopAt: (time: number) => void }>();
+  private readonly openHats = new Set<{ tick: number; endTime: number; stopAt: (time: number) => void }>();
+  // Keep ended voices in the tail history because track effects can still ring.
+  private fixedEndTime = -Infinity;
   private disposed = false;
 
   constructor(ctx: BaseAudioContext, output: AudioNode, noise?: AudioBuffer) {
     this.ctx = ctx;
     this.output = output;
     this.noise = noise ?? createNoiseBuffer(ctx);
+  }
+
+  get voiceEndTime(): number {
+    let endTime = this.fixedEndTime;
+    for (const hat of this.openHats) endTime = Math.max(endTime, hat.endTime);
+    return endTime;
   }
 
   /** Trigger a drum lane at an absolute audio time. */
@@ -157,7 +165,7 @@ export class DrumVoiceManager {
             stableVoiceSeed,
             NOISE_SUBVOICE_SALT.closedHatNoise,
           );
-          break;
+          return;
         case 'openHat':
           this.hat(
             time,
@@ -167,7 +175,7 @@ export class DrumVoiceManager {
             NOISE_SUBVOICE_SALT.openHatNoise,
             choke,
           );
-          break;
+          return;
         case 'clap':
           this.clap(time, vel, stableVoiceSeed);
           break;
@@ -175,8 +183,9 @@ export class DrumVoiceManager {
           this.perc(time, vel);
           break;
         default:
-          break;
+          return;
       }
+      this.fixedEndTime = Math.max(this.fixedEndTime, time + DRUM_SOURCE_STOP_SECONDS[lane]);
     } catch (error) {
       for (const subvoice of [...this.activeSubvoices]) {
         if (!alreadyActive.has(subvoice)) subvoice.cancel();
@@ -350,7 +359,8 @@ export class DrumVoiceManager {
     choke?: { tick: number } | { stopTime: number },
   ): void {
     const { source: noise, offset } = this.noiseSource(voiceSeed, subvoiceSalt);
-    let activeHat: { tick: number; stopAt: (time: number) => void } | undefined;
+    let activeHat: { tick: number; endTime: number; stopAt: (time: number) => void } | undefined;
+    let stopTime = time + timing.sourceStopSeconds;
     const peak = 0.32 * vel;
     this.scheduleSubvoice(noise, (own) => {
       const hp = own(this.ctx.createBiquadFilter());
@@ -364,7 +374,6 @@ export class DrumVoiceManager {
         0.001,
         time + timing.envelopeDecaySeconds,
       );
-      let stopTime = time + timing.sourceStopSeconds;
       // Choke: the hat must sound unchanged until `at`, then fade from the held
       // envelope value. Cancelling the decay ramp itself would hold the peak
       // level from the onset until the choke and change the sound before it.
@@ -400,12 +409,16 @@ export class DrumVoiceManager {
       if (choke && 'stopTime' in choke) {
         stopAt(choke.stopTime);
       } else if (choke) {
-        activeHat = { tick: choke.tick, stopAt };
+        activeHat = { tick: choke.tick, get endTime() { return stopTime; }, stopAt };
         this.openHats.add(activeHat);
       }
     }, () => {
-      if (activeHat) this.openHats.delete(activeHat);
+      if (activeHat) {
+        this.fixedEndTime = Math.max(this.fixedEndTime, activeHat.endTime);
+        this.openHats.delete(activeHat);
+      }
     });
+    if (!activeHat) this.fixedEndTime = Math.max(this.fixedEndTime, stopTime);
   }
 
   /** Three staggered noise bursts to imitate a hand clap. */

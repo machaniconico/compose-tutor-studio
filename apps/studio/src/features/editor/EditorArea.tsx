@@ -15,6 +15,8 @@ import './editorTabGroups.css';
 type EmptyProps = Record<string, never>;
 
 // ピアノロール以外のエディタは、タブを開いた時に読み込む(起動時の JS を軽くするため)。
+const loadLiveLoops: DeferredFeatureLoader<EmptyProps> = () =>
+  import('../liveLoops/LiveLoopGridEditor').then(module => ({ default: module.LiveLoopGridEditor }));
 const loadDrumGrid: DeferredFeatureLoader<EmptyProps> = () =>
   import('../drums/DrumGrid').then((module) => ({ default: module.DrumGrid }));
 const loadArranger: DeferredFeatureLoader<EmptyProps> = () =>
@@ -69,6 +71,7 @@ const GROUP_LABEL: Readonly<Record<TabGroup, string>> = {
 const TABS: { view: EditorView; label: string; group: TabGroup }[] = [
   { view: 'pianoRoll', label: 'ピアノロール', group: 'create' },
   { view: 'drums', label: 'ドラム', group: 'create' },
+  { view: 'liveLoops', label: 'ループ演奏', group: 'create' },
   { view: 'comping', label: 'テイク編集', group: 'create' },
   { view: 'arranger', label: 'アレンジ', group: 'arrange' },
   { view: 'automation', label: 'オートメーション', group: 'arrange' },
@@ -76,7 +79,7 @@ const TABS: { view: EditorView; label: string; group: TabGroup }[] = [
 ];
 
 // かんたん表示で見せるタブ(densityMode.css の非表示と一致させる)。
-const SIMPLE_VIEWS: readonly EditorView[] = ['pianoRoll', 'drums', 'arranger'];
+const SIMPLE_VIEWS: readonly EditorView[] = ['pianoRoll', 'drums', 'liveLoops', 'arranger'];
 const lessonTargets: Partial<Record<EditorView, string>> = {
   pianoRoll: 'piano-roll',
   drums: 'drum-grid',
@@ -87,7 +90,7 @@ const lessonTargets: Partial<Record<EditorView, string>> = {
 const editorTabPanelId = (view: EditorView): string =>
   `editor-tabpanel-${view}`;
 
-/** Tabbed editor host switching between the six editors. */
+/** Tabbed editor host switching between the editors. */
 export function EditorArea() {
   const activeView = useStore((s) => s.editor.activeView);
   const setActiveView = useStore((s) => s.setActiveView);
@@ -317,6 +320,7 @@ export function EditorArea() {
               pianoRollMode === 'score' ? <ScorePane /> : <PianoRoll />
             ) : null}
             {active && view === 'drums' ? deferredEditor(loadDrumGrid, 'ドラム') : null}
+            {active && view === 'liveLoops' ? deferredEditor(loadLiveLoops, 'ループ演奏') : null}
             {active && view === 'arranger' ? deferredEditor(loadArranger, 'アレンジ') : null}
             {active && view === 'automation'
               ? deferredEditor(loadAutomationLaneEditor, 'オートメーション')

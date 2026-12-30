@@ -123,7 +123,7 @@ describe('accessible tab components', () => {
     const html = renderToStaticMarkup(<EditorArea />);
     const tags = tabTags(html);
 
-    expect(tags).toHaveLength(6);
+    expect(tags).toHaveLength(7);
     expectRovingTabIndex(tags);
     expect(tags).toEqual(
       expect.arrayContaining([
@@ -131,6 +131,8 @@ describe('accessible tab components', () => {
         expect.stringContaining('aria-controls="editor-tabpanel-pianoRoll"'),
         expect.stringContaining('id="editor-tab-drums"'),
         expect.stringContaining('aria-controls="editor-tabpanel-drums"'),
+        expect.stringContaining('id="editor-tab-liveLoops"'),
+        expect.stringContaining('aria-controls="editor-tabpanel-liveLoops"'),
         expect.stringContaining('id="editor-tab-arranger"'),
         expect.stringContaining('aria-controls="editor-tabpanel-arranger"'),
         expect.stringContaining('id="editor-tab-automation"'),
@@ -143,6 +145,7 @@ describe('accessible tab components', () => {
     );
     expect(html).toContain('>テンポ / 拍子</button>');
     expect(html).toContain('>テイク編集</button>');
+    expect(html).toContain('>ループ演奏</button>');
     expect(html).toContain('role="tablist" aria-label="エディタ切替"');
     expectCompleteTabRelationships(html);
   });

@@ -195,12 +195,15 @@ type CompInputLookahead = {
   selectPitches?: (startBeat: number, endBeat: number) => ReadonlySet<number>;
   includeOnset?: (raw: number, endBeat: number, pitch?: number) => boolean;
   countOccurrence?: () => void;
+  livePrefixEndBeat?: number;
 };
 
-function indexTake(folder: MidiTakeFolder, take: MidiTake, lookahead: CompInputLookahead) {
+type MidiTakePlacement = Pick<MidiTakeFolder, 'id' | 'trackId' | 'startBeat' | 'lengthBeats'>;
+
+function indexTake(folder: MidiTakePlacement, take: MidiTake, lookahead: CompInputLookahead) {
   const { trackId, startBeat: base } = folder;
   const source = { folderId: folder.id, takeId: take.id };
-  const { includeOnset, selectPitches, countOccurrence } = lookahead;
+  const { includeOnset, selectPitches, countOccurrence, livePrefixEndBeat } = lookahead;
   if ('drumEvents' in take) {
     const hits = take.drumEvents.map((hit, order) => ({ hit, order }))
       .sort((a, b) => a.hit.beat - b.hit.beat);
@@ -245,7 +248,7 @@ function indexTake(folder: MidiTakeFolder, take: MidiTake, lookahead: CompInputL
     : undefined;
   const overlaps = pitchedOverlaps ? undefined : noteIndex(take.notes, take.controlEvents ?? [], folder.lengthBeats);
   return function* (left: number, right: number, lengthBeats: number, pitches?: ReadonlySet<number>): Generator<MidiCompInput> {
-    const endBeat = base + right;
+    const endBeat = livePrefixEndBeat ?? base + right;
     const rows = pitchedOverlaps
       ? pitchedOverlaps(left, right, pitches, includeOnset && ((start, pitch) => includeOnset(base + start, endBeat, pitch)))
       : overlaps!(left, right, includeOnset
@@ -255,22 +258,33 @@ function indexTake(folder: MidiTakeFolder, take: MidiTake, lookahead: CompInputL
     const noteSpans = new Map<string, TakeNoteSpan>();
     const notes: NoteEvent[] = [], resolvedNotes: NoteEvent[] = [], starts = new Map<string, number>();
     const notesEndingAtBoundary = new Set<string>();
+    let clipLengthBeats = lengthBeats;
     for (const { note, end, sustained } of rows) {
       const start = Math.max(left, note.startBeat);
       const localStart = start - left;
       // Adding a sustain duration back to its onset can round below right.
       const endsAtBoundary = end >= right || sustained.durationBeats === right - note.startBeat;
+      const remaining = lengthBeats - localStart;
+      let minimumPrefixGate = false;
+      if (livePrefixEndBeat !== undefined && endsAtBoundary) {
+        // Compare on the same absolute beat axis as playback. Subtracting the
+        // launch and then the local onset can round an exact minimum down.
+        const minimumEnd = (base + start) + MIN;
+        if (livePrefixEndBeat < minimumEnd) continue;
+        minimumPrefixGate = livePrefixEndBeat === minimumEnd || remaining < MIN;
+      }
       // A note covering the whole segment gets its stored length. For other
-      // notes, the take-space intersection alone decides whether they sound.
-      const intersection = start === left && endsAtBoundary ? lengthBeats : start === note.startBeat && end <= right ? sustained.durationBeats : Math.min(end, right) - start;
+      // notes, use their intersection with the segment.
+      const clippedDuration = minimumPrefixGate ? MIN : Math.min(end, right) - start;
+      const intersection = start === left && endsAtBoundary ? lengthBeats
+        : start === note.startBeat && end <= right ? sustained.durationBeats : clippedDuration;
       if (intersection < MIN) continue;
       countOccurrence?.();
 
-      // Use the clip-local boundary for endpoint controls. If the local
-      // subtraction rounds below MIN, keep the minimum gate at the same onset
-      // as its controls. Flatten rejects a gate that cannot fit there.
-      const remaining = lengthBeats - localStart;
-      const boundaryDuration = remaining >= MIN ? remaining : MIN;
+      const boundaryDuration = minimumPrefixGate ? MIN : Math.max(remaining, MIN);
+      // An exact absolute stop can round down when represented as a clip length.
+      // Keep the serialized clip long enough to contain its minimum gate.
+      if (minimumPrefixGate) clipLengthBeats = Math.max(clipLengthBeats, localStart + MIN);
       const keyEnd = note.startBeat + note.durationBeats;
       const keyEndsAtBoundary = keyEnd >= right || note.durationBeats === right - note.startBeat;
       // A pedal-only reattack needs a representable key interval even if
@@ -310,11 +324,22 @@ function indexTake(folder: MidiTakeFolder, take: MidiTake, lookahead: CompInputL
     } : undefined;
     yield { ...source, endBeat, starts, resolvedNotes, notesEndingAtBoundary, takeControls, clip: {
       id: folder.id, trackId, type: 'midi', loop: false, startBeat: base + left,
-      lengthBeats, notes, controlPoints: points.map(point => ({
-        ...point, beat: point.beat === right ? lengthBeats : point.beat - left,
+      lengthBeats: clipLengthBeats, notes, controlPoints: points.map(point => ({
+        ...point, beat: point.beat === right ? clipLengthBeats : point.beat - left,
       })),
     } };
   };
+}
+
+/** A Live Loop prefix shares comp projection and preserves its exact minimum stop. */
+export function projectLiveLoopMidiPrefix(
+  placement: MidiTakePlacement,
+  take: Extract<MidiTake, { notes: NoteEvent[] }>,
+  lengthBeats: number,
+  endBeat: number,
+): MidiCompInput {
+  return indexTake(placement, take, { livePrefixEndBeat: endBeat })(0, lengthBeats, lengthBeats)
+    .next().value as MidiCompInput;
 }
 
 /** Lazy so preflight can stop before expanding a highly fragmented comp. */

@@ -84,6 +84,8 @@ export type AudioClipPlanningOptions = Readonly<{
   tempo?: BeatTimeMapping;
   /** Transport loop; clip.loop is handled independently. */
   transportLoop?: LoopRegion | null;
+  /** Live-loop projections keep fades on the source timeline even at a cycle boundary. */
+  fadeOnSourceTimeline?: boolean;
   maxPlans?: number;
   /** Immutable session/offline snapshot; avoids rebuilding regions per tick. */
   index?: AudioClipPlaybackIndex;
@@ -156,6 +158,7 @@ export function createAudioClipPlaybackIndex(
   options: Readonly<{
     tempo?: BeatTimeMapping;
     maxRegions?: number;
+    fadeOnSourceTimeline?: boolean;
   }> = {},
 ): AudioClipPlaybackIndex {
   const tempo = options.tempo ?? createProjectMusicalTime(project).tempo;
@@ -164,7 +167,7 @@ export function createAudioClipPlaybackIndex(
     positiveSafeLimit(options.maxRegions, MAX_AUDIO_CLIP_REGIONS),
   );
   const warpRequestsByClipId = compileAudioWarpRenderRequestIndex(project).byClipId;
-  const sortedRegions = collectAudioRegions(project, tempo, maxRegions, warpRequestsByClipId)
+  const sortedRegions = collectAudioRegions(project, tempo, maxRegions, warpRequestsByClipId, options.fadeOnSourceTimeline)
     .sort((left, right) => (
       left.clipStartSeconds - right.clipStartSeconds ||
       left.trackId.localeCompare(right.trackId) ||
@@ -212,6 +215,7 @@ export function planAudioClipPlaybackWindow(
     ? options.index
     : createAudioClipPlaybackIndex(project, {
         ...(options.tempo ? { tempo: options.tempo } : {}),
+        fadeOnSourceTimeline: options.fadeOnSourceTimeline,
       });
   const tempo = index.tempo;
   if (index.regionCount > MAX_AUDIO_CLIP_REGIONS) {
@@ -304,6 +308,7 @@ function collectAudioRegions(
   maxRegions: number = Number.MAX_SAFE_INTEGER,
   warpRequestsByClipId: ReadonlyMap<string, AudioWarpRenderRequest> =
     compileAudioWarpRenderRequestIndex(project).byClipId,
+  fadeOnSourceTimeline = false,
 ): AudioClipRegionIndexEntry[] {
   const readyAssets = new Map<string, ReadyAudioAsset>();
   for (const asset of project.audioAssets) {
@@ -342,6 +347,7 @@ function collectAudioRegions(
       const audibleDurationSeconds = clip.loop
         ? timelineDurationSeconds
         : Math.min(timelineDurationSeconds, playbackDurationSeconds);
+      const outerFadeDurationSeconds = fadeOnSourceTimeline ? playbackDurationSeconds : audibleDurationSeconds;
       const normalizedFades = normalizeFades(
         warpRequest
           ? sourceFrameOffsetToOutputSeconds(warpRequest, clip.fadeInFrames)
@@ -352,7 +358,7 @@ function collectAudioRegions(
               clip.sourceFrameCount - clip.fadeOutFrames,
             )
           : clip.fadeOutFrames / asset.sampleRate,
-        audibleDurationSeconds,
+        outerFadeDurationSeconds,
       );
       if (regions.length >= maxRegions) {
         throw new AudioClipPlanLimitError(maxRegions, regions.length + 1);
@@ -370,7 +376,7 @@ function collectAudioRegions(
         fadeInSeconds: normalizedFades.fadeInSeconds,
         fadeOutSeconds: normalizedFades.fadeOutSeconds,
         outerFadeOffsetSeconds: 0,
-        outerFadeDurationSeconds: audibleDurationSeconds,
+        outerFadeDurationSeconds,
         spliceFadeInSeconds: 0,
         spliceFadeOutSeconds: 0,
         gainLinear: audioClipGainToLinear(clip.gainDb),

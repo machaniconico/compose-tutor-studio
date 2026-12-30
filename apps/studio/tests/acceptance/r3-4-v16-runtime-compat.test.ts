@@ -8,7 +8,10 @@ import {
   AUDIO, DRUM, INST, fixture, meaningfulV15, sampler, snapshotAudio, track, type Wire,
 } from '../../../../packages/project-model/tests/acceptance/r3-3-fixtures';
 import { samplerFixture } from '../../e2e/samplerFixture';
-import { setAudioAssetBytesResolver } from '../../src/audio/audioAssetResolver';
+import { getAudioAssetPlaybackCache, setAudioAssetBytesResolver } from '../../src/audio/audioAssetResolver';
+import { startLiveLoopRuntime } from '../../src/audio/liveLoopRuntime';
+import { getAudioEngine } from '../../src/audio/engine';
+import { getReservedHeavyAudioResourceBytes } from '../../src/audio/audioResourceReservation';
 import { buildScheduleEvents } from '../../src/audio/events';
 import { acquireRuntimeProjectAudioBuffers, hasScheduleContentChanged, initAudioBridge } from '../../src/audio/playback';
 import { computeTrackFreezeKey } from '../../src/audio/trackFreeze';
@@ -666,4 +669,233 @@ it('exports identical SMF bytes when a v16 comp exceeds the audio density limit'
   expect(() => buildNoSoundInput(dense, melody.id)).not.toThrow();
   expect(() => evaluateExportChecklist(dense)).not.toThrow();
   expect(exportProjectToMidi(dense)).toEqual(expected);
+});
+
+it('A2 grid edits preserve Arrangement bridge, live and WAV traces, Freeze keys and SMF bytes', async () => {
+  const { raw, pcm } = runtimeFixture(true);
+  const initial = get();
+  const before = accepted({ ...raw, id: initial.project.id });
+  const result = model.duplicateLiveLoopCell(before, 'runtime-audio-cell', 'runtime-scene-a');
+  if (!result.ok) throw new Error(result.error.message);
+  const after = result.project;
+  const restore = setAudioAssetBytesResolver({ resolve: async () => pcm });
+  async function trace(project: Project) {
+    const live: string[] = [];
+    liveContext(live);
+    useStore.setState({ project, transport: initial.transport });
+    const dispose = initAudioBridge();
+    try {
+      get().play();
+      await vi.waitFor(() => expect(get().transport.phase).toBe('playing'));
+      expect(live.some((line) => line.includes('.start('))).toBe(true);
+    } finally {
+      get().stop();
+      dispose();
+      vi.restoreAllMocks();
+    }
+    const wav: string[][] = [];
+    for (const id of [null, INST]) {
+      const log: string[] = [];
+      installRecordingContext(log);
+      const options = { audioAssetResolver: { resolve: async () => pcm } };
+      await wavBytes(id ? renderSelectedTrackToWav(project, id, options) : renderProjectToWav(project, options));
+      wav.push(log);
+    }
+    return {
+      live,
+      wav,
+      events: buildScheduleEvents(project),
+      offline: buildWavScheduleEvents(project),
+      keys: [INST, DRUM].map((id) => computeTrackFreezeKey(project, id)),
+      smf: exportProjectToMidi(project),
+    };
+  }
+  try {
+    expect(await trace(after)).toEqual(await trace(before));
+  } finally {
+    restore();
+    useStore.setState(initial);
+  }
+});
+
+it('A2 stopped seek aborts a pending grid batch without publishing a partial launch or retaining PCM', async () => {
+  const { raw, pcm } = runtimeFixture();
+  const initial = get();
+  const project = accepted({ ...raw, id: initial.project.id });
+  const log: string[] = [];
+  liveContext(log);
+  let finish!: (bytes: Uint8Array) => void;
+  const resolve = vi.fn(
+    () =>
+      new Promise<Uint8Array>((done) => {
+        finish = done;
+      }),
+  );
+  const restore = setAudioAssetBytesResolver({ resolve });
+  const before = getReservedHeavyAudioResourceBytes();
+  const dispose = initAudioBridge();
+  useStore.setState({ project });
+  try {
+    const stopped = vi.fn(),
+      transition = vi.fn();
+    const grid = startLiveLoopRuntime({ stopped, transition })!;
+    const launch = grid.launchCell('runtime-midi-cell');
+    await vi.waitFor(() => expect(resolve).toHaveBeenCalledTimes(1));
+    const request = get().transport.playbackRequestId;
+    get().setPosition(1);
+    expect(get().transport).toMatchObject({ phase: 'stopped', playbackRequestId: request });
+    expect(stopped).toHaveBeenCalledTimes(1);
+    finish(pcm);
+    expect(await launch).toBe(false);
+    expect(transition).not.toHaveBeenCalled();
+    expect(log.some((line) => line.includes('.disconnect('))).toBe(true);
+    expect(log.some((line) => line.includes('decodeAudioData:'))).toBe(false);
+    await vi.waitFor(() => expect(getReservedHeavyAudioResourceBytes()).toBe(before));
+  } finally {
+    dispose();
+    restore();
+    useStore.setState(initial);
+  }
+});
+
+it('A2 live grid owns only its generation and disposes active gates and shared sampler/audio leases', async () => {
+  const { raw, pcm } = runtimeFixture();
+  const initial = get();
+  raw.liveLoopGrid.cells[2].audioAssetId = 'asset-1';
+  const project = accepted({ ...raw, id: initial.project.id });
+  const log: string[] = [];
+  const ctx = liveContext(log);
+  vi.spyOn(getAudioEngine(), 'now').mockImplementation(() => ctx.currentTime);
+  const resolve = vi.fn(async () => pcm);
+  const restore = setAudioAssetBytesResolver({ resolve });
+  const dispose = initAudioBridge();
+  useStore.setState({ project });
+  const cache = getAudioAssetPlaybackCache();
+  try {
+    const old = startLiveLoopRuntime()!;
+    const stopped = vi.fn(),
+      transition = vi.fn();
+    const grid = startLiveLoopRuntime({ stopped, transition })!;
+    old.stop();
+    expect(await grid.launchScene('runtime-scene-z')).toBe(true);
+    expect(resolve).toHaveBeenCalledTimes(1);
+    Object.assign(ctx, { currentTime: 0.1 });
+    await vi.waitFor(() => expect(log.some((x) => x.includes('BufferSource') && x.includes('.start('))).toBe(true));
+    expect(transition).not.toHaveBeenCalled();
+    Object.assign(ctx, { currentTime: 0.2 });
+    await vi.waitFor(() => expect(transition).toHaveBeenCalledTimes(3));
+    const connects = log.filter((x) => x.includes('.disconnect(')).length;
+    expect(get().project).toBe(project);
+    get().stop();
+    grid.stop();
+    expect(stopped).toHaveBeenCalledTimes(1);
+    expect(log.filter((x) => x.includes('.disconnect(')).length).toBeGreaterThan(connects);
+    cache.clearUnused();
+    expect(cache.retainedDecodedBytes).toBe(0);
+  } finally {
+    dispose();
+    restore();
+    useStore.setState(initial);
+  }
+});
+
+it.each([
+  'play',
+  'edit',
+  'undo',
+  'redo',
+  'audio',
+  'midi',
+  'automation',
+  'busy',
+  'activation',
+  'section',
+  'bridge',
+  'context',
+  'end',
+])('A2 releases queued bytes and disposes the grid graph on %s', async (path) => {
+  const { raw, pcm } = runtimeFixture();
+  const initial = get();
+  const project = accepted({ ...raw, id: initial.project.id });
+  const log: string[] = [];
+  const context = liveContext(log);
+  vi.spyOn(getAudioEngine(), 'now').mockImplementation(() => context.currentTime);
+  const listeners = vi.spyOn(getAudioEngine(), 'subscribeStateChange');
+  const restore = setAudioAssetBytesResolver({ resolve: async () => pcm });
+  const dispose = initAudioBridge();
+  const other = { ...project, title: 'Another title' };
+  useStore.setState({ project, past: [other], future: [other] });
+  try {
+    const stopped = vi.fn();
+    const grid = startLiveLoopRuntime({ stopped })!;
+    expect(await grid.launchCell('runtime-midi-cell')).toBe(true);
+    const cache = getAudioAssetPlaybackCache();
+    cache.clearUnused();
+    expect(cache.retainedDecodedBytes).toBeGreaterThan(0);
+    switch (path) {
+      case 'play':
+        get().play();
+        break;
+      case 'edit':
+        get().applyProjectChange(() => other);
+        break;
+      case 'undo':
+        get().undo();
+        break;
+      case 'redo':
+        get().redo();
+        break;
+      case 'audio':
+        useStore.setState({ audioRecordingOperationId: 1 });
+        break;
+      case 'midi':
+        useStore.setState({ midiRecordingActive: true });
+        break;
+      case 'automation':
+        useStore.setState({
+          automationRecording: {
+            ...initial.automationRecording,
+            ownership: {} as NonNullable<typeof initial.automationRecording.ownership>,
+          },
+        });
+        break;
+      case 'busy':
+        useStore.setState({ projectOperationBusy: true });
+        break;
+      case 'activation':
+        useStore.setState({ saveState: { ...initial.saveState, activationId: 'new' } });
+        break;
+      case 'section': {
+        const { startRuntimeAudition } = await import('../../src/audio/playback');
+        const stop = startRuntimeAudition(
+          project,
+          () => {},
+          () => {},
+        );
+        stop?.();
+        break;
+      }
+      case 'bridge':
+        dispose();
+        break;
+      case 'context':
+        listeners.mock.calls.at(-1)![0]('suspended');
+        break;
+      case 'end':
+        Object.assign(context, { currentTime: 100 });
+        break;
+    }
+    await vi.waitFor(() => expect(stopped).toHaveBeenCalledTimes(1));
+    if (path === 'end') expect(stopped.mock.calls[0]![0]).toBe(project.lengthBeats);
+    expect(stopped.mock.calls[0]![1]).toBe(path === 'activation');
+    expect(log.some((line) => line.includes('.disconnect('))).toBe(true);
+    get().stop();
+    grid.stop();
+    cache.clearUnused();
+    expect(cache.retainedDecodedBytes).toBe(0);
+  } finally {
+    dispose();
+    restore();
+    useStore.setState(initial);
+  }
 });

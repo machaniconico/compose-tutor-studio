@@ -24,7 +24,7 @@ describe('EditorArea tab groups', () => {
     const { container } = render(<EditorArea />);
     expect(screen.getAllByRole('tablist')).toHaveLength(1);
     expect(screen.getAllByRole('tab').map((t) => t.textContent)).toEqual([
-      'ピアノロール', 'ドラム', 'テイク編集', 'アレンジ', 'オートメーション', 'テンポ / 拍子',
+      'ピアノロール', 'ドラム', 'ループ演奏', 'テイク編集', 'アレンジ', 'オートメーション', 'テンポ / 拍子',
     ]);
     const labels = [...container.querySelectorAll('.editor-tabs__group-label')];
     expect(labels.map((l) => l.textContent)).toEqual(['音を作る', '曲を整える']);
