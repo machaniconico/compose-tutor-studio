@@ -1,3 +1,4 @@
+import { noteVoice } from './notePerformance';
 import { encodePcmToM4a, estimateM4aEncodingBytes } from './m4aEncoder';
 import { prepareAutomatedReverb } from './effects';
 import { hasInsertAutomation, masterControls } from './automation';
@@ -1185,35 +1186,13 @@ async function renderWavWithRouting(
           const synth = synths.get(payload.trackId);
           if (synth) {
             const cutoff = cutoffLanes.get(payload.trackId);
-            const noteOptions = payload.midiExpression
-              ? {
-                  midiExpression: {
-                    ...(payload.midiExpression.pitchBendCents !== undefined
-                      ? { pitchBendCents: payload.midiExpression.pitchBendCents }
-                      : {}),
-                    ...(payload.midiExpression.expression !== undefined
-                      ? { expression: payload.midiExpression.expression }
-                      : {}),
-                    ...(payload.midiExpression.modulation !== undefined
-                      ? { modulation: payload.midiExpression.modulation }
-                      : {}),
-                    ...(payload.midiExpression.pitchBendCurve
-                      ? {
-                          pitchBendCurve: payload.midiExpression.pitchBendCurve.map((pt) => ({
-                            offsetSeconds: beatDurationSeconds(musicalTime, ev.beat, pt.offsetBeats),
-                            cents: pt.cents,
-                          })),
-                        }
-                      : {}),
-                  },
-                }
-              : undefined;
+            const voice = noteVoice(payload, beats => beatDurationSeconds(musicalTime, ev.beat, beats));
             synth.noteOn(
               payload.pitch,
               time,
-              beatDurationSeconds(musicalTime, ev.beat, payload.durationBeats),
-              payload.velocity,
-              noteOptions,
+              voice.durationSeconds,
+              voice.velocity,
+              voice.options,
               cutoff ? (detune, stopTime) => scheduleFilterCutoff(
                   detune, cutoff, ev.beat, time, stopTime, tempo,
                   project.lengthBeats, null, tempoChangeBeats, fullProject, cc, spend,

@@ -1,5 +1,6 @@
+import { noteVoice } from './notePerformance';
 import { midiCcState } from './midiCcState';
-import { samePlaybackClips } from './playbackClips';
+import { samePlaybackClips, usedArticulationsChanged } from './playbackClips';
 import { prepareAutomatedReverb } from './effects';
 import { hasInsertAutomation, masterControls } from './automation';
 // Store <-> audio engine bridge.
@@ -95,6 +96,7 @@ import {
   type SessionMasterGraph,
 } from './masterAutomationGraph';
 import {
+  beatDurationSeconds,
   createProjectMusicalTime,
   mappedBeatDurationSeconds,
 } from './musicalTime';
@@ -2685,53 +2687,24 @@ function fireEvents(session: RuntimeSession, due: DueEvent[]): void {
       const synth = session.synths.get(payload.trackId);
       if (!synth) continue;
       const { transportTempo, anchorBeat, anchorTime, loop, tempoChangeBeats } = session;
-      const startBeat = timeToBeat(event.time, transportTempo, anchorBeat, anchorTime);
       const cutoff = session.cutoffLanes.get(payload.trackId);
-      const durationSeconds = mappedBeatDurationSeconds(
-        transportTempo,
-        startBeat,
-        payload.durationBeats,
-      );
-      const noteOptions = payload.midiExpression
-        ? {
-            midiExpression: {
-              ...(payload.midiExpression.pitchBendCents !== undefined
-                ? { pitchBendCents: payload.midiExpression.pitchBendCents }
-                : {}),
-              ...(payload.midiExpression.expression !== undefined
-                ? { expression: payload.midiExpression.expression }
-                : {}),
-              ...(payload.midiExpression.modulation !== undefined
-                ? { modulation: payload.midiExpression.modulation }
-                : {}),
-              ...(payload.midiExpression.pitchBendCurve
-                ? {
-                    pitchBendCurve: payload.midiExpression.pitchBendCurve.map((pt) => ({
-                      offsetSeconds: mappedBeatDurationSeconds(
-                        transportTempo,
-                        startBeat,
-                        pt.offsetBeats,
-                      ),
-                      cents: pt.cents,
-                    })),
-                  }
-                : {}),
-            },
-          }
-        : undefined;
+      // Use the scheduled beat directly so the audio clock cannot round relative times.
+      const { durationSeconds, velocity, options } = noteVoice(payload, beats => loop
+        ? mappedBeatDurationSeconds(transportTempo, event.beat, beats)
+        : beatDurationSeconds(session.musicalTime, event.beat, beats));
       let endTime = event.time + durationSeconds;
       let voiceDetune: AudioParam | undefined;
       const handle = synth.noteOn(
         payload.pitch,
         event.time,
         durationSeconds,
-        payload.velocity,
-        noteOptions,
+        velocity,
+        options,
         cutoff ? (detune, stopTime) => {
           voiceDetune = detune;
           endTime = stopTime;
           if (session.isAudition || !suspendedGroups().includes('filter')) scheduleFilterCutoff(
-            detune, cutoff, startBeat, event.time, hasComposedCutoff(session.topologyBaseline,payload.trackId)
+            detune, cutoff, timeToBeat(event.time, transportTempo, anchorBeat, anchorTime), event.time, hasComposedCutoff(session.topologyBaseline,payload.trackId)
               ? Math.min(stopTime,beatToTime(session.horizon,transportTempo,anchorBeat,anchorTime)) : stopTime, transportTempo,
             session.projectSnapshot.lengthBeats, loop, tempoChangeBeats,session.topologyBaseline,midiCcState.snapshot(),session.spend,
           );
@@ -2743,7 +2716,7 @@ function fireEvents(session: RuntimeSession, due: DueEvent[]): void {
         kind: 'note',
         trackId: payload.trackId,
         time: event.time,
-        get endTime() { return handle && 'release' in handle ? handle.stopAt : endTime; },
+        get endTime() { return handle?.stopAt ?? endTime; },
         detune: voiceDetune,
         handle: handle ?? null,
       });
@@ -2788,6 +2761,12 @@ function scheduleEventKey(
     ? JSON.stringify([
       'n', payload.trackId, source?.clipId ?? null, source?.noteId ?? null, payload.preset,
       payload.pitch, payload.velocity, payload.durationBeats, sourceBeat,
+      payload.performance?.durationBeats, payload.performance?.velocity,
+      payload.performance?.attackScale, payload.performance?.releaseScale,
+      payload.performance?.expression?.pitchBendCents, payload.performance?.expression?.timbre,
+      payload.performance?.expression?.pressure, payload.midiExpression?.expression,
+      payload.midiExpression?.modulation, payload.midiExpression?.pitchBendCents,
+      payload.midiExpression?.pitchBendCurve?.map(pt => [pt.offsetBeats, pt.cents]),
     ])
     : JSON.stringify(['d', payload, sourceBeat]);
 }
@@ -2875,6 +2854,7 @@ export function hasScheduleContentChanged(previous: Project, next: Project): boo
   if (previous === next) return false;
   if (SCHEDULE_PROJECT_FIELDS.some((key) => previous[key] !== next[key] && JSON.stringify(previous[key]) !== JSON.stringify(next[key]))) return true;
   if (previous.tracks.length !== next.tracks.length) return true;
+  if (usedArticulationsChanged(previous, next)) return true;
   return next.tracks.some((track, index) => {
     const prior = previous.tracks[index];
     return !prior

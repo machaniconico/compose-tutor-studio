@@ -6,7 +6,9 @@
 // (the synth then guarantees its note-off), the number of concurrent voices is
 // capped, and a new chord preview cancels the previous one.
 
-import type { ChordEvent, DrumLane, InstrumentConfig, Project, Track, TrackSampler } from '@cts/project-model';
+import { pressureGain, voiceCutoff } from './notePerformance';
+import type { SynthNoteOptions } from './synth';
+import type { NoteExpression, ChordEvent, DrumLane, InstrumentConfig, Project, Track, TrackSampler } from '@cts/project-model';
 import { equalTrackSamplers, findChordTrack, realizeChordPitches } from '@cts/project-model';
 import { useStore } from '../state/store';
 import { AudioAssetPlaybackError } from './audioAssetResolver';
@@ -64,6 +66,32 @@ function heldEnvelope(instrument: InstrumentConfig | undefined) {
 
 export type PreviewTarget = { context: BaseAudioContext; master: AudioNode };
 
+type Monitor = { initial: NoteExpression; ended: () => void };
+type Held = { voice: SynthVoiceHandle | null; end: () => void; update?: (patch: NoteExpression) => void };
+
+function liveOptions(context: BaseAudioContext, entry: Held, initial?: NoteExpression): SynthNoteOptions {
+  if (!initial) return {};
+  const { pressure, ...midiExpression } = initial;
+  return {
+    midiExpression,
+    live(gain, output, bends, filter, cutoff, max) {
+      const node = context.createGain();
+      node.gain.setValueAtTime(pressureGain(pressure), context.currentTime);
+      gain.connect(node);
+      node.connect(output);
+      entry.update = patch => {
+        const smooth = (param: AudioParam, value: number) => param.setTargetAtTime(value, context.currentTime, 0.005);
+        if (patch.pressure !== undefined) smooth(node.gain, pressureGain(patch.pressure));
+        if (patch.timbre !== undefined) smooth(filter.frequency, voiceCutoff(cutoff, patch.timbre, context.sampleRate, max));
+        if (patch.pitchBendCents !== undefined) {
+          for (const [param, offset] of bends) smooth(param, offset + patch.pitchBendCents);
+        }
+      };
+      return { node, end: entry.end };
+    },
+  };
+}
+
 /** Owns the preview bus and its synth and drum voices. */
 export class LivePreview {
   private bus: GainNode | null = null;
@@ -74,14 +102,32 @@ export class LivePreview {
   /** Bumped by every cancel/start so a start that awaited audio init can detect it is stale. */
   private epoch = 0;
   /** Held live notes by key id, and ids still waiting for audio init. */
-  private readonly held = new Map<string, { voice: SynthVoiceHandle | null }>();
+  private readonly held = new Map<string, Held>();
+
+  private begin(id: string, monitor?: Monitor): Held {
+    const entry: Held = {
+      voice: null,
+      end: () => {
+        if (this.held.get(id) !== entry) return;
+        this.held.delete(id);
+        monitor?.ended();
+      },
+    };
+    if (monitor) entry.update = patch => Object.assign(monitor.initial, patch);
+    this.held.set(id, entry);
+    return entry;
+  }
+
+  update(id: string, patch: NoteExpression) {
+    this.held.get(id)?.update?.(patch);
+  }
 
   private readonly samples = new Map<AbortController, {
     id?: string; count: number; release: () => void;
   }>();
 
   async sample(project: Project, sampler: TrackSampler, pitches: readonly number[],
-    seconds: number, id?: string, velocity = PREVIEW_VELOCITY) {
+    seconds: number, id?: string, velocity = PREVIEW_VELOCITY, monitor?: Monitor) {
     if (!this.isAllowed() || (id && [...this.samples.values()].some(v => v.id === id))) return;
     const asset = project.audioAssets.find(a => a.id === sampler.audioAssetId);
     if (!asset) throw new AudioAssetPlaybackError('asset-missing', sampler.audioAssetId);
@@ -90,11 +136,22 @@ export class LivePreview {
       .slice(-MAX_PREVIEW_VOICES);
     if (!notes.length || !Number.isFinite(seconds) || seconds <= 0) return;
     const controller = new AbortController();
+    // A short sample can end before the cleanup timer releases its PCM lease.
+    // Free its key immediately, even if the same pitch is pressed again.
+    const entry = id && monitor ? this.begin(id, {
+      initial: monitor.initial,
+      ended: () => {
+        const group = this.samples.get(controller);
+        if (group) { group.id = undefined; group.count = 0; }
+        monitor.ended();
+      },
+    }) : undefined;
     const { signal } = controller;
     const voices: ActiveSamplerVoice[] = [];
     let timer: ReturnType<typeof setTimeout> | undefined;
     signal.addEventListener('abort', () => {
       clearTimeout(timer);
+      entry?.end();
       this.samples.delete(controller);
     }, { once: true });
     const scheduleCleanup = (now: number, graceMs: number) => {
@@ -132,7 +189,7 @@ export class LivePreview {
       const envelope = { ...env, attack, decay: Math.min(env.decay, hold - attack), release };
       const now = context.currentTime;
       for (const pitch of notes) {
-        const voice = manager.noteOn(pitch, now, hold, velocity, { envelope });
+        const voice = manager.noteOn(pitch, now, hold, velocity, { envelope, ...(entry && liveOptions(context, entry, monitor?.initial)) });
         if (voice) voices.push(voice);
       }
       if (!voices.length) throw new AudioAssetPlaybackError('decode-failed', asset.id);
@@ -198,22 +255,22 @@ export class LivePreview {
     instrument: InstrumentConfig | undefined,
     pitch: number,
     velocity: number = PREVIEW_VELOCITY,
+    monitor?: Monitor,
   ): Promise<void> {
     if (this.held.has(id) || !Number.isInteger(pitch) || pitch < 0 || pitch > 127) return;
-    if (this.held.size >= MAX_PREVIEW_VOICES) return;
-    const entry: { voice: SynthVoiceHandle | null } = { voice: null };
-    this.held.set(id, entry);
+    if (this.held.size >= MAX_PREVIEW_VOICES) return monitor?.ended();
+    const entry = this.begin(id, monitor);
     const epoch = this.epoch;
     let target: PreviewTarget;
     try {
       target = await this.getTarget();
     } catch (error) {
-      if (this.held.get(id) === entry) this.held.delete(id);
+      entry.end();
       throw error;
     }
     // Released, cancelled or refused while audio was starting: never sound.
     if (epoch !== this.epoch || this.held.get(id) !== entry || !this.isAllowed()) {
-      if (this.held.get(id) === entry) this.held.delete(id);
+      entry.end();
       return;
     }
     const { context, master } = target;
@@ -224,11 +281,14 @@ export class LivePreview {
       this.synthInstrument = instrument;
     }
     const held = heldEnvelope(instrument);
-    const voice = this.synth.noteOn(pitch, context.currentTime, held.hold, velocity, {
-      envelope: held.envelope,
-    });
-    if (voice) entry.voice = voice;
-    else this.held.delete(id);
+    try {
+      entry.voice = this.synth.noteOn(pitch, context.currentTime, held.hold, velocity, {
+        envelope: held.envelope,
+        ...liveOptions(context, entry, monitor?.initial),
+      });
+    } finally {
+      if (!entry.voice) entry.end();
+    }
   }
 
   /** Key-up: release that one note (or drop a start still waiting for audio). */
@@ -241,7 +301,7 @@ export class LivePreview {
     }
     if (!this.held.has(id)) return;
     const voice = this.held.get(id)?.voice;
-    this.held.delete(id);
+    this.held.get(id)?.end();
     if (voice && this.synth && this.busContext) this.synth.releaseVoice(voice, this.busContext.currentTime);
   }
 
@@ -257,7 +317,7 @@ export class LivePreview {
   cancel(): void {
     this.epoch += 1;
     for (const controller of this.samples.keys()) controller.abort();
-    this.held.clear();
+    for (const entry of this.held.values()) entry.end();
     const ctx = this.busContext;
     if (this.synth && ctx) this.synth.releaseAll(ctx.currentTime);
     this.disposeDrums();
@@ -299,7 +359,7 @@ export class LivePreview {
 
   private disposeSynth(): void {
     // Held voices die with their synth; pending starts (voice null) stay valid.
-    for (const [id, entry] of this.held) if (entry.voice) this.held.delete(id);
+    for (const entry of this.held.values()) if (entry.voice) entry.end();
     this.synth?.dispose();
     this.synth = null;
     this.synthInstrument = undefined;
@@ -393,11 +453,18 @@ export function holdNote(
   pitch: number,
   velocity: number = PREVIEW_VELOCITY,
   track?: Track,
+  monitor?: Monitor,
 ): void {
-  if (!canPreview()) return;
+  if (!canPreview()) return monitor?.ended();
   const v = Number.isFinite(velocity) ? Math.min(127, Math.max(1, Math.round(velocity))) : PREVIEW_VELOCITY;
-  if (track?.sampler) run(shared().sample(useStore.getState().project, track.sampler, [pitch], MAX_HELD_SECONDS, id, v));
-  else run(shared().hold(id, instrument, pitch, v));
+  const start = track?.sampler
+    ? shared().sample(useStore.getState().project, track.sampler, [pitch], MAX_HELD_SECONDS, id, v, monitor)
+    : shared().hold(id, instrument, pitch, v, monitor);
+  start.catch(() => monitor?.ended());
+}
+
+export function updateHeldNoteExpression(id: string, patch: NoteExpression) {
+  singleton?.update(id, patch);
 }
 
 export function releaseHeldNote(id: string): void {

@@ -68,3 +68,8 @@ export { createTrackVersion as captureTrackVersion } from './track-version-mutat
 export { deleteLiveLoopCell, deleteLiveLoopScene } from './performance-mutations';
 export * from './modulation-mutations';
 export * from './region-automation';
+export {
+  createExpressionMap, upsertArticulation, deleteArticulation, deleteExpressionMap, setNotesPerformance,
+  type ArticulationValues, type CreateExpressionMapInput, type UpsertArticulationInput,
+  type DeleteArticulationInput, type DeleteExpressionMapInput, type NotePerformancePatch, type SetNotesPerformanceInput,
+} from './performance-mutations';

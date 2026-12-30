@@ -1,3 +1,4 @@
+import { clampBend, pressureGain, scaleEnvelope, voiceCutoff } from './notePerformance';
 // Polyphonic subtractive synth voice.
 //
 // Each voice is: bounded oscillator layers -> lowpass BiquadFilter -> ADSR
@@ -53,11 +54,18 @@ export type SynthMidiExpression = Readonly<{
   pitchBendCurve?: readonly Readonly<{ offsetSeconds: number; cents: number }>[];
   /** Expression (CC11) gain multiplier in 0..1 (default 1). */
   expression?: number;
+  pressure?: number;
+  timbre?: number;
   /** Modulation (CC1) vibrato depth in 0..1 (default 0). */
   modulation?: number;
 }>;
 
+export type LiveVoice = { node: GainNode; end: () => void };
 export type SynthNoteOptions = SynthPatchOptions & {
+  live?: (gain: GainNode, output: AudioNode, bends: [AudioParam, number][],
+    filter: BiquadFilterNode, cutoff: number, max: number) => LiveVoice;
+  attackScale?: number;
+  releaseScale?: number;
   midiExpression?: SynthMidiExpression;
 };
 
@@ -158,6 +166,7 @@ type ActiveVoice = {
   lfoGain?: GainNode;
   filter: BiquadFilterNode;
   gain: GainNode;
+  live?: LiveVoice;
   curve: AdsrCurve;
   /** AudioContext time the sources start. */
   startTime: number;
@@ -224,10 +233,10 @@ export class SynthVoiceManager {
     const oscillatorPlan = buildOscillatorPlan(p, midi);
     const expr = options?.midiExpression;
     const expressionGain = expr?.expression !== undefined ? clamp(finiteOr(expr.expression, 1), 0, 1) : 1;
-    const pitchBendCents = expr?.pitchBendCents !== undefined ? clamp(finiteOr(expr.pitchBendCents, 0), -2400, 2400) : 0;
+    const pitchBendCents = expr?.pitchBendCents !== undefined ? clampBend(finiteOr(expr.pitchBendCents, 0)) : 0;
     const modulationDepth = expr?.modulation !== undefined ? clamp(finiteOr(expr.modulation, 0), 0, 1) : 0;
     const vel = Math.min(1, Math.max(0, velocity / 127));
-    const peak = p.gain * (0.3 + 0.7 * vel) * expressionGain;
+    const peak = p.gain * (0.3 + 0.7 * vel) * expressionGain * pressureGain(expr?.pressure);
 
     const oscillators: OscillatorNode[] = [];
     const layerGains: GainNode[] = [];
@@ -241,11 +250,11 @@ export class SynthVoiceManager {
     try {
       filter = this.ctx.createBiquadFilter();
       filter.type = 'lowpass';
-      filter.frequency.setValueAtTime(p.filter.cutoffHz, startTime);
+      filter.frequency.setValueAtTime(voiceCutoff(p.filter.cutoffHz, expr?.timbre, this.ctx.sampleRate), startTime);
       filter.Q.setValueAtTime(p.filter.resonance, startTime);
 
       gain = this.ctx.createGain();
-      const curve = createAdsrCurve(p.env, startTime, duration, peak);
+      const curve = createAdsrCurve(scaleEnvelope(p.env, options), startTime, duration, peak);
       scheduleAdsr(gain.gain, curve);
       const stopAt = curve[4].time + SYNTH_OSCILLATOR_STOP_PAD_SECONDS;
       scheduleFilterDetune?.(filter.detune, stopAt);
@@ -263,7 +272,7 @@ export class SynthVoiceManager {
             if (pt.offsetSeconds > 0 && Number.isFinite(pt.cents)) {
               const targetTime = Math.min(stopAt, startTime + pt.offsetSeconds);
               osc.detune.linearRampToValueAtTime(
-                layer.detuneCents + clamp(pt.cents, -2400, 2400),
+                layer.detuneCents + clampBend(pt.cents),
                 targetTime,
               );
             }
@@ -330,7 +339,11 @@ export class SynthVoiceManager {
       }
       for (const input of inputs) input.connect(filter);
       filter.connect(gain);
-      gain.connect(this.output);
+      if (options?.live) {
+        voice.live = options.live(gain, this.output,
+          oscillators.map((osc, i) => [osc.detune, oscillatorPlan[i]!.detuneCents]),
+          filter, p.filter.cutoffHz, 18000);
+      } else gain.connect(this.output);
 
       for (const osc of oscillators) {
         osc.start(startTime);
@@ -451,11 +464,14 @@ export class SynthVoiceManager {
       stopAt,
     );
     voice.stopAt = stopAt;
+    voice.live?.end();
   }
 
   private disposeVoice(voice: ActiveVoice): void {
     if (voice.disposed) return;
     voice.disposed = true;
+    voice.live?.end();
+    voice.live?.node.disconnect();
     this.ownedVoices.delete(voice);
     this.scheduledVoices = this.scheduledVoices.filter((candidate) => candidate !== voice);
     disconnectVoiceNodes(

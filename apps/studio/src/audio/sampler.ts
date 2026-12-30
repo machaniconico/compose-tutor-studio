@@ -1,3 +1,5 @@
+import type { LiveVoice } from './synth';
+import { clampBend as bend, pressureGain, scaleEnvelope, voiceCutoff } from './notePerformance';
 /**
  * Built-in Chromatic Sampler & Custom Drum Pad voice manager.
  * Built on top of the app-owned AudioAsset AudioBuffer pipeline (zero bundled
@@ -34,6 +36,7 @@ export type ActiveSamplerVoice = {
   depth?: GainNode;
   source: AudioBufferSourceNode;
   gain: GainNode;
+  live?: LiveVoice;
   stopAt: number;
   disposed: boolean;
 };
@@ -53,13 +56,13 @@ export function samplerPatch(s: TrackSampler, rate: number): SamplerPatch {
 }
 
 type Expression = { pitchBendCents?: number; modulation?: number; pitchBendCurve?: readonly { cents: number }[] };
-const bend = (value: number) => Math.max(-2400, Math.min(2400, value));
+
 
 export function samplerLifetime(patch: SamplerPatch, pitch: number, duration: number,
-  sourceSeconds: number, expression?: Expression) {
+  sourceSeconds: number, expression?: Expression, options?: SynthNoteOptions) {
   const env = { ...DEFAULT_ENVELOPE, ...patch.envelope };
-  const envelopeEnd = createAdsrCurve(env, 0, duration, 1)[4].time;
-  let lowest = bend(expression?.pitchBendCents ?? 0);
+  const envelopeEnd = createAdsrCurve(scaleEnvelope(env, options), 0, duration, 1)[4].time;
+  let lowest = options?.live ? -4800 : bend(expression?.pitchBendCents ?? 0);
   for (const point of expression?.pitchBendCurve ?? []) lowest = Math.min(lowest, bend(point.cents));
   lowest -= (expression?.modulation ?? 0) * 35;
   const rate = samplerPlaybackRate(pitch, patch.rootPitch) * 2 ** (lowest / 1200);
@@ -110,11 +113,11 @@ export class SamplerVoiceManager {
     if (playableSourceDur <= 0) return null;
     const rate = samplerPlaybackRate(midi, this.patch.rootPitch);
     const vel = Math.min(1, Math.max(0, velocity / 127));
-    const peak = Math.max(0, Math.min(2, this.patch.gain ?? 0.9)) * (0.3 + 0.7 * vel) * (expr?.expression ?? 1);
+    const peak = Math.max(0, Math.min(2, this.patch.gain ?? 0.9)) * (0.3 + 0.7 * vel) * (expr?.expression ?? 1) * pressureGain(expr?.pressure);
     const env: Envelope = { ...DEFAULT_ENVELOPE, ...this.patch.envelope, ...options?.envelope };
-    const curve = createAdsrCurve(env, startTime, durationSeconds, peak);
+    const curve = createAdsrCurve(scaleEnvelope(env, options), startTime, durationSeconds, peak);
     const naturalEnd = startTime + samplerLifetime({ ...this.patch, envelope: env }, midi,
-      durationSeconds, playableSourceDur, expr);
+      durationSeconds, playableSourceDur, expr, options);
     const stopAt = this.makeRoom(startTime, naturalEnd);
     const source = this.ctx.createBufferSource();
     const gain = this.ctx.createGain();
@@ -157,17 +160,20 @@ export class SamplerVoiceManager {
         lfo.stop(stopAt);
       }
     }
-    if (this.patch.trackFilter || scheduleFilterDetune) {
+    if (this.patch.trackFilter || scheduleFilterDetune || options?.live) {
       const filter = voice.filter = this.ctx.createBiquadFilter();
       filter.type = 'lowpass';
-      filter.frequency.setValueAtTime(Math.min(20000, this.ctx.sampleRate / 2), startTime);
+      filter.frequency.setValueAtTime(voiceCutoff(Math.min(20000, this.ctx.sampleRate / 2), expr?.timbre, this.ctx.sampleRate, 20000), startTime);
       filter.channelCount = 2;
       filter.channelCountMode = 'clamped-max';
       scheduleFilterDetune?.(filter.detune, stopAt);
       source.connect(filter);
       filter.connect(gain);
     } else source.connect(gain);
-    gain.connect(this.output);
+    if (options?.live && voice.filter) {
+      voice.live = options.live(gain, this.output, [[source.detune, 0]], voice.filter,
+        Math.min(20000, this.ctx.sampleRate / 2), 20000);
+    } else gain.connect(this.output);
 
     this.voices.add(voice);
     source.onended = () => this.disposeVoice(voice, false);
@@ -213,6 +219,8 @@ export class SamplerVoiceManager {
   private disposeVoice(voice: ActiveSamplerVoice, stop: boolean): void {
     if (voice.disposed) return;
     voice.disposed = true;
+    voice.live?.end();
+    voice.live?.node.disconnect();
     this.voices.delete(voice);
     voice.source.onended = null;
     if (stop) {

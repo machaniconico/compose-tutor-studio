@@ -669,3 +669,20 @@ it.each([false, true])('6E-3 sampler stop and WAV tail agree for loop=%s', async
   const plan = planWavRender(p);
   expect(Math.abs(plan.frames - seconds * plan.sampleRate)).toBeLessThanOrEqual(1);
 });
+
+it('A1 plans scaled synth and sampler releases, including the trim limit at minimum bend', async () => {
+  const { resolvePreset } = await import('../src/audio/presets');
+  const { samplerLifetime } = await import('../src/audio/sampler');
+  const track = instrumentTrack();
+  const p = project(track);
+  const event = note(3, 0.25);
+  const options = { attackScale: 4, releaseScale: 4 };
+  (event.payload as NoteScheduleEvent).performance = { ...options, durationBeats: 1, velocity: 127 };
+  const env = resolvePreset('softPad').env;
+  const end = 1.5 + Math.max(0.5, env.attack * 4 + env.decay) + env.release * 4 + 0.02;
+  expect(planAudioTail(p, [event], 0, 4).totalSeconds).toBeCloseTo(end + MASTER_LIMITER_LOOKAHEAD_SECONDS);
+  const patch = { rootPitch: 60, envelope: { attack: 3, decay: 0.1, release: 4 } };
+  const bend = { pitchBendCurve: [{ cents: -5000 }] };
+  expect(samplerLifetime(patch, 60, 1, 0.1, bend, options)).toBeCloseTo(0.1 * 2 ** (5000 / 1200) + 0.02);
+  expect(samplerLifetime({ ...patch, loop: true }, 60, 1, 0.1, bend, options)).toBeCloseTo(20.12);
+});

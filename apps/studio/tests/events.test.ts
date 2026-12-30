@@ -709,3 +709,55 @@ describe('buildScheduleEvents', () => {
     expect(events).toEqual([]);
   });
 });
+
+it('A1 applies expression after sustain and swing, respecting cuts, repeats, links and song end', () => {
+  const n = { id: 'n', pitch: 60, startBeat: 0, durationBeats: 0.5, velocity: 100,
+    articulationId: 'a', expression: { pressure: 0 } };
+  const c: Clip = { id: 'c', trackId: 't', type: 'midi', startBeat: 0, lengthBeats: 2.25,
+    loop: true, notes: [n], controlPoints: [
+      { id: 'down', beat: 0, control: 'sustain', value: 1 }, { id: 'up', beat: 1, control: 'sustain', value: 0 },
+    ] };
+  const t = instrumentTrack('t', 'softPad', c);
+  const p = project([t]);
+  const art = { id: 'a', name: 'strong', shortName: 's', gateRatio: 4, velocityOffset: 126 };
+  p.expressionMaps.push({ id: 'map', trackId: 't', name: 'map', articulations: [art] });
+  const notes = () => buildScheduleEvents(p).map(e => e.payload as NoteScheduleEvent);
+  expect(notes().map(e => e.durationBeats)).toEqual([1, 1, 0.25]);
+  expect(notes().map(e => e.performance?.durationBeats)).toEqual([2.25, 1.25, 0.25]);
+  c.loop = false;
+  t.clips.push({ id: 'alias', aliasOf: 'c', type: 'midi', trackId: 't', startBeat: 31.75, lengthBeats: 2.25, loop: false });
+  expect(notes()[1]?.performance).toMatchObject({ velocity: 127, durationBeats: 0.25, expression: { pressure: 0 } });
+  t.clips.pop();
+  delete c.controlPoints;
+  p.swing = 50;
+  n.startBeat = 0.75; n.durationBeats = 0.25;
+  c.notes!.push({ ...n, id: 'next', startBeat: 1, articulationId: 'broken' });
+  const [first, second] = notes();
+  expect(first!.durationBeats).toBeLessThan(0.5);
+  expect(first!.performance?.durationBeats).toBe(first!.durationBeats);
+  expect(second!.performance).toMatchObject({ velocity: 100, expression: { pressure: 0 } });
+  p.swing = 0;
+  art.gateRatio = 0.125;
+  art.velocityOffset = -126;
+  n.durationBeats = 1 / 960;
+  expect(notes()[0]!.performance).toMatchObject({ velocity: 1, durationBeats: 1 / 960 });
+  n.startBeat = 0;
+  n.durationBeats = 1;
+  c.controlPoints = [{ id: 'lo', beat: 0, control: 'pitchBend', value: -1 },
+    { id: 'hi', beat: 1, control: 'pitchBend', value: 1 }];
+  expect(notes()[0]!.midiExpression?.pitchBendCurve).toEqual([{ offsetBeats: 0.125, cents: -150 }]);
+});
+
+it('A1 does not ramp a shortened note toward a bend beyond its original end', () => {
+  const clip: Clip = {
+    id: 'c', trackId: 't', type: 'midi', startBeat: 0, lengthBeats: 4, loop: false,
+    notes: [{ id: 'n', pitch: 60, startBeat: 0, durationBeats: 1, velocity: 100, articulationId: 'a' }],
+    controlPoints: [{ id: 'late', beat: 2, control: 'pitchBend', value: 1 }],
+  };
+  const p = project([instrumentTrack('t', 'softPad', clip)]);
+  p.expressionMaps.push({ id: 'map', trackId: 't', name: 'map',
+    articulations: [{ id: 'a', name: 'short', shortName: 's', gateRatio: 0.5 }] });
+  const note = buildScheduleEvents(p)[0]!.payload as NoteScheduleEvent;
+  expect(note.performance?.durationBeats).toBe(0.5);
+  expect(note.midiExpression?.pitchBendCurve).toBeUndefined();
+});

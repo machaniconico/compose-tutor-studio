@@ -1,3 +1,4 @@
+import { ExpressionMapSection } from './ExpressionMapSection';
 import { TrackVersionsSection } from './TrackVersionsSection';
 import { ModulationRoutesSection } from './ModulationRoutesSection';
 import { TrackSamplerEditor } from './TrackSamplerEditor';
@@ -405,6 +406,7 @@ function TrackInspectorForm({
 
       {["instrument","drum","audio"].includes(track.type) && <TrackVersionsSection key={"versions"+activation} track={track} />}
       <ModulationRoutesSection key={"routes"+activation} track={track} />
+      {track.type === 'instrument' && <ExpressionMapSection key={JSON.stringify([activation, track.id])} trackId={track.id} />}
       {!isMaster ? <TrackFolderControls key={`folders:${activation}`} trackId={track.id} /> : null}
       {!isMaster ? (
         <div className="track-inspector__operations" role="group" aria-label={`${track.name} 管理`}>

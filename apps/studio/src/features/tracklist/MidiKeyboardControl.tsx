@@ -1,3 +1,4 @@
+import { MidiMpeInput, type Zone } from "../../platform/midiMpeInput";
 import { midiCcState } from "../../audio/midiCcState";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { MidiLearnPanel } from "./MidiLearnPanel";
@@ -12,6 +13,7 @@ import {
 import { useStepInput } from "../../state/stepInput";
 import {
   holdNote,
+  updateHeldNoteExpression,
   releaseHeldNote,
   releaseHeldNotesMatching,
   stopPreview,
@@ -53,6 +55,10 @@ function writePref(choice: string): void {
 
 /** Compact "MIDI keyboard" entry in the track-list header. Held notes share the live preview with the PC keyboard. */
 export function MidiKeyboardControl() {
+  const [mpe] = useState(() => new MidiMpeInput());
+  // A physical key may stay down long after its preview voice has ended.
+  const recentKeys = useRef(new Map<string, string>());
+  const [zone, setZone] = useState<Zone>("off");
   const [open, setOpen] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const [inputs, setInputs] = useState<MidiInputInfo[]>([]);
@@ -89,19 +95,48 @@ export function MidiKeyboardControl() {
     return () => window.removeEventListener("resize", place);
   }, [open]);
 
+  const reset = (device?: string) => {
+    mpe.clear(releaseHeldNote, device);
+    if (device === undefined) {
+      listeningRef.current?.resetParsers();
+      releaseHeldNotesMatching(MIDI_ID_PREFIX);
+      recentKeys.current.clear();
+      releaseAllRecentNotes(MIDI_ID_PREFIX);
+      return;
+    }
+    for (const [id, inputId] of recentKeys.current) {
+      if (inputId !== device) continue;
+      recentKeys.current.delete(id);
+      recordRecentNoteOff(id);
+    }
+  };
   const teardown = () => {
     epochRef.current += 1;
     cancelMidiLearnArm();
     midiCcState.clear();
     listeningRef.current?.stop();
     listeningRef.current = null;
-    releaseHeldNotesMatching(MIDI_ID_PREFIX);
-    releaseAllRecentNotes(MIDI_ID_PREFIX);
+    reset();
   };
 
-  useEffect(() => () => teardown(), []);
+  useEffect(() => {
+    const clear = () => reset();
+    window.addEventListener("blur", clear);
+    document.addEventListener("visibilitychange", clear);
+    return () => {
+      window.removeEventListener("blur", clear);
+      document.removeEventListener("visibilitychange", clear);
+      teardown();
+    };
+  }, []);
   useEffect(() => useStore.subscribe((state, previous) => {
-    if (state.saveState.activationId !== previous.saveState.activationId) midiCcState.clear();
+    const switched = state.saveState.activationId !== previous.saveState.activationId || state.project.id !== previous.project.id;
+    if (switched) midiCcState.clear();
+    if (switched || state.editor.selectedTrackId !== previous.editor.selectedTrackId ||
+        state.transport.phase !== previous.transport.phase || state.projectOperationBusy !== previous.projectOperationBusy ||
+        state.audioRecordingOperationId !== previous.audioRecordingOperationId ||
+        state.automationRecording.ownership !== previous.automationRecording.ownership ||
+        state.midiRecordingActive !== previous.midiRecordingActive) reset();
   }), []);
   useEffect(() => {
     if (recordingBusy && listeningRef.current) stopPreview();
@@ -137,17 +172,26 @@ export function MidiKeyboardControl() {
             );
           },
           onDisconnect: () => {
-            releaseHeldNotesMatching(MIDI_ID_PREFIX);
-            releaseAllRecentNotes(MIDI_ID_PREFIX);
+            if (mpe.zone === "off") reset();
           },
           onDeviceCc: midiCcState.receive,
-          onDeviceLost: midiCcState.clear,
+          onDeviceLost: id => {
+            midiCcState.clear(id);
+            reset(id);
+          },
+          onMpe: (id, message) => {
+            const s = useStore.getState();
+            if (!s.projectOperationBusy && !s.audioRecordingOperationId && !s.automationRecording.ownership && mpe.zone !== "off")
+              mpe.receive(id, message, updateHeldNoteExpression);
+          },
           onCc: processIncomingMidiCc,
           onNote: (inputId, note) => {
             // One id per device, channel and key: held independently, and never clashes with PC-key ids (event.code).
             const id = `${MIDI_ID_PREFIX}${inputId}:${note.channel}:${note.pitch}`;
             if (note.type === "noteOff") {
+              mpe.release(inputId, note.channel, note.pitch);
               releaseHeldNote(id);
+              recentKeys.current.delete(id);
               recordRecentNoteOff(id);
               return;
             }
@@ -156,13 +200,21 @@ export function MidiKeyboardControl() {
               (t) => t.id === state.editor.selectedTrackId,
             );
             if (!track || track.type !== "instrument") return;
-            if (track.sampler) holdNote(id, track.instrument, note.pitch, note.velocity, track);
+            if (state.projectOperationBusy || state.audioRecordingOperationId || state.automationRecording.ownership) return;
+            const key = mpe.zone === "off" ? undefined : mpe.press(inputId, note.channel, note.pitch, id);
+            if (mpe.zone !== "off" && !key) return;
+            if (key) holdNote(id, track.instrument, note.pitch, note.velocity, track, {
+              initial: key.initial ?? {},
+              ended: key.ended,
+            });
+            else if (track.sampler) holdNote(id, track.instrument, note.pitch, note.velocity, track);
             else holdNote(id, track.instrument, note.pitch, note.velocity);
             if (
               state.audioRecordingOperationId === null &&
               !state.midiRecordingActive &&
               !useStepInput.getState().active
             ) {
+              recentKeys.current.set(id, inputId);
               recordRecentNoteOn(id, note.pitch, note.velocity);
             }
           },
@@ -218,7 +270,7 @@ export function MidiKeyboardControl() {
                       choiceRef.current = e.target.value;
                       writePref(e.target.value);
                       midiCcState.clear();
-                      listeningRef.current?.resetParsers();
+                      reset();
                     }}
                   >
                     <option value={ALL_DEVICES}>すべて</option>
@@ -232,6 +284,18 @@ export function MidiKeyboardControl() {
                     ))}
                   </select>
                 </label>
+                <label>MPE 入力
+                  <select value={zone} onChange={e => {
+                    reset();
+                    mpe.zone = e.currentTarget.value as Zone;
+                    setZone(mpe.zone);
+                  }}>
+                    <option value="off">オフ</option>
+                    <option value="lower">下側ゾーン（2〜16）</option>
+                    <option value="upper">上側ゾーン（1〜15）</option>
+                  </select>
+                </label>
+                {zone !== "off" && <p className="midi-keyboard__hint">鍵盤の音程変化の範囲を ±48 半音に合わせてください。音ごとの変化は試奏専用です。</p>}
                 <button type="button" onClick={disable}>
                   使うのをやめる
                 </button>

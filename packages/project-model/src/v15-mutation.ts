@@ -7,6 +7,7 @@ import type { Project } from './types';
 
 export type IdOptions = { idFactory?: (kind: string) => string };
 export type V15ErrorCode =
+  | 'expression-map-exists' | 'expression-map-not-found' | 'articulation-not-found' | 'note-not-found'
   | 'invalid-project' | 'project-limit' | 'project-not-adoptable' | 'schedule-budget'
   | 'duplicate-id' | 'invalid-id' | 'id-factory-failed'
   | 'track-not-found' | 'ineligible-track' | 'version-not-found' | 'invalid-name'

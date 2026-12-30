@@ -262,7 +262,8 @@ flowchart LR
 - **Phase 7A 完了** — Section Chain 展開 UI と MIDI Learn の CC 割当を追加した。
 - **Phase 7B 完了（`267c32f`）** — Section Chain の非線形試聴再生（展開前の順番・繰り返し再生、再生中ステップのリアルタイム強調表示、通常再生/録音/編集/unmount/teardown での安全停止と AudioAsset リース解放、プロジェクト・Undo・保存リビジョン不変）を接続した。
 - **Phase 7C 完了（`13825ef`）** — ピアノロールに高度 MIDI 変換 5 種（固定長・倍速/半速・並び反転・高さ反転・和音ストラム、すべて 1 Undo・整数 tick・範囲/重複/ループ周期保護）とマルチパート編集（編集パート直接切替・ゴースト表示トラック絞り込み）を接続した。
-- **Phase 7D の残作業** — v16 の保存データを使う編集 UI、テイク選択とコンプ再生、奏法・ノート表現の適用、MPE 入出力、セルとシーンの同期起動、演奏記録と Arrangement への確定。
+- **Phase 7D-1 完了** — 楽器の奏法マップ、選択音の高さ・明るさ・押す強さの一括編集、再生・WAV・Freeze への反映、Web MIDI の単一ゾーン MPE 試奏（±48 半音）。MPE の動きは録音されず、SMF には奏法とノート表現を保存しない。
+- **Phase 7D の残作業** — テイク選択とコンプ再生、MPE 録音・出力、セルとシーンの同期起動、演奏記録と Arrangement への確定。
 - **対象機能** — MPE / Note Expression / Articulation（Expression Map）、MIDI Take Folder による MIDI テイクコンピング、高度 transform・複数 part 編集、コード追従オーディオ、Live Loops 相当の非線形セル / シーン即興グリッドと Arrangement へのパフォーマンス記録。Section Chain の非線形再生を扱う。
 - **依存関係** — Phase 1 のコントローラーレーン / SMF、Chord Track、Phase 4 の Section Chain、MIDI Learn、トランジェント / warp 解析。コード追従の高度な時間・音程処理には Phase 8 の品質ゲートを適用する。
 - **技術・スキーマ境界 / リスク等級** — マッピングと編集 UI は R2。ノート単位の永続データ、MIDI Take Folder、セル / シーン参照、演奏の確定と時間変換は R3。演奏中の起動キューは runtime に置き、Project は Arrangement 確定時に更新する。SMF で保持できる情報と変換時の損失を明記する。

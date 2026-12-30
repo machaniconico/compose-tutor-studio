@@ -660,3 +660,35 @@ button.pr__note:hover {
   background: var(--accent);
 }
 }
+
+.pr-expression.layer-controls {
+  max-width: 100%;
+  border: 0;
+  max-height: 38vh;
+  overflow: auto;
+  padding: var(--sp-1) var(--sp-2);
+}
+.pr-expression[open] { flex-basis: 100%; }
+.pr-expression.layer-controls summary { min-height: 24px; line-height: 24px; }
+.pr-expression__fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr));
+  gap: var(--sp-2);
+}
+.pr-expression__fields > div {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: var(--sp-1);
+}
+.pr-expression__fields label { grid-column: 1 / -1; }
+.pr__articulation {
+  position: absolute;
+  inset: 0 12px 0 2px;
+  pointer-events: none;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--fs-xs);
+  line-height: 1;
+}
+.pr__note-role + .pr__articulation { left: 1.2em; }

@@ -27,7 +27,9 @@ export function computeTrackFreezeKey(project: Project, trackId: string): string
   const trackAutomation = project.automationLanes.filter(
     (lane) => isPlaybackTarget(lane.target) && lane.target.trackId === trackId,
   );
+  const expressionMaps = project.expressionMaps.filter(m => m.trackId === trackId);
   return JSON.stringify({
+    ...(expressionMaps.length && { expressionMaps }),
     trackId: track.id,
     type: track.type,
     sampler: track.sampler,

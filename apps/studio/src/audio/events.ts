@@ -18,6 +18,7 @@ import {
   isGrooveResolvedMode,
   MAX_RUNTIME_EVENTS_PER_DENSITY_WINDOW,
   MAX_RUNTIME_SCHEDULE_EVENTS,
+  MIN_EVENT_DURATION_BEATS,
   realizeChordTrack,
   resolveClipContent,
   resolveSustainedNotes,
@@ -29,7 +30,7 @@ import {
   type DrumScheduleOccurrence,
   type GrooveNoteSpan,
   type MidiControlPoint,
-  type Project,
+  type Project, type NoteExpression,
 } from '@cts/project-model';
 import type { ScheduledEvent } from './scheduler';
 
@@ -55,12 +56,20 @@ export type NoteScheduleEvent = {
   durationBeats: number;
   velocity: number;
   midiExpression?: NoteMidiExpression;
+  performance?: {
+    durationBeats: number;
+    velocity: number;
+    expression?: NoteExpression;
+    attackScale?: number;
+    releaseScale?: number;
+  };
 };
 
 function buildNoteMidiExpression(
   controlPoints: readonly MidiControlPoint[] | undefined,
   localStartBeat: number,
   durationBeats: number,
+  originalDurationBeats: number,
 ): NoteMidiExpression | undefined {
   if (!controlPoints || controlPoints.length === 0) return undefined;
   const bendStart = evaluateMidiControlAtBeat(controlPoints, 'pitchBend', localStartBeat);
@@ -68,17 +77,33 @@ function buildNoteMidiExpression(
   const mod = evaluateMidiControlAtBeat(controlPoints, 'modulation', localStartBeat);
 
   const localEndBeat = localStartBeat + durationBeats;
+  const originalEndBeat = localStartBeat + originalDurationBeats;
+  let next: MidiControlPoint | undefined;
   const bendCurve: Array<{ offsetBeats: number; cents: number }> = [];
   for (const pt of controlPoints) {
-    if (pt.control === 'pitchBend' && pt.beat > localStartBeat + 1e-9 && pt.beat <= localEndBeat) {
+    if (pt.control !== 'pitchBend' || pt.beat <= localStartBeat + 1e-9) continue;
+    if (pt.beat <= localEndBeat) {
       bendCurve.push({
         offsetBeats: pt.beat - localStartBeat,
         cents: pt.value * PITCH_BEND_RANGE_CENTS,
       });
+    } else if (pt.beat <= originalEndBeat && (!next || pt.beat < next.beat)) {
+      next = pt;
     }
   }
   if (bendCurve.length > 0) {
     bendCurve.sort((a, b) => a.offsetBeats - b.offsetBeats);
+  }
+
+  // Clip only a ramp that was present in the original note.
+  if (next) {
+    const last = bendCurve.at(-1);
+    const from = last?.offsetBeats ?? 0;
+    if (durationBeats > from + 1e-9) {
+      const ratio = (durationBeats - from) / (next.beat - localStartBeat - from);
+      const cents = last?.cents ?? bendStart * PITCH_BEND_RANGE_CENTS;
+      bendCurve.push({ offsetBeats: durationBeats, cents: cents + ratio * (next.value * PITCH_BEND_RANGE_CENTS - cents) });
+    }
   }
 
   const pitchBendCents = bendStart * PITCH_BEND_RANGE_CENTS;
@@ -165,6 +190,7 @@ export function buildScheduleEvents(
     },
   });
   const events: ScheduledEvent[] = [];
+  const maps = new Map(project.expressionMaps.map(m => [m.trackId, new Map(m.articulations.map(a => [a.id, a]))]));
   const realizedChords = realizeChordTrack(project);
   const resolved = isGrooveResolvedMode(project);
 
@@ -172,6 +198,8 @@ export function buildScheduleEvents(
     if (track.type === 'master') continue;
 
     const preset = track.instrument?.preset ?? 'warmPad';
+    const articulations = maps.get(track.id);
+    const finishNotes: Array<() => void> = [];
     const trackDrums: DrumScheduleOccurrence[] = [];
     // Resolved-mode notes of this track, so swing overlaps can be cut once at the end.
     const trackNotes: Array<{ payload: NoteScheduleEvent; span: GrooveNoteSpan }> = [];
@@ -243,11 +271,6 @@ export function buildScheduleEvents(
               beat = span.onsetTick / GROOVE_RESOLVER_PPQ;
               durationBeats = (span.endTick - span.onsetTick) / GROOVE_RESOLVER_PPQ;
             }
-            const midiExpression = buildNoteMidiExpression(
-              controlPoints,
-              occurrence.localStartBeat,
-              durationBeats,
-            );
             const payload: NoteScheduleEvent = {
               kind: 'note',
               trackId: track.id,
@@ -255,8 +278,31 @@ export function buildScheduleEvents(
               pitch: note.pitch,
               durationBeats,
               velocity: note.velocity,
-              ...(midiExpression ? { midiExpression } : {}),
             };
+            const art = note.articulationId ? articulations?.get(note.articulationId) : undefined;
+            const ratio = art?.gateRatio ?? 1;
+            const finish = () => {
+              let gate = payload.durationBeats;
+              if (ratio !== 1) {
+                const end = Math.min(project.lengthBeats, effectiveClip.startBeat + effectiveClip.lengthBeats);
+                const limit = gate < durationBeats ? Math.min(gate, end - beat) : end - beat;
+                gate = Math.max(0, Math.min(limit, Math.max(MIN_EVENT_DURATION_BEATS, gate * ratio)));
+              }
+              if (art || note.expression) {
+                payload.performance = {
+                  durationBeats: gate,
+                  velocity: Math.max(1, Math.min(127, note.velocity + (art?.velocityOffset ?? 0))),
+                  ...(note.expression && { expression: { ...note.expression } }),
+                  ...(art?.attackScale !== undefined && { attackScale: art.attackScale }),
+                  ...(art?.releaseScale !== undefined && { releaseScale: art.releaseScale }),
+                };
+              }
+              const midi = buildNoteMidiExpression(controlPoints, occurrence.localStartBeat,
+                ratio === 1 ? durationBeats : gate, durationBeats);
+              if (midi) payload.midiExpression = midi;
+            };
+            if (span && (art || note.expression)) finishNotes.push(finish);
+            else finish();
             if (span) trackNotes.push({ payload, span });
             events.push({ beat, payload });
             onClipNote?.(payload, { clipId: clip.id, noteId: note.id });
@@ -301,6 +347,7 @@ export function buildScheduleEvents(
         payload.durationBeats = (cut[index]!.endTick - span.onsetTick) / GROOVE_RESOLVER_PPQ;
       });
     }
+    for (const finish of finishNotes) finish();
     if (trackDrums.length > 0) events.push(...finalizeGrooveTrackDrums(project, trackDrums));
   }
 

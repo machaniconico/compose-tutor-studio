@@ -11,7 +11,7 @@ import {
 } from '../src/audio/livePreview';
 
 function param() {
-  return { value: 0, setValueAtTime: vi.fn(), linearRampToValueAtTime: vi.fn(), cancelScheduledValues: vi.fn() };
+  return { value: 0, setTargetAtTime: vi.fn(), setValueAtTime: vi.fn(), linearRampToValueAtTime: vi.fn(), cancelScheduledValues: vi.fn() };
 }
 function node() {
   return { connect: vi.fn(), disconnect: vi.fn() };
@@ -291,7 +291,7 @@ it('shares a large pending sample across keys and releases the last lease after 
   const patch = createTrackSampler(asset);
   patch.loop.enabled = true;
   const { preview, ctx } = setup();
-  const source = vi.fn(() => ({ ...node(), start: vi.fn(), stop: vi.fn(), playbackRate: param() }));
+  const source = vi.fn(() => ({ ...node(), start: vi.fn(), stop: vi.fn(), detune: param(), playbackRate: param() }));
   Object.assign(ctx, { sampleRate: 48000, createBufferSource: source });
   const cache = getAudioAssetPlaybackCache();
   const preflight = vi.spyOn(cache, 'preflight').mockResolvedValue({
@@ -302,16 +302,22 @@ it('shares a large pending sample across keys and releases the last lease after 
   const decode = vi.spyOn(cache, 'acquireDecoded').mockReturnValue(new Promise(done => { finish = () => done(lease); }));
   vi.useFakeTimers();
   try {
-    const hold = (key: string, pitch = 60) => preview.sample(project, patch, [pitch], 8, key);
+    const hold = (key: string, pitch = 60) => preview.sample(project, patch, [pitch], 8, key, 90,
+      { initial: {}, ended: vi.fn() });
     const pending = Promise.all([hold('a'), hold('b', 62), hold('c', 64), hold('cancel')]);
     await vi.advanceTimersByTimeAsync(0);
     expect(preflight).toHaveBeenCalledOnce();
     expect(decode).toHaveBeenCalledOnce();
     expect(getReservedHeavyAudioResourceBytes()).toBeGreaterThan(before);
+    preview.update('a', { pitchBendCents: 4800 });
     preview.release('cancel');
     finish();
     await pending;
     expect(source).toHaveBeenCalledTimes(3);
+    expect(source.mock.results[0]!.value.detune.setValueAtTime).toHaveBeenCalledWith(4800, 10);
+    preview.update('a', { pitchBendCents: -4800, pressure: 0, timbre: 0 });
+    expect(source.mock.results[0]!.value.detune.setTargetAtTime).toHaveBeenCalledWith(-4800, 10, 0.005);
+    expect(source.mock.results[1]!.value.detune.setTargetAtTime).not.toHaveBeenCalled();
     expect(getReservedHeavyAudioResourceBytes()).toBe(before);
     preview.release('b');
     preview.release('c');
@@ -336,4 +342,44 @@ it('shares a large pending sample across keys and releases the last lease after 
     preflight.mockRestore();
     decode.mockRestore();
   }
+});
+
+it('M2 latest bend wins during synth startup and only one voice responds until release', async () => {
+  const { preview, ctx } = setup();
+  Object.assign(ctx, { sampleRate: 48000 });
+  const ended = vi.fn();
+  const pending = preview.hold('first', undefined, 60, 100, { initial: {}, ended });
+  preview.update('first', { pitchBendCents: -4800 });
+  preview.update('first', { pitchBendCents: 4800 });
+  await pending;
+  await preview.hold('second', undefined, 60, 100, { initial: {}, ended });
+  const first = ctx.createOscillator.mock.results[0]!.value;
+  const last = ctx.createOscillator.mock.results.at(-1)!.value;
+  expect(first.detune.setValueAtTime).toHaveBeenCalledWith(4800,10);
+  const count = ctx.createGain.mock.calls.length;
+  preview.update('first', { pitchBendCents: 0, pressure: 0, timbre: 0 });
+  expect(first.detune.setTargetAtTime).toHaveBeenCalledWith(0,10,.005);
+  expect(last.detune.setTargetAtTime).not.toHaveBeenCalled();
+  expect(ctx.createGain.mock.calls.length).toBe(count);
+  expect(ctx.createGain.mock.results.some(r => r.value.gain.setTargetAtTime.mock.calls[0]?.[0] === .5)).toBe(true);
+  expect(ctx.createBiquadFilter.mock.results[0]!.value.frequency.setTargetAtTime).toHaveBeenCalledOnce();
+  preview.release('first');
+  preview.update('first', { pitchBendCents: 200 });
+  expect(first.detune.setTargetAtTime).toHaveBeenCalledOnce();
+  expect(ended).toHaveBeenCalledOnce();
+  preview.dispose();
+});
+
+it('M2 natural synth completion frees the same key without a late note-off', async () => {
+  const { preview, oscillators } = setup();
+  const ended = vi.fn();
+  await preview.hold('same', undefined, 60, 90, { initial: {}, ended });
+  const count = oscillators.length;
+  for (const osc of oscillators) osc.onended?.();
+  expect(ended).toHaveBeenCalledOnce();
+  await preview.hold('same', undefined, 60, 90, { initial: {}, ended });
+  expect(oscillators).toHaveLength(2 * count);
+  preview.cancel();
+  expect(ended).toHaveBeenCalledTimes(2);
+  preview.dispose();
 });

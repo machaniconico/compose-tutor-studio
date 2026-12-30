@@ -1,3 +1,4 @@
+import { NoteExpressionSection } from './NoteExpressionSection';
 import {
   useCallback,
   useEffect,
@@ -1642,6 +1643,8 @@ export function PianoRoll() {
   }, [clip, gridSnap, liveSelectedNoteIds]);
 
   const currentPart = midiParts.find((part) => part.clip.id === clip?.id);
+  const expressionMap = project.expressionMaps.find(m => m.trackId === currentPart?.track.id);
+  const articulations = useMemo(() => new Map(expressionMap?.articulations.map(a => [a.id, a])), [expressionMap]);
   const partPicker = (
     <label className="pr__field pr__part-picker">
       <span>編集パート</span>
@@ -2033,6 +2036,11 @@ export function PianoRoll() {
             <li className="pr__legend-item pr__note--outside">◇ スケールの外の音(経過音などで使えます)</li>
           </ul>
         ) : null}
+        {currentPart?.track.type === 'instrument' && (
+          <NoteExpressionSection key={JSON.stringify([activationId, currentPart.track.id, clip.id])}
+            clipId={clip.id} notes={visibleNotes.filter(n => selected.has(n.id))} map={expressionMap}
+            linked={!!currentPart.clip.aliasOf || currentPart.track.clips.some(c => c.aliasOf === clip.id)} />
+        )}
         {editMessage !== '' ? (
           <p className="pr__edit-message">
             {editMessage}
@@ -2291,6 +2299,8 @@ export function PianoRoll() {
                 )
               : null;
             const roleText = role && role.label !== '' ? noteColorLabel(role, 'beginner') : '';
+            const articulation = note.articulationId ? articulations.get(note.articulationId) : undefined;
+            const articulationLabel = articulation ? '、奏法 ' + articulation.name : '';
             const noteWidth = Math.max(4, displayedNote.durationBeats * ppb - 1);
             return (
               <button
@@ -2302,7 +2312,7 @@ export function PianoRoll() {
                 }}
                 className={`pr__note${isSelected ? ' is-selected' : ''}${isSounding ? ' is-sounding' : ''}${role ? (role.className !== '' ? ` pr__note--${role.className}` : '') : outOfScale ? ' is-out' : ''}`}
                 tabIndex={note.id === focusableNoteId ? 0 : -1}
-                aria-label={`${noteAccessibilityLabel(displayedNote, isSelected, !outOfScale)}${roleText ? `、${roleText}` : ''}`}
+                aria-label={`${noteAccessibilityLabel(displayedNote, isSelected, !outOfScale)}${roleText ? `、${roleText}` : ''}${articulationLabel}`}
                 aria-pressed={isSelected}
                 aria-keyshortcuts="ArrowLeft ArrowRight ArrowUp ArrowDown Shift+ArrowLeft Shift+ArrowRight PageUp PageDown Shift+PageUp Shift+PageDown Home End Enter Space Control+A Meta+A Control+D Meta+D Delete Backspace Escape"
                 style={{
@@ -2328,12 +2338,14 @@ export function PianoRoll() {
                   if (event.detail === 0) selectNotes([note.id]);
                 }}
                 onDoubleClick={(event) => event.stopPropagation()}
-                title={`${midiToNoteName(displayedNote.pitch)} / 強さ ${displayedNote.velocity}${roleText ? ` / ${roleText}` : ''}`}
+                title={`${midiToNoteName(displayedNote.pitch)} / 強さ ${displayedNote.velocity}${roleText ? ` / ${roleText}` : ''}${articulationLabel}`}
               >
                 {role && role.symbol !== '' ? (
                   <span className="pr__note-role" aria-hidden="true">{role.symbol}</span>
                 ) : null}
-                {noteWidth >= 32 ? (
+                {articulation && noteWidth >= 32 ? (
+                  <span className="pr__articulation" aria-hidden="true">{articulation.shortName}</span>
+                ) : noteWidth >= 32 ? (
                   <span className="pr__note-name" aria-hidden="true">
                     {midiToNoteName(displayedNote.pitch)}
                   </span>

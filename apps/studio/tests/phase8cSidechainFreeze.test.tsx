@@ -613,3 +613,62 @@ it.each(['edit', 'clear', 'switch'])('6E-5 discards a pending sampler render on 
   expect(getFrozenEntry(snapshot(), source)).toBeNull();
   expect(snapshot().trackFreezes).toEqual([]);
 });
+
+function withPerformance() {
+  const p = structuredClone(project);
+  p.expressionMaps = [{ id: 'map', trackId: source, name: 'map',
+    articulations: [{ id: 'a', name: 'Accent', shortName: 'A', velocityOffset: 10 }] }];
+  p.tracks[1]!.clips[0]!.notes![0]!.articulationId = 'a';
+  return p;
+}
+
+it.each(['pressure', 'binding', 'map'])('F1 hands off frozen lookahead once after %s edits', async field => {
+  await activate(withPerformance());
+  expect(setSidechain(target, config)).toBe(true);
+  expect(await freezeTrack(snapshot(), source)).toBe(true);
+  const saved = snapshot().trackFreezes;
+  const { SynthVoiceManager } = await import('../src/audio/synth');
+  const notes = vi.spyOn(SynthVoiceManager.prototype, 'noteOn');
+  const dispose = initAudioBridge();
+  try {
+    useStore.getState().play();
+    await vi.waitFor(() => expect(useStore.getState().transport.phase).toBe('playing'));
+    const request = useStore.getState().transport.playbackRequestId;
+    const next = structuredClone(snapshot());
+    const n = next.tracks[1]!.clips[0]!.notes![0]!;
+    if (field === 'map') next.expressionMaps[0]!.articulations[0]!.velocityOffset = 20;
+    else if (field === 'binding') delete n.articulationId;
+    else n.expression = { pressure: 0 };
+    expect(useStore.getState().applyProjectChange(() => next)).toBe(true);
+    expect(getFrozenEntry(snapshot(), source)).toBeNull();
+    expect(snapshot().trackFreezes).toEqual(saved);
+    await vi.waitFor(() => expect(getTrackFreezeStatus(snapshot(), source)).toBe('stale'));
+    expect(useStore.getState().transport.playbackRequestId).toBe(request);
+    expect(live.createBufferSource.mock.results[0]!.value.stop).toHaveBeenCalled();
+    expect(notes).toHaveBeenCalledOnce();
+    expect(notes.mock.calls[0]![3]).toBe(field === 'binding' ? 90 : field === 'map' ? 110 : 100);
+    if (field === 'pressure') expect(notes.mock.calls[0]![4]?.midiExpression?.pressure).toBe(0);
+    expect(duckCommands(live)).toHaveLength(2);
+  } finally {
+    useStore.getState().stop();
+    dispose();
+  }
+});
+
+it.each(['undo', 'switch', 'edit'])('F1 discards a pending performance render after %s', async action => {
+  await activate(withPerformance());
+  const held = holdRender();
+  const pending = freezeTrack(snapshot(), source);
+  await vi.waitFor(() => expect(held.render).toHaveBeenCalledOnce());
+  if (action === 'switch') await activate({ ...project, id: 'other' });
+  else {
+    const next = structuredClone(snapshot());
+    next.expressionMaps[0]!.name = 'changed';
+    expect(useStore.getState().applyProjectChange(() => next)).toBe(true);
+    if (action === 'undo') useStore.getState().undo();
+  }
+  held.finish();
+  expect(await pending).toBe(false);
+  expect(held.release).toHaveBeenCalledOnce();
+  expect(getFrozenEntry(snapshot(), source)).toBeNull();
+});

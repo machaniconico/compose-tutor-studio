@@ -72,7 +72,8 @@ export type MidiParser = {
  * not disturb the state. A system or sysex status byte (0xF0-0xF7), an
  * out-of-range byte or reset() clears the state.
  */
-export function createMidiParser(onCc?: CcHandler): MidiParser {
+export function createMidiParser(onCc?: CcHandler,
+  emit?: (message: MidiNoteMessage | MidiMpeMessage) => void): MidiParser {
   let status = 0;
   let pending: number[] = [];
   const clear = () => {
@@ -108,6 +109,7 @@ export function createMidiParser(onCc?: CcHandler): MidiParser {
       const channel = status & 0x0f;
       const [pitch, velocity] = pending as [number, number];
       pending = [];
+      const before = out.length;
       if (kind === 0x90) {
         out.push(
           velocity > 0
@@ -120,10 +122,31 @@ export function createMidiParser(onCc?: CcHandler): MidiParser {
         const cc = parseMidiCc(status, pitch, velocity);
         if (cc) onCc(cc.channel, cc.ccNumber, cc.value7Bit);
       }
+      if (!emit) continue;
+      if (out.length > before) emit(out[before]!);
+      else if (kind === 0xd0) emit({ type: 'pressure', channel, value: pitch / 127 });
+      else if (kind === 0xa0) emit({ type: 'polyPressure', channel, pitch, value: velocity / 127 });
+      else if (kind === 0xb0 && pitch === 74) emit({ type: 'timbre', channel, value: velocity / 127 });
+      else if (kind === 0xe0) {
+        const delta = pitch + (velocity << 7) - 8192;
+        emit({ type: 'pitchBendCents', channel, value: delta / (delta < 0 ? 8192 : 8191) * 4800 });
+      }
     }
     return out;
   };
   return { feed, reset: clear };
+}
+
+export type MidiMpeMessage =
+  | { type: 'pressure' | 'timbre' | 'pitchBendCents'; channel: number; value: number }
+  | { type: 'polyPressure'; channel: number; pitch: number; value: number };
+
+export function parseMidiMpeMessages(data: unknown): MidiMpeMessage[] {
+  const messages: MidiMpeMessage[] = [];
+  createMidiParser(undefined, m => {
+    if (m.type !== 'noteOn' && m.type !== 'noteOff') messages.push(m);
+  }).feed(data);
+  return messages;
 }
 
 /** Parse one self-contained packet (no state kept between calls). */
@@ -174,6 +197,7 @@ export type MidiListener = {
   /** A listened input went away (unplugged). */
   onDisconnect: () => void;
   onNote: (inputId: string, note: MidiNoteMessage) => void;
+  onMpe?: (inputId: string, message: MidiMpeMessage) => void;
   onCc?: CcHandler;
   onDeviceCc?: (id:string,channel:number,cc:number,value:number)=>void;
   onDeviceLost?: (id:string)=>void;
@@ -220,14 +244,16 @@ export function listenForMidi(
           listener.onDeviceCc?.(input.id, channel, cc, value);
           listener.onCc?.(channel, cc, value);
         }
+      }, message => {
+        const info = { id: input.id, name: input.name ?? '' };
+        if (message.type !== 'noteOff' && !accepts(info)) return;
+        if (message.type === 'noteOn' || message.type === 'noteOff') listener.onNote(input.id, message);
+        else listener.onMpe?.(input.id, message);
       });
       const handler = (event: Event) => {
         if (input.state !== 'connected') return;
         const info = { id: input.id, name: input.name ?? '' };
-        for (const note of parser.feed((event as MIDIMessageEvent).data)) {
-          if (note.type === 'noteOn' && !accepts(info)) continue;
-          listener.onNote(input.id, note);
-        }
+        parser.feed((event as MIDIMessageEvent).data);
         if (listener.onControl && accepts(info)) {
           for (const control of parseMidiControlMessages((event as MIDIMessageEvent).data)) {
             listener.onControl(input.id, control);

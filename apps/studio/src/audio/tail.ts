@@ -1,3 +1,4 @@
+import { noteVoice, scaleEnvelope } from './notePerformance';
 import { samplerLifetime, samplerPatch, type SamplerPatch } from './sampler';
 import { INSERT_AUTOMATION_PARAMS } from '@cts/project-model';
 import { insertLanes, masterControls } from './automation';
@@ -457,20 +458,13 @@ function sourceEndSeconds(
 
   if (!synthTail) return null;
   const { envelope, stopPadding } = synthTail;
-  const durationBeats = finiteNonNegative(payload.durationBeats);
-  const durationSeconds = Math.max(
-    0,
-    secondsBetweenBeats(musicalTime, event.beat, event.beat + durationBeats),
-  );
+  const { durationSeconds, options } = noteVoice(payload, beats =>
+    Math.max(0, secondsBetweenBeats(musicalTime, event.beat, event.beat + finiteNonNegative(beats))));
   const patch = synthTail.patch;
   if (patch) return onsetSeconds + samplerLifetime(patch, payload.pitch, durationSeconds,
-    patch.trimEndSeconds! - patch.trimStartSeconds!, payload.midiExpression);
-  return (
-    onsetSeconds +
-    Math.max(durationSeconds, envelope.attack + envelope.decay) +
-    envelope.release +
-    stopPadding
-  );
+    patch.trimEndSeconds! - patch.trimStartSeconds!, options?.midiExpression, options);
+  const env = scaleEnvelope(envelope, options);
+  return onsetSeconds + Math.max(durationSeconds, env.attack + env.decay) + env.release + stopPadding;
 }
 
 function finiteNonNegative(value: number): number {

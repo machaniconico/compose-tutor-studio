@@ -1,7 +1,10 @@
 /// <reference types="vite/client" />
 import {renderProjectToWav,renderSelectedTrackToWav} from '../../src/audio/wav';
-import type {Project} from '@cts/project-model';
-async function measure(project:Project){
+import {decodeProject} from '@cts/project-model';
+async function measure(input:unknown){
+ const decoded=decodeProject(input);
+ if(!decoded.ok)throw Error(JSON.stringify(decoded.error));
+ const project=decoded.project;
  const pcm=new Uint8Array(await (await fetch('/tone.wav')).arrayBuffer());
  const options={audioAssetResolver:{resolve:async()=>pcm},sampleRate:48000 as const,bitDepth:16 as const};
  async function render(range=false,selected=false){

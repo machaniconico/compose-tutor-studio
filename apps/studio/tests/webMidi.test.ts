@@ -103,3 +103,26 @@ it('splitting a valid stream at every byte boundary equals the unsplit parse (se
     expect(stream.flatMap((b) => every.feed([b]))).toEqual(whole);
   }
 });
+
+import { parseMidiMpeMessages, parseMidiControlMessages } from '../src/platform/webMidi';
+
+it('M1 parses split, running and realtime expression in wire order without consuming CC', () => {
+  const stream = [0xd0,0,127, 0xaf,60,0xf8,127, 0xbf,74,0, 0xef,0,0,0,64,127,127];
+  const expected = [
+    { channel: 0, type: 'pressure', value: 0 }, { channel: 0, type: 'pressure', value: 1 },
+    { channel: 15, type: 'polyPressure', pitch: 60, value: 1 }, { channel: 15, type: 'timbre', value: 0 },
+    ...[-4800,0,4800].map(value => ({ channel: 15, type: 'pitchBendCents', value })),
+  ];
+  expect(parseMidiMpeMessages(stream)).toEqual(expected);
+  const events: unknown[] = [], cc: number[][] = [];
+  const parser = createMidiParser((...args) => cc.push(args), e => events.push(e));
+  for (const byte of stream) expect(parser.feed([byte])).toEqual([]);
+  expect(events).toEqual(expected);
+  expect(cc).toEqual([[15,74,0]]);
+  expect(parseMidiControlMessages([0xe0,0,32,0xb0,1,127])).toEqual([
+    { channel: 0, type: 'control', control: 'pitchBend', value: -4096 / 8191 },
+  ]);
+  for (const data of [[0xf0,1,2,0xf7,127], [0xd0,-1,1], [0xa0,1], [0xe0,0,256,1], [0xb0,74,1.5], [0xd0,0xf1,0]]) {
+    expect(parseMidiMpeMessages(data)).toEqual([]);
+  }
+});

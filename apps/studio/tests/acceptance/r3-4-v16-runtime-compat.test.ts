@@ -130,25 +130,36 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-it('v16_metadata_preserves_arrangement_live_wav_and_smf', async () => {
+it('v16_only_working_notes_affect_audio_and_smf_stays_unchanged', async () => {
   for (const resolved of [false, true]) {
     const { source, raw, pcm } = runtimeFixture(resolved);
     const before = accepted(source);
     const after = accepted(raw);
     expect(work(after as Wire).expression).toEqual({ pitchBendCents: 275, timbre: 0, pressure: 0.75 });
+    const dormant = accepted(edit(raw, q => {
+      delete work(q).expression;
+      delete work(q).articulationId;
+    }));
+    const mapped = accepted({ ...before, expressionMaps: raw.expressionMaps });
+    expect(hasScheduleContentChanged(mapped, dormant)).toBe(false);
+    expect(hasPlaybackTopologyChanged(mapped, dormant)).toBe(false);
+    expect(computeTrackFreezeKey(mapped, INST)).toBe(computeTrackFreezeKey(dormant, INST));
     const live = buildScheduleEvents(before);
     const wav = buildWavScheduleEvents(before);
     expect(live.length).toBeGreaterThanOrEqual(2);
     expect(wav.length).toBeGreaterThanOrEqual(2);
-    expect(buildScheduleEvents(after)).toEqual(live);
-    expect(buildWavScheduleEvents(after)).toEqual(wav);
+    expect(buildScheduleEvents(dormant)).toEqual(live);
+    expect(buildWavScheduleEvents(dormant)).toEqual(wav);
+    expect(buildScheduleEvents(after)).not.toEqual(live);
+    expect(buildWavScheduleEvents(after)).not.toEqual(wav);
     const oldSmf = exportProjectToMidi(before);
     expect(oldSmf).toBeDefined();
     // Exact byte equality covers all note, CC, pitch bend, and channel messages.
     expect(exportProjectToMidi(after)).toEqual(oldSmf);
+    expect(exportProjectToMidi(dormant)).toEqual(oldSmf);
     const freezeKey = computeTrackFreezeKey(before, INST);
     expect(freezeKey).toEqual(expect.any(String));
-    expect(computeTrackFreezeKey(after, INST)).toBe(freezeKey);
+    expect(computeTrackFreezeKey(after, INST)).not.toBe(freezeKey);
     const resolver = { audioAssetResolver: { resolve: async () => pcm } };
     for (const render of [
       (p: Project) => renderProjectToWav(p, resolver),
@@ -159,12 +170,16 @@ it('v16_metadata_preserves_arrangement_live_wav_and_smf', async () => {
       installRecordingContext(first);
       const expected = await wavBytes(render(before));
       installRecordingContext(second);
-      const actual = await wavBytes(render(after));
+      const actual = await wavBytes(render(dormant));
       expect(expected.subarray(44).some(value => value !== 0)).toBe(true);
-      expect(actual).toEqual(expected);
+      expect(actual.equals(expected)).toBe(true);
       const params = (log: string[]) => log.filter(entry => /\.(setValueAtTime|linearRampToValueAtTime)\(/.test(entry));
       expect(params(first).length).toBeGreaterThan(0);
       expect(params(second)).toEqual(params(first));
+      const active: string[] = [];
+      installRecordingContext(active);
+      await wavBytes(render(after));
+      expect(params(active)).not.toEqual(params(first));
     }
   }
 }, 30_000);
@@ -195,7 +210,7 @@ it('v16_bundle_assets_stay_out_of_arrangement_audio_preflight', async () => {
     expect(expectedReads).toContain('asset-1');
     expect(expectedReads).not.toContain(snapshotAsset);
     expect(hasPlaybackTopologyChanged(before, project)).toBe(false);
-    expect(hasScheduleContentChanged(before, project)).toBe(false);
+    expect(hasScheduleContentChanged(before, project)).toBe(true);
     for (const render of [
       () => renderProjectToWav(project, { audioAssetResolver: { resolve } }),
       () => renderSelectedTrackToWav(project, INST, { audioAssetResolver: { resolve } }),
@@ -237,8 +252,8 @@ it('v16_metadata_only_edits_preserve_transport_and_freeze', async () => {
     for (const change of [
       (q: Wire) => { inTake(q).pitch = 39; },
       (q: Wire) => { q.midiTakeFolders[0].compSegments[0].takeId = 'runtime-take-a'; },
-      (q: Wire) => { work(q).expression.pressure = 0.25; },
-      (q: Wire) => { work(q).articulationId = 'runtime-art-a'; },
+      (q: Wire) => { q.trackVersions[0].versions[0].clips[0].notes[0].expression.pressure = 0.25; },
+      (q: Wire) => { currentGrid(q).cells[0].notes[0].articulationId = 'runtime-art-a'; },
       (q: Wire) => { currentGrid(q).defaultLaunchQuantize = 'two-bars'; },
       (q: Wire) => { q.audioAssets.find((a: Wire) => a.id === cellAsset).originalName = 'renamed-cell.wav'; },
     ]) {
@@ -546,4 +561,28 @@ it('smf_import_keeps_v16_project_and_does_not_infer_expression', async () => {
     }
   });
   expect(exportProjectToMidi(next.project)).toEqual(exportProjectToMidi(accepted(projected)));
+});
+
+it('D2 restores and reapplies every binding in one history step', async () => {
+  const { raw } = runtimeFixture();
+  const { store } = await localHarness();
+  const read = store.getState;
+  for (const remove of [
+    (p: Project) => model.deleteArticulation(p, { trackId: INST, mapId: 'runtime-map', articulationId: 'runtime-art-z' }),
+    (p: Project) => model.deleteExpressionMap(p, { trackId: INST, mapId: 'runtime-map' }),
+  ]) {
+    await openProject(store, accepted(raw));
+    const before = read();
+    const result = remove(before.project);
+    if (!result.ok) throw Error(result.error.message);
+    expect(result.clearedCount).toBe(4);
+    expect(read().applyProjectChange(() => result.project)).toBe(true);
+    const after = read();
+    expect(after.past.length).toBe(before.past.length + 1);
+    expect(after.saveState.revision).toBe(before.saveState.revision + 1);
+    read().undo();
+    expect(read().project).toEqual(before.project);
+    read().redo();
+    expect(read().project).toEqual(after.project);
+  }
 });

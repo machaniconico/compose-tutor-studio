@@ -5,7 +5,7 @@ export function v15Busy(s: StoreState) {
   return s.projectOperationBusy || s.audioRecordingOperationId !== null || s.midiRecordingActive ||
     s.automationRecording.passActive || !!s.automationRecording.ownership || s.isProjectTransactionOpen();
 }
-function action<A extends unknown[], T extends { trackId:string }>(build:(p:model.Project,...args:A)=>model.V15Result<T>) {
+export function action<A extends unknown[], T extends object>(build:(p:model.Project,...args:A)=>model.V15Result<T>) {
   return (...args:A) => {
     const s = useStore.getState();
     const rejected = {ok:false,code:'commit-rejected',message:'録音やほかの編集を終えてから、もう一度お試しください。'} as const;
