@@ -2,11 +2,16 @@
 // recorders so the test can assert absolute scheduling times and the trim.
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  assertScheduleEventBudget,
   createDefaultProject,
+  createEmptyProject,
   createInstrumentTrack,
   createMidiClip,
   createNoteEvent,
+  preflightScheduleEventBudget,
   resolveExportRange,
+  ScheduleEventLimitError,
+  WAV_SCHEDULE_EVENT_BUDGET,
   type Project,
 } from '@cts/project-model';
 
@@ -68,8 +73,9 @@ vi.mock('../src/audio/m4aEncoder', async (original) => ({
 }));
 
 import { encodePcmToM4a } from '../src/audio/m4aEncoder';
+import { buildScheduleEvents } from '../src/audio/events';
 import { getReservedHeavyAudioResourceBytes } from '../src/audio/audioResourceReservation';
-import { encodeWav, renderProjectToM4a, renderProjectToWav } from '../src/audio/wav';
+import { buildWavScheduleEvents, encodeWav, renderProjectToM4a, renderProjectToWav } from '../src/audio/wav';
 import { sha256Hex } from '../src/audio/audioAssetResolver';
 
 const RATE = 44_100;
@@ -155,6 +161,40 @@ afterEach(() => {
 });
 
 describe('loop-range WAV export', () => {
+  it.each([false, true])('schedules only the requested prefix of a 128-beat MIDI loop (resolved=%s)', (resolved) => {
+    const project = createDefaultProject({ lengthBars: 32 });
+    project.hiHatChoke = resolved;
+    const lead = createInstrumentTrack('Short pattern');
+    const clip = createMidiClip(lead.id, 0, 128);
+    clip.loop = true;
+    clip.notes = [createNoteEvent(60, 0, 1 / 256, 100)];
+    lead.clips = [clip];
+    project.tracks.push(lead);
+    const range = rangeOf(0, 4);
+
+    const events = buildWavScheduleEvents({ ...project, lengthBeats: range.endBeat }, 128, range);
+
+    expect(events).toHaveLength(1_024);
+    expect(events.at(-1)!.beat).toBeLessThan(range.endBeat);
+  });
+
+  it('uses the first out-of-range loop occurrence to cut a swung note', () => {
+    const project = songProject();
+    project.lengthBars = 32;
+    project.lengthBeats = 128;
+    project.swing = 60;
+    const lead = project.tracks.find(track => track.name === 'Lead')!;
+    lead.clips[0]!.notes = [createNoteEvent(60, 0.75, 0.25, 100)];
+    const loop = createMidiClip(lead.id, 1, 127);
+    loop.loop = true;
+    loop.notes = [createNoteEvent(60, 0, 1 / 256, 100)];
+    lead.clips.push(loop);
+    const range = rangeOf(0, 1);
+
+    expect(buildWavScheduleEvents({ ...project, lengthBeats: range.endBeat }, 128, range))
+      .toMatchObject([{ beat: 0.9, payload: { pitch: 60, durationBeats: 0.1 } }]);
+  });
+
   it('schedules at absolute times, keeps notes sounding at the start, drops later onsets', async () => {
     installContext(() => 100);
     const lease = await renderProjectToWav(songProject(), { range });
@@ -179,6 +219,200 @@ describe('loop-range WAV export', () => {
       [0.2, 0],
       [0.9, 5],
     ]);
+  });
+
+  it.each([1, 1.125])('keeps the full-song swing overlap cut with a range ending at beat %s', async (endBeat) => {
+    const project = songProject();
+    project.swing = 30;
+    const clip = project.tracks.find((track) => track.name === 'Lead')!.clips[0]!;
+    if (clip.type !== 'midi') throw new Error('midi clip expected');
+    clip.notes = [createNoteEvent(60, 0.75, 0.375, 100), createNoteEvent(60, 1.125, 1, 100)];
+    installContext(() => 100);
+
+    (await renderProjectToWav(project)).release();
+    expect(recorded.notes).toHaveLength(2);
+    const duration = recorded.notes[0]!.duration;
+    expect(duration).toBeCloseTo(0.3 * 0.5);
+
+    recorded.notes.length = 0;
+    // Density after the range end must not make this export fail.
+    clip.notes.push(...Array.from({ length: 257 }, () => createNoteEvent(61, 2, 0.25, 100)));
+    expect(() => buildWavScheduleEvents(project)).toThrow(ScheduleEventLimitError);
+    (await renderProjectToWav(project, { range: rangeOf(0, endBeat) })).release();
+    expect(recorded.notes).toHaveLength(1);
+    expect(recorded.notes[0]!.duration).toBe(duration);
+  });
+
+  it.each([false, true])('excludes comp notes at the range end from the WAV budget (resolved=%s)', async (resolved) => {
+    const project = songProject();
+    project.hiHatChoke = resolved;
+    const lead = project.tracks.find((track) => track.name === 'Lead')!;
+    lead.clips[0]!.notes = [createNoteEvent(60, 0, 1, 100)];
+    project.midiTakeFolders = [{
+      id: 'outside-range', trackId: lead.id, startBeat: 2, lengthBeats: 2,
+      takes: [{ id: 'take', name: 'Take', notes: Array.from({ length: 10_000 }, (_, index) => ({
+        id: `outside-note-${index}`, startBeat: 0, durationBeats: 0.25, pitch: 62, velocity: 100,
+      })) }],
+      compSegments: [{ id: 'segment', takeId: 'take', offsetBeats: 0, lengthBeats: 2 }],
+    }];
+    expect(() => buildWavScheduleEvents(project)).toThrow(expect.objectContaining({
+      reason: 'total', limit: 10_000, observed: 10_001,
+    }));
+
+    installContext(() => 100);
+    (await renderProjectToWav(project, { range: rangeOf(0, 2) })).release();
+    expect(recorded.notes.map(({ pitch }) => pitch)).toEqual([60]);
+  });
+
+  it('S5 discards 20,001 drum hits swung beyond their clip ends in a ranged WAV schedule', () => {
+    const project = createEmptyProject({ lengthBars: 1, timeSignature: [4, 4] });
+    project.lengthBeats = 1;
+    project.swing = 0;
+    project.hiHatChoke = false;
+    const track = project.tracks.find(track => track.type === 'drum')!;
+    const clip = track.clips[0]!;
+    clip.lengthBeats = 0.3;
+    clip.stepsPerBar = 16;
+    clip.drumGroove = { seed: 1, swing: 1, probability: 1, humanizeVelocity: 0 };
+    const hit = { id: 'extra-hit', lane: 'kick' as const, stepIndex: 1, velocity: 100 };
+    clip.drumEvents = Array.from({ length: 20_000 }, (_, i) => ({ ...hit, id: `hit-${i}` }));
+    track.clips.push({ ...clip, id: 'second-clip', drumEvents: [hit] });
+    const exportRange = { endTick: 480 };
+
+    expect(preflightScheduleEventBudget(project, { ...WAV_SCHEDULE_EVENT_BUDGET, exportRange }))
+      .toEqual({ ok: true, eventCount: 0, limit: 10_000 });
+    expect(buildScheduleEvents(project, { exportRange, songEndBeat: 8 }).length).toBe(0);
+    expect(buildWavScheduleEvents(project, 8, exportRange)).toEqual([]);
+
+    expect(() => buildScheduleEvents(project)).toThrow(expect.objectContaining({
+      reason: 'total', limit: 20_000, observed: 20_001,
+    }));
+    expect(() => buildWavScheduleEvents(project)).toThrow(expect.objectContaining({
+      reason: 'total', limit: 10_000, observed: 20_001,
+    }));
+
+    for (const drumClip of track.clips) drumClip.lengthBeats = 0.4;
+    expect(() => buildScheduleEvents(project, { exportRange, songEndBeat: 8 })).toThrow(expect.objectContaining({
+      reason: 'total', limit: 20_000, observed: 20_001,
+    }));
+    expect(() => buildWavScheduleEvents(project, 8, exportRange)).toThrow(expect.objectContaining({
+      reason: 'total', limit: 10_000, observed: 10_001,
+    }));
+  });
+
+  it.each([false, true])('ignores comp notes rounding to the exclusive range end (resolved=%s)', async (resolved) => {
+    const project = songProject();
+    project.hiHatChoke = resolved;
+    const lead = project.tracks.find((track) => track.name === 'Lead')!;
+    lead.clips = [];
+    project.midiTakeFolders = [{
+      id: 'range-edge', trackId: lead.id, startBeat: 0, lengthBeats: 8,
+      takes: [{ id: 'take', name: 'Take', notes: [
+        createNoteEvent(60, 3.998, 0.25, 100),
+        ...Array.from({ length: 257 }, () => createNoteEvent(61, 3.9995, 0.25, 100)),
+      ] }],
+      compSegments: [{ id: 'segment', takeId: 'take', offsetBeats: 0, lengthBeats: 8 }],
+    }];
+    expect(() => buildWavScheduleEvents(project)).toThrow(ScheduleEventLimitError);
+
+    installContext(() => 100);
+    (await renderProjectToWav(project, { range: rangeOf(0, 4) })).release();
+    expect(recorded.notes.map(({ pitch }) => pitch)).toEqual([60]);
+  });
+
+  it('excludes automatically voiced chords at the exclusive end of a legacy WAV range', async () => {
+    const project = createEmptyProject({ bpm: 120, lengthBars: 1 });
+    project.hiHatChoke = false;
+    const melody = project.tracks.find(track => track.name === 'Melody')!;
+    project.midiTakeFolders = [{
+      id: 'dense-comp', trackId: melody.id, startBeat: 0, lengthBeats: 4,
+      takes: [{ id: 'take', name: 'Take', notes: Array.from({ length: 256 }, () =>
+        createNoteEvent(60, 0.75, 0.125, 100)) }],
+      compSegments: [{ id: 'segment', takeId: 'take', offsetBeats: 0, lengthBeats: 4 }],
+    }];
+    project.chordTrack = [{
+      id: 'range-end-chord', startBeat: 1, durationBeats: 1,
+      symbol: 'C', root: 'C', quality: 'major', notes: [],
+    }];
+    const range = rangeOf(0, 1);
+    expect(() => buildWavScheduleEvents(project)).toThrow(expect.objectContaining({
+      reason: 'density', limit: 256, observed: 257,
+    }));
+
+    installContext(() => 100);
+    (await renderProjectToWav(project, { range })).release();
+    expect(recorded.notes).toHaveLength(256);
+    expect(assertScheduleEventBudget(project, { ...WAV_SCHEDULE_EVENT_BUDGET, exportRange: range, limit: 256 }))
+      .toBe(256);
+  });
+
+  it('does not expand other pitches across 4096 out-of-range comp segments', async () => {
+    const project = songProject();
+    project.swing = 60;
+    const lead = project.tracks.find((track) => track.name === 'Lead')!;
+    lead.clips[0]!.notes = [createNoteEvent(60, 0, 24, 100)];
+    const notes = Array.from({ length: 20_000 }, (_, i) => ({
+      id: 'irrelevant-' + i, pitch: 61, startBeat: 0, durationBeats: 16, velocity: 100,
+    }));
+    const onExpansion = vi.fn(() => { throw new Error('expanded an unrelated pitch'); });
+    for (const note of notes) {
+      Object.defineProperty(note, 'expression', { enumerable: true, get: onExpansion });
+    }
+    project.midiTakeFolders = [{
+      id: 'dense-folder', trackId: lead.id, startBeat: 4, lengthBeats: 16,
+      takes: [{ id: 'a', name: 'A', notes }, { id: 'b', name: 'B', notes: [] }],
+      compSegments: Array.from({ length: 4096 }, (_, i) => ({
+        id: 'segment-' + i, takeId: i % 2 === 0 ? 'a' : 'b',
+        offsetBeats: i / 256, lengthBeats: 1 / 256,
+      })),
+    }];
+
+    installContext(() => 100);
+    (await renderProjectToWav(project, { range: rangeOf(0, 4) })).release();
+    expect(onExpansion).toHaveBeenCalledTimes(0);
+    expect(recorded.notes).toMatchObject([{ pitch: 60, duration: 12 }]);
+  });
+
+  it('skips 4096 out-of-range comp segments over a 20000-note take', () => {
+    const project = songProject();
+    project.swing = 60;
+    const lead = project.tracks.find((track) => track.name === 'Lead')!;
+    lead.clips[0]!.notes = [
+      createNoteEvent(60, 1.75, 0.375, 100),
+      createNoteEvent(60, 2.1875, 0.25, 100),
+    ];
+    const segmentLength = 0.25;
+    const lengthBeats = 4096 * segmentLength;
+    project.lengthBeats = 4 + lengthBeats;
+    const notes = Array.from({ length: 20_000 }, (_, i) => ({
+      id: 'dense-note-' + i, pitch: 60, startBeat: 0, durationBeats: lengthBeats, velocity: 100,
+    }));
+    // Fail immediately if the old path starts materializing millions of notes.
+    Object.defineProperty(notes[0]!, 'expression', {
+      enumerable: true,
+      get() { throw new Error('expanded a note in an unreachable comp segment'); },
+    });
+    const otherPitch = createNoteEvent(61, 0, 0.25, 100);
+    Object.defineProperty(otherPitch, 'expression', {
+      enumerable: true,
+      get() { throw new Error('expanded an unrelated pitch in a matching take'); },
+    });
+    project.midiTakeFolders = [{
+      // This comp note is a closer successor than the ordinary clip note.
+      id: 'nearby-folder', trackId: lead.id, startBeat: 2.125, lengthBeats: 1,
+      takes: [{ id: 'nearby-take', name: 'Nearby', notes: [otherPitch, createNoteEvent(60, 0, 0.25, 100)] }],
+      compSegments: [{ id: 'nearby-segment', takeId: 'nearby-take', offsetBeats: 0, lengthBeats: 1 }],
+    }, {
+      id: 'dense-folder', trackId: lead.id, startBeat: 4, lengthBeats,
+      takes: [{ id: 'a', name: 'A', notes }, { id: 'b', name: 'B', notes: [] }],
+      compSegments: Array.from({ length: 4096 }, (_, i) => ({
+        id: 'segment-' + i, takeId: i % 2 === 0 ? 'a' : 'b',
+        offsetBeats: i * segmentLength, lengthBeats: segmentLength,
+      })),
+    }];
+    const range = rangeOf(0, 2);
+    const events = buildWavScheduleEvents({ ...project, lengthBeats: range.endBeat }, project.lengthBeats, range);
+    expect(events).toMatchObject([{ beat: 1.9, payload: { pitch: 60, durationBeats: 0.225 } }]);
   });
 
   it('evaluates cutoff detune at absolute times for a note that began before the range', async () => {

@@ -135,9 +135,10 @@ export function realizeChordPitches(chord: ChordEvent): number[] {
 export function visitRealizedChordPitches(
   project: Project,
   visit: RealizedChordPitchVisitor,
+  additionalNotes?: (project: Project, track: Track) => boolean,
 ): Track | null {
   const track = findChordTrack(project);
-  if (!track || chordTrackHasExplicitNotes(track)) return null;
+  if (!track || chordTrackHasExplicitNotes(track) || additionalNotes?.(project, track)) return null;
 
   for (const chord of project.chordTrack) {
     if (
@@ -158,15 +159,15 @@ export function visitRealizedChordPitches(
 }
 
 /** Count generated chord notes without allocating the realized note array. */
-export function countRealizedChordNotes(project: Project): number {
+export function countRealizedChordNotes(project: Project, additionalNotes?: (project: Project, track: Track) => boolean): number {
   let count = 0;
   visitRealizedChordPitches(project, () => {
     count = count >= Number.MAX_SAFE_INTEGER ? Number.MAX_SAFE_INTEGER : count + 1;
-  });
+  }, additionalNotes);
   return count;
 }
 
-export function realizeChordTrack(project: Project): RealizedChordTrack | null {
+export function realizeChordTrack(project: Project, additionalNotes?: (project: Project, track: Track) => boolean): RealizedChordTrack | null {
   const notes: RealizedChordNote[] = [];
   const track = visitRealizedChordPitches(project, (chord, pitch) => {
     notes.push({
@@ -176,7 +177,7 @@ export function realizeChordTrack(project: Project): RealizedChordTrack | null {
       durationBeats: chord.durationBeats,
       velocity: CHORD_VOICING_VELOCITY,
     });
-  });
+  }, additionalNotes);
   if (!track) return null;
 
   return { track, notes };

@@ -612,7 +612,6 @@
   outline-offset: 2px;
 }
 .layer-controls [aria-invalid="true"] { border-color: var(--danger); }
-}
 
 .expression-map :is(input, select), .pr-expression :is(input, select) {
   box-sizing: border-box;
@@ -620,3 +619,4 @@
 }
 .expression-map [role="alert"], .pr-expression [role="alert"] { color: var(--danger); }
 .expression-map button, .pr-expression button { white-space: normal; }
+}

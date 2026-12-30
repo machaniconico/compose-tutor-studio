@@ -393,7 +393,13 @@ v15 → v16 では版番号を更新し、`modulationRoutes` と `tracks` の間
 - 保存項目総数と参照解決後のイベント数はそれぞれ 200,000 以下。前者には新しい配列の各要素を 1 回ずつ加える。後者には従来の作業中と保存版のリンク展開分に加え、未選択分を含む全テイクと全セルの音符・打音を数える。ループ展開、区間選択、コントローラーは後者に加算しない。
 - 新しい文字列は UTF-16 で 1〜4,096 単位（短縮名は 32 まで）。制御文字と孤立サロゲートを禁止する。新しい数値は有限で負のゼロを禁止する。旧版のノート本体には従来の数値規則を適用する。v16 JSON はエスケープを解いた後の重複キーを全階層で拒否する。旧版に新しいルートやノートのキーを混入できない。
 - Bundle v1 は v10〜v16 の元の canonical Project を移行前の 16 MiB 上限で検証する。書き出しは v16。未使用分を含む全 ready 素材を SHA-256 ごとにまとめ、未解決素材は拒否する。SQLite の user_version は 2、旧データ移行版は 5、ドラフト形式は 1 のまま。
-- 再生、WAV、Freeze、SMF は作業中の Arrangement を使う。新しい奏法や表現を SMF に展開せず、読み込みでも推測しない。コンピングの音声化、MPE、同期起動、演奏記録は Phase 7D の範囲。起動キュー、再生位置、録音待機と録音バッファは Project やドラフトに保存しない。
+- 再生、WAV、Freeze、SMF は作業中の Arrangement を使う。新しい奏法や表現を SMF に展開せず、読み込みでも推測しない。MIDI テイクの仕上がりは再生・WAV・Freeze に含める。SMF は通常クリップのみを対象にし、Live Loop Grid のセルはアレンジで鳴らさない。起動キュー、再生位置、録音待機と録音バッファは Project やドラフトに保存しない。
+
+#### MIDI テイクの再生と通常クリップへの変換（Phase 7D-2）
+
+`midiTakeFolders` の各 `compSegments` はフォルダ先頭からの半開区間。開始を含み、終了は含まない。隣り合う同一テイクは結合し、各区間は 1/960 拍以上とする。保存した小数拍を表示の丸め値で上書きしない。編集時の選択行・下書き・フォーカス復元先はセッション内だけで保持し、v16 の保存項目を増やさない。
+
+採用区間に重なる押鍵とペダル保持音は左端で鳴り直し、右端でゲートを切る。コントローラーは同じテイクの状態から再開する。ドラムは区間内の発音開始だけを採用する。再生上限は採用した音の切片と通常クリップを合算し、保存上限とは別に検査する。変換時は音を保てる通常クリップ群でフォルダ全体を一度に置き換え、無音なら同じ範囲の空クリップを 1 件作る。復元には変更前のテイクと区間の ID を含む履歴を使う。
 
 ### R3-3 永続化契約（v15）
 
@@ -572,7 +578,7 @@ production Editorが変更する正本は既存の`Project.tempoMap`と`Project.
 - Track削除は所有folderをcascade除去し、Track複製はfolder / take / segmentへfresh IDを発行してassetを共有する。AudioAsset GCはAudio Clipだけでなく全take参照もrootとして数える
 - liveとoffline WAVはfolderを一時的なAudio regionへ正規化して既存Audio Clip plannerへ渡す。選択takeだけを鳴らし、spliceは`crossfadeMs`を境界中心に半分ずつ延長したlinear overlap、persist済みtake fadeはslice長へ再正規化せずtake-local時間のままtruncateする
 - MIDI exportはtake audioを出力しないが、壊れたv5 aggregateを無視せず独立validationで`invalid-project`として拒否する
-- fixed-pass Audio cycleとbounded Auto Punchのexact-window folder生成はv5で導入されcurrent schema v16へ継承された同じtake aggregateを使う。Quick Punch、automatic input monitoring、cycleとの併用、disk streaming、arbitrary overlaps、MIDI comping、multi-input、named comps、flatten / bounceはschema / UIの対応済み範囲に含めない
+- fixed-pass Audio cycleとbounded Auto Punchのexact-window folder生成はv5で導入されcurrent schema v16へ継承された同じtake aggregateを使う。Quick Punch、automatic input monitoring、cycleとの併用、disk streaming、arbitrary overlaps、multi-input、named comps、flatten / bounceはschema / UIの対応済み範囲に含めない
 
 ### 2.6.5 Audio Clip timing / monophonic pitch編集（schema v10）
 

@@ -285,7 +285,8 @@ Compose Tutor Studio は、作曲初心者が「DAWの操作」と「作曲理�
 | Vocal Cut | カラオケ作成 | Yes | ステレオ中央定位をローカル軽減し、A/B試聴後にPCM 16-bit WAVへ書き出す。ML stem分離ではない |
 | Track Management | Track追加・整理・音色 | Partial | production UIはinstrument / drum / stereo Busと音源fileからのAudio Trackを追加し、non-masterの複製・並べ替え、一般Trackの削除・改名、内蔵シンセ14音色と4つの音色調整を扱う。schema v4では学習role Trackも改名可能でroleを保持し、削除だけを保護する。Folder / Stackは未実装 |
 | Audio Track | Audio file配置 / マイク録音 | Yes | fileまたは0.5〜60秒の単一マイク入力をapp-owned 48 kHz mono/stereo PCM16 WAVへ正規化する。loop / punch OFFは1 Clip、明示loop ONは2〜128固定pass、punch ONは既存の録音待機Trackへpre/post-roll付きbounded Auto Punchを行う。content-addressed保存、非破壊編集、live/WAV再生、欠落・変更診断を行い、Project JSON単体にはbinaryを同梱しない |
-| Audio Take Comp | 既存Audio Clip、固定pass録音、Auto Punchからテイク編集 | Yes | 同一Track・同一時間窓のClipを手動でまとめるか、明示loopを完走した各passから自動take folderを作る。Auto Punchは範囲を覆う旧素材を残して新takeを全域採用し、範囲ごとの採用takeをlive/WAVへ反映する。再生中の任意Quick Punch / MIDI compingは未実装 |
+| MIDI Take Comp | 楽器・ドラムの演奏を範囲ごとに選ぶ | Yes | 同じ位置と長さのクリップをまとめ、仕上がりを再生・WAV・Freeze に反映する |
+| Audio Take Comp | 既存Audio Clip、固定pass録音、Auto Punchからテイク編集 | Yes | 同一Track・同一時間窓のClipを手動でまとめるか、明示loopを完走した各passから自動take folderを作る。Auto Punchは範囲を覆う旧素材を残して新takeを全域採用し、範囲ごとの採用takeをlive/WAVへ反映する。再生中の任意Quick Punchは未実装 |
 | Elastic Audio | Audio Clipのタイミング / 単音pitch補正 | Partial | 60秒以内のready・非loop Clipでmanual timing point、単音pitch region、補正量、`formantMode: off / preserve`を非破壊編集し、解析波形 / pitch trace、A/B、Undo / Redo、保存、live / full / selected WAVへ接続する。manual formant / vibrato編集、polyphonic、極端なrate / shift品質、take folder / loop-cycle、phase-coherent multitrack、自動クオンタイズ / grooveは未実装 |
 | Stem Separation | パート分離 | Future | 外部API/ローカルモデル検証後 |
 | Plugin Host | VST3/AU | Future | ライセンス/安定性確認後 |
@@ -702,6 +703,16 @@ Audio ClipはMIDI / Drumの`aliasOf`を使わず、同じimmutable AudioAsset by
 - 「ピッチ補正前 / 補正後」のA/Bは選択Clipの`pitchEnabled`だけをlive用immutable snapshotで一時的に外す。タイミング補正は両方で維持し、現在位置から通常のlive playback requestを再開する。Project / history / revision / autosave / SQLite / `.ctsproj.json`とWAV出力は変更しない
 - trim / splitではsource frameを基準にmarker / regionをcrop・rebaseして残す。audioWarp付きClipのloop化、take folder化、Auto Punch対象化は対応済みと見せず、domain境界で拒否する
 - manual formant editing、vibrato編集、polyphonic pitch、take folder / loop-cycleへのwarp、phase-coherent multitrack stretch、audio quantize / groove抽出、audio follow / Smart Tempoは未実装である。off / preserveは合成fixtureでのみ品質gate済みで、実声のライセンス済みブラインドA/BまたはMUSHRA、unsupported rate / extreme shiftの品質保証は未達である
+
+### 楽器とドラムのテイク編集（Phase 7D-2）
+
+1. 「アレンジ」で楽器かドラムのクリップを選び、「テイクにまとめる」を開く。同じトラックで開始と長さが一致する候補から 2〜128 件を選ぶ。選択中のクリップを最初の仕上がりに使う。選ばなかったクリップはそのまま鳴る。同じ範囲にフォルダがあれば「テイクに追加」で 1 件ずつ移せる。追加しても仕上がりは変わらない。
+2. 「テイク編集」の一覧、またはアレンジ上のフォルダから開く。仕上がりの行で使っている範囲を確認する。テイクを上下キーで選び、全部使うか、先頭を 0 拍として開始と終了を入力する。切り替え位置も数値で調整できる。上下キーは 0.25 拍ずつ、Enter で確定する。行や切り替え位置をドラッグする場合は離すと確定し、途中で Esc を押すと取り消せる。
+3. 複製は元の演奏を残す。使っていないテイクは 2 件以上残るときに削除できる。「通常のクリップに戻す」は仕上がりだけを通常クリップに置き換える。「テイクフォルダを削除」は中の演奏も消す。どちらも件数を確認してから実行する。各確定は「元に戻す」1 回で戻せる。入力、取消、失敗、同じ内容の再確定は履歴に残らない。
+
+ループ、連動コピーとその参照元、クリップ固有のオートメーション、独自のドラムのスウィング・強弱のゆらぎ・既定以外の乱数シードは取り込めない。ドラムの発音抽選はまとめる前と変わる場合がある。録音からの自動採用、テイク内の音符の直接編集、複数の仕上がりの命名には対応しない。
+
+採用した範囲は通常再生、全曲・選択トラック・範囲・バス・ステム WAV、Track Freeze に反映する。MIDI 書き出しは通常クリップが対象。「通常のクリップに戻す」を先に実行しても既存の MIDI 書き出しの制限は適用される。音を保てない場合やクリップ数の上限を超える場合は変換を中止し、フォルダを残す。
 
 ## 8. Mixer
 
@@ -2693,7 +2704,13 @@ v15 → v16 では版番号を更新し、`modulationRoutes` と `tracks` の間
 - 保存項目総数と参照解決後のイベント数はそれぞれ 200,000 以下。前者には新しい配列の各要素を 1 回ずつ加える。後者には従来の作業中と保存版のリンク展開分に加え、未選択分を含む全テイクと全セルの音符・打音を数える。ループ展開、区間選択、コントローラーは後者に加算しない。
 - 新しい文字列は UTF-16 で 1〜4,096 単位（短縮名は 32 まで）。制御文字と孤立サロゲートを禁止する。新しい数値は有限で負のゼロを禁止する。旧版のノート本体には従来の数値規則を適用する。v16 JSON はエスケープを解いた後の重複キーを全階層で拒否する。旧版に新しいルートやノートのキーを混入できない。
 - Bundle v1 は v10〜v16 の元の canonical Project を移行前の 16 MiB 上限で検証する。書き出しは v16。未使用分を含む全 ready 素材を SHA-256 ごとにまとめ、未解決素材は拒否する。SQLite の user_version は 2、旧データ移行版は 5、ドラフト形式は 1 のまま。
-- 再生、WAV、Freeze、SMF は作業中の Arrangement を使う。新しい奏法や表現を SMF に展開せず、読み込みでも推測しない。コンピングの音声化、MPE、同期起動、演奏記録は Phase 7D の範囲。起動キュー、再生位置、録音待機と録音バッファは Project やドラフトに保存しない。
+- 再生、WAV、Freeze、SMF は作業中の Arrangement を使う。新しい奏法や表現を SMF に展開せず、読み込みでも推測しない。MIDI テイクの仕上がりは再生・WAV・Freeze に含める。SMF は通常クリップのみを対象にし、Live Loop Grid のセルはアレンジで鳴らさない。起動キュー、再生位置、録音待機と録音バッファは Project やドラフトに保存しない。
+
+#### MIDI テイクの再生と通常クリップへの変換（Phase 7D-2）
+
+`midiTakeFolders` の各 `compSegments` はフォルダ先頭からの半開区間。開始を含み、終了は含まない。隣り合う同一テイクは結合し、各区間は 1/960 拍以上とする。保存した小数拍を表示の丸め値で上書きしない。編集時の選択行・下書き・フォーカス復元先はセッション内だけで保持し、v16 の保存項目を増やさない。
+
+採用区間に重なる押鍵とペダル保持音は左端で鳴り直し、右端でゲートを切る。コントローラーは同じテイクの状態から再開する。ドラムは区間内の発音開始だけを採用する。再生上限は採用した音の切片と通常クリップを合算し、保存上限とは別に検査する。変換時は音を保てる通常クリップ群でフォルダ全体を一度に置き換え、無音なら同じ範囲の空クリップを 1 件作る。復元には変更前のテイクと区間の ID を含む履歴を使う。
 
 ### R3-3 永続化契約（v15）
 
@@ -2872,7 +2889,7 @@ production Editorが変更する正本は既存の`Project.tempoMap`と`Project.
 - Track削除は所有folderをcascade除去し、Track複製はfolder / take / segmentへfresh IDを発行してassetを共有する。AudioAsset GCはAudio Clipだけでなく全take参照もrootとして数える
 - liveとoffline WAVはfolderを一時的なAudio regionへ正規化して既存Audio Clip plannerへ渡す。選択takeだけを鳴らし、spliceは`crossfadeMs`を境界中心に半分ずつ延長したlinear overlap、persist済みtake fadeはslice長へ再正規化せずtake-local時間のままtruncateする
 - MIDI exportはtake audioを出力しないが、壊れたv5 aggregateを無視せず独立validationで`invalid-project`として拒否する
-- fixed-pass Audio cycleとbounded Auto Punchのexact-window folder生成はv5で導入されcurrent schema v16へ継承された同じtake aggregateを使う。Quick Punch、automatic input monitoring、cycleとの併用、disk streaming、arbitrary overlaps、MIDI comping、multi-input、named comps、flatten / bounceはschema / UIの対応済み範囲に含めない
+- fixed-pass Audio cycleとbounded Auto Punchのexact-window folder生成はv5で導入されcurrent schema v16へ継承された同じtake aggregateを使う。Quick Punch、automatic input monitoring、cycleとの併用、disk streaming、arbitrary overlaps、multi-input、named comps、flatten / bounceはschema / UIの対応済み範囲に含めない
 
 ### 2.6.5 Audio Clip timing / monophonic pitch編集（schema v10）
 

@@ -49,6 +49,16 @@ export function sortMidiControlPoints(
   );
 }
 
+function firstAfter(beats: readonly number[], beat: number) {
+  let lo = 0, hi = beats.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (beats[mid]! <= beat) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
+}
+
 /**
  * Resolve CC64 sustain pedal extensions for a clip's notes.
  * Returns the original array reference untouched when no sustain points exist.
@@ -80,37 +90,17 @@ export function resolveSustainedNotes(
     list.sort((a, b) => a - b);
   }
 
+  const pedalBeats = sustainPoints.map(point => point.beat);
+  const releases = sustainPoints.filter(point => point.value < MIDI_SUSTAIN_THRESHOLD).map(point => point.beat);
   let changed = false;
   const resolved = notes.map((note) => {
     const endBeat = note.startBeat + note.durationBeats;
-    let sustainActive = false;
-    let releaseBeat: number | null = null;
-
-    for (const point of sustainPoints) {
-      if (point.beat <= endBeat + 1e-9) {
-        sustainActive = point.value >= MIDI_SUSTAIN_THRESHOLD;
-      } else if (sustainActive && point.value < MIDI_SUSTAIN_THRESHOLD) {
-        releaseBeat = point.beat;
-        break;
-      }
-    }
-
-    if (!sustainActive) return note;
-
-    let targetEndBeat = Math.min(
-      clipLengthBeats,
-      releaseBeat ?? clipLengthBeats,
-    );
-
-    const samePitchStarts = startsByPitch.get(note.pitch);
-    if (samePitchStarts) {
-      for (const nextStart of samePitchStarts) {
-        if (nextStart > note.startBeat + 1e-9 && nextStart < targetEndBeat) {
-          targetEndBeat = Math.max(endBeat, nextStart);
-          break;
-        }
-      }
-    }
+    const pedal = sustainPoints[firstAfter(pedalBeats, endBeat + 1e-9) - 1];
+    if (!pedal || pedal.value < MIDI_SUSTAIN_THRESHOLD) return note;
+    const release = releases[firstAfter(releases, endBeat + 1e-9)];
+    const starts = startsByPitch.get(note.pitch)!;
+    const retrigger = starts[firstAfter(starts, note.startBeat + 1e-9)];
+    const targetEndBeat = Math.min(clipLengthBeats, release ?? clipLengthBeats, retrigger ?? clipLengthBeats);
 
     const nextDuration = Math.max(note.durationBeats, targetEndBeat - note.startBeat);
     if (Math.abs(nextDuration - note.durationBeats) <= 1e-9) {
@@ -136,30 +126,22 @@ export function evaluateMidiControlAtBeat(
   control: MidiControlType,
   beat: number,
 ): number {
-  const fallback = MIDI_CONTROL_DEFAULTS[control];
-  if (!points || points.length === 0 || !Number.isFinite(beat)) return fallback;
+  if (!points?.length || !Number.isFinite(beat)) return MIDI_CONTROL_DEFAULTS[control];
+  return compileMidiControlLane(points, control)(beat);
+}
 
-  const filtered = points
-    .filter((point) => point.control === control)
-    .sort((a, b) => a.beat - b.beat || a.id.localeCompare(b.id));
-  if (filtered.length === 0) return fallback;
-
-  const first = filtered[0]!;
-  if (beat < first.beat) return fallback;
-
-  let prev = first;
-  for (let i = 1; i < filtered.length; i += 1) {
-    const curr = filtered[i]!;
-    if (beat < curr.beat) {
-      if (control === 'sustain' || curr.beat <= prev.beat) {
-        return prev.value;
-      }
-      const ratio = (beat - prev.beat) / (curr.beat - prev.beat);
-      return prev.value + (curr.value - prev.value) * ratio;
-    }
-    prev = curr;
-  }
-  return prev.value;
+/** Compile once per clip for repeated onset samples, including same-beat ID ties. */
+export function compileMidiControlLane(points: readonly MidiControlPoint[], control: MidiControlType) {
+  const lane = sortMidiControlPoints(points.filter(point => point.control === control));
+  const beats = lane.map(point => point.beat);
+  return (beat: number) => {
+    const i = firstAfter(beats, beat);
+    const prev = lane[i - 1], next = lane[i];
+    if (!prev) return MIDI_CONTROL_DEFAULTS[control];
+    if (!next || control === 'sustain') return prev.value;
+    const ratio = (beat - prev.beat) / (next.beat - prev.beat);
+    return prev.value + (next.value - prev.value) * ratio;
+  };
 }
 
 /** Split a clip's controlPoints at `splitOffsetBeats` (clip-local). */

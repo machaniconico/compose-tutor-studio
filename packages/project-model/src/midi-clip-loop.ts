@@ -175,7 +175,6 @@ export function visitMidiClipNoteOccurrences(
     throw new RangeError('maxOccurrences must be a non-negative safe integer');
   }
 
-  const notes = clip.notes ?? [];
   const occurrenceCount = countMidiClipNoteOccurrences(clip);
   if (
     occurrenceCount === SATURATED_OCCURRENCE_COUNT
@@ -186,36 +185,74 @@ export function visitMidiClipNoteOccurrences(
     );
   }
 
+  for (const occurrence of iterateMidiClipNoteOccurrences(clip)) visit(occurrence);
+  return occurrenceCount;
+}
+
+/** Iterate lazily so a preflight can stop as soon as it exceeds its budget. */
+export function* iterateMidiClipNoteOccurrences(
+  clip: MidiClipNotePattern,
+): Generator<MidiClipNoteOccurrence> {
+  const notes = clip.notes ?? [];
   if (!clip.loop) {
     for (const note of notes) {
-      visit({
+      yield {
         note,
         localStartBeat: note.startBeat,
         durationBeats: note.durationBeats,
         repeatIndex: 0,
-      });
+      };
     }
-    return occurrenceCount;
+    return;
   }
 
-  if (occurrenceCount === 0) return 0;
   const patternLengthBeats = projectionPatternLength(notes);
   for (const note of notes) {
-    const noteOccurrenceCount = loopedNoteOccurrenceCount(
-      clip.lengthBeats,
-      patternLengthBeats,
+    yield* iterateLoopedNote(clip.lengthBeats, patternLengthBeats, note, 0, clip.lengthBeats);
+  }
+}
+
+function* iterateLoopedNote(
+  clipLengthBeats: number,
+  patternLengthBeats: number,
+  note: NoteEvent,
+  startBeat: number,
+  endBeat: number,
+): Generator<MidiClipNoteOccurrence> {
+  const first = startBeat > 0 ? loopedNoteOccurrenceCount(startBeat, patternLengthBeats, note) : 0;
+  const end = loopedNoteOccurrenceCount(Math.min(clipLengthBeats, endBeat), patternLengthBeats, note);
+  if (end === SATURATED_OCCURRENCE_COUNT) {
+    throw new RangeError('MIDI clip note occurrence count is out of range');
+  }
+  for (let repeatIndex = first; repeatIndex < end; repeatIndex += 1) {
+    const localStartBeat = note.startBeat + repeatIndex * patternLengthBeats;
+    yield {
       note,
-    );
-    for (let repeatIndex = 0; repeatIndex < noteOccurrenceCount; repeatIndex += 1) {
-      const localStartBeat = note.startBeat + repeatIndex * patternLengthBeats;
-      const remainingBeats = clip.lengthBeats - localStartBeat;
-      visit({
-        note,
-        localStartBeat,
-        durationBeats: Math.min(note.durationBeats, remainingBeats),
-        repeatIndex,
-      });
+      localStartBeat,
+      durationBeats: Math.min(note.durationBeats, clipLengthBeats - localStartBeat),
+      repeatIndex,
+    };
+  }
+}
+
+/**
+ * Visit a loop's local onset window per authored note, preserving its original
+ * period and note gates. Return false from the visitor to move to the next note.
+ */
+export function visitMidiLoopWindow(
+  clip: MidiClipNotePattern,
+  window: (note: NoteEvent) => Readonly<{ startBeat: number; endBeat: number }> | null,
+  visit: (occurrence: MidiClipNoteOccurrence) => boolean | void,
+): void {
+  const notes = clip.notes ?? [];
+  const patternLengthBeats = projectionPatternLength(notes);
+  for (const note of notes) {
+    const bounds = window(note);
+    if (!bounds) continue;
+    for (const occurrence of iterateLoopedNote(
+      clip.lengthBeats, patternLengthBeats, note, bounds.startBeat, bounds.endBeat,
+    )) {
+      if (visit(occurrence) === false) break;
     }
   }
-  return occurrenceCount;
 }

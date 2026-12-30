@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  CURRENT_SCHEMA_VERSION,
+  createEmptyProject, CURRENT_SCHEMA_VERSION, MAX_RUNTIME_EVENTS_PER_DENSITY_WINDOW,
   type AudioRouting,
   type AutomationLane,
   type Project,
@@ -790,4 +790,77 @@ describe('diagnoseNoSound: track-volume automation that is silent over the whole
     expect(found(value)).toMatchObject({ fixAction: { laneIds: ['lane-a', 'lane-b'] } });
     expect(diagnoseNoSound(buildNoSoundInput(value, 'inst')).hasBlockingIssue).toBe(true);
   });
+});
+
+it('counts selected sounding MIDI, excluding CC-only, dropped and probability-zero hits', () => {
+  const p = createEmptyProject();
+  const trackId = p.tracks[1]!.id;
+  const first = {id:'a',name:'A',notes:[{id:'n',pitch:60,startBeat:0.25,durationBeats:0.01,velocity:80}]};
+  const segment = {id:'s',takeId:'b',offsetBeats:0,lengthBeats:0.3};
+  p.midiTakeFolders.push({id:'f',trackId,startBeat:0,lengthBeats:0.3,takes:[first,
+    {id:'b',name:'B',notes:[],controlEvents:[{id:'cc',control:'expression',beat:0,value:1}]}],compSegments:[segment]});
+  const count = (id:string) => buildNoSoundInput(p,id).tracks.find(t=>t.id===id)!.noteCount;
+  expect(count(trackId)).toBe(0);
+  segment.takeId = 'a';
+  expect(count(trackId)).toBe(1);
+  p.swing = 60;
+  expect(count(trackId)).toBe(0);
+  const drum = p.tracks[3]!.id;
+  const hit = {id:'hit',beat:0,velocity:80,lane:'kick' as const,probability:0};
+  p.midiTakeFolders.push({id:'d',trackId:drum,startBeat:0,lengthBeats:1,
+    takes:[{id:'x',name:'X',drumEvents:[hit]},{id:'y',name:'Y',drumEvents:[]}],
+    compSegments:[{id:'ds',takeId:'x',offsetBeats:0,lengthBeats:1}]});
+  expect(count(drum)).toBe(0);
+  hit.probability = 0.01;
+  expect(count(drum)).toBe(1);
+});
+
+it('diagnoses silence when a resolved comp replaces the only ordinary drum hit with probability zero', () => {
+  const project = createEmptyProject();
+  project.hiHatChoke = true;
+  const drum = project.tracks.find((track) => track.type === 'drum')!;
+  drum.clips[0]!.drumEvents = [{ id: 'ordinary-kick', stepIndex: 0, lane: 'kick', velocity: 80 }];
+  const hit = { id: 'comp-kick', beat: 0, lane: 'kick' as const, velocity: 80, probability: 0 };
+  project.midiTakeFolders.push({
+    id: 'drum-folder', trackId: drum.id, startBeat: 0, lengthBeats: 4,
+    takes: [
+      { id: 'silent-take', name: 'Silent', drumEvents: [hit] },
+      { id: 'empty-take', name: 'Empty', drumEvents: [] },
+    ],
+    compSegments: [{ id: 'selection', takeId: 'silent-take', offsetBeats: 0, lengthBeats: 4 }],
+  });
+
+  const input = buildNoSoundInput(project, drum.id);
+  expect(input.tracks.find((track) => track.id === drum.id)?.noteCount).toBe(0);
+  expect(diagnoseNoSound(input).items).toContainEqual(expect.objectContaining({
+    id: 'noNotesOrClipsInProject', status: 'warn',
+  }));
+  project.hiHatChoke = false;
+  expect(buildNoSoundInput(project, drum.id).tracks.find((track) => track.id === drum.id)?.noteCount).toBe(1);
+});
+
+it.each([false, true])('counts comp notes independently of another track’s dense clip (linked=%s)', linked => {
+  const project = createEmptyProject();
+  const target = project.tracks[1]!;
+  const dense = project.tracks[2]!;
+  const selected = { id: 'selected', pitch: 60, startBeat: 0, durationBeats: 1, velocity: 80 };
+  if (linked) {
+    const source = target.clips[0]!;
+    source.startBeat = 4;
+    source.lengthBeats = 4;
+    source.notes = [{ ...selected, id: 'source-note' }];
+    target.clips.push({ ...source, id: 'linked-clip', startBeat: 8, aliasOf: source.id, notes: undefined });
+  } else {
+    target.clips = [];
+  }
+  dense.clips[0]!.notes = Array.from({ length: MAX_RUNTIME_EVENTS_PER_DENSITY_WINDOW + 1 },
+    (_, index) => ({ ...selected, id: `dense-${index}` }));
+  project.midiTakeFolders.push({
+    id: 'target-folder', trackId: target.id, startBeat: 0, lengthBeats: 4,
+    takes: [{ id: 'take', name: 'Take', notes: [selected] }],
+    compSegments: [{ id: 'segment', takeId: 'take', offsetBeats: 0, lengthBeats: 4 }],
+  });
+
+  const input = buildNoSoundInput(project, target.id);
+  expect(input.tracks.find((track) => track.id === target.id)?.noteCount).toBe(linked ? 3 : 1);
 });

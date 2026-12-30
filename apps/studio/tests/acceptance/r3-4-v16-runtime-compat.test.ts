@@ -13,6 +13,8 @@ import { buildScheduleEvents } from '../../src/audio/events';
 import { acquireRuntimeProjectAudioBuffers, hasScheduleContentChanged, initAudioBridge } from '../../src/audio/playback';
 import { computeTrackFreezeKey } from '../../src/audio/trackFreeze';
 import { buildWavScheduleEvents, renderProjectToWav, renderSelectedTrackToWav } from '../../src/audio/wav';
+import { evaluateExportChecklist } from '../../src/features/export/exportChecklist';
+import { buildNoSoundInput } from '../../src/features/transport/diagnoseNoSound';
 import { executeOrphanAudioGc, previewOrphanAudioGc } from '../../src/platform/orphanAudioGc';
 import { hasPlaybackTopologyChanged, useStore } from '../../src/state/store';
 import { installRecordingContext, liveContext, wavBytes } from './phase6h-context';
@@ -130,10 +132,11 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-it('v16_only_working_notes_affect_audio_and_smf_stays_unchanged', async () => {
+it('v16_without_folders_working_notes_affect_audio_and_smf_stays_unchanged', async () => {
   for (const resolved of [false, true]) {
     const { source, raw, pcm } = runtimeFixture(resolved);
     const before = accepted(source);
+    raw.midiTakeFolders = [];
     const after = accepted(raw);
     expect(work(after as Wire).expression).toEqual({ pitchBendCents: 275, timbre: 0, pressure: 0.75 });
     const dormant = accepted(edit(raw, q => {
@@ -209,7 +212,7 @@ it('v16_bundle_assets_stay_out_of_arrangement_audio_preflight', async () => {
     expect(resolvedIds()).not.toContain(snapshotAsset);
     expect(expectedReads).toContain('asset-1');
     expect(expectedReads).not.toContain(snapshotAsset);
-    expect(hasPlaybackTopologyChanged(before, project)).toBe(false);
+    expect(hasPlaybackTopologyChanged(before, project)).toBe(true);
     expect(hasScheduleContentChanged(before, project)).toBe(true);
     for (const render of [
       () => renderProjectToWav(project, { audioAssetResolver: { resolve } }),
@@ -250,8 +253,8 @@ it('v16_metadata_only_edits_preserve_transport_and_freeze', async () => {
     const request = get().transport.playbackRequestId;
     const key = computeTrackFreezeKey(project, INST);
     for (const change of [
-      (q: Wire) => { inTake(q).pitch = 39; },
-      (q: Wire) => { q.midiTakeFolders[0].compSegments[0].takeId = 'runtime-take-a'; },
+      (q: Wire) => { q.midiTakeFolders[0].takes[0].name = 'Renamed'; },
+      (q: Wire) => { q.midiTakeFolders[0].takes[1].notes.push({ ...inTake(q), id: 'unused' }); },
       (q: Wire) => { q.trackVersions[0].versions[0].clips[0].notes[0].expression.pressure = 0.25; },
       (q: Wire) => { currentGrid(q).cells[0].notes[0].articulationId = 'runtime-art-a'; },
       (q: Wire) => { currentGrid(q).defaultLaunchQuantize = 'two-bars'; },
@@ -267,7 +270,7 @@ it('v16_metadata_only_edits_preserve_transport_and_freeze', async () => {
       expect(get().project.trackFreezes).toEqual(project.trackFreezes);
     }
     const active = get().project;
-    const pitched = accepted(edit(active as Wire, q => { work(q).pitch += 1; }));
+    const pitched = accepted(edit(active as Wire, q => { inTake(q).pitch += 1; }));
     expect(hasScheduleContentChanged(active, pitched)).toBe(true);
     expect(get().applyProjectChange(() => pitched)).toBe(true);
     expect(computeTrackFreezeKey(get().project, INST)).not.toBe(key);
@@ -585,4 +588,82 @@ it('D2 restores and reapplies every binding in one history step', async () => {
     read().redo();
     expect(read().project).toEqual(after.project);
   }
+});
+
+it('isolates comp audio from SMF and dormant cells in both timing modes', async () => {
+  for (const resolved of [false,true]) {
+    const raw = withoutPlaybackAssets();
+    raw.hiHatChoke = resolved;
+    raw.expressionMaps = [];
+    raw.chordTrack = [];
+    raw.liveLoopGrid = defaults().liveLoopGrid;
+    const folder = raw.midiTakeFolders[0];
+    delete inTake(raw).expression;
+    delete inTake(raw).articulationId;
+    folder.takes[0].controlEvents = [{id:'cc',beat:0,control:'expression',value:0.5}];
+    raw.midiTakeFolders.push({id:'drums',trackId:DRUM,startBeat:0,lengthBeats:4,
+      takes:[{id:'d1',name:'A',drumEvents:[{id:'hit',beat:0.33,velocity:100,lane:'kick'}]},
+        {id:'d2',name:'B',drumEvents:[]}],compSegments:[{id:'ds',takeId:'d1',offsetBeats:0,lengthBeats:4}]});
+    const active = accepted(raw);
+    const silent = accepted(edit(raw,q=>{
+      for (const f of q.midiTakeFolders) f.compSegments[0].takeId = f.takes[1].id;
+    }));
+    const cell = accepted(edit(raw,q=>{
+      q.liveLoopGrid.scenes = [{id:'scene',name:'One',launchQuantize:'bar'}];
+      q.liveLoopGrid.cells = [{id:'cell',sceneId:'scene',trackId:INST,loop:true,lengthBeats:4,
+        notes:[{...inTake(q),id:'cell-note',pitch:120}]}];
+    }));
+    for (const build of [buildScheduleEvents,buildWavScheduleEvents]) {
+      expect(build(active)).toHaveLength(2);
+      expect(build(active)).toContainEqual(expect.objectContaining({payload:expect.objectContaining({
+        kind:'note',midiExpression:{expression:0.5},
+      })}));
+      expect(build(silent)).toEqual([]);
+      expect(build(cell)).toEqual(build(active));
+    }
+    for (const id of [INST,DRUM]) {
+      expect(computeTrackFreezeKey(active,id)).not.toEqual(computeTrackFreezeKey(silent,id));
+      expect(computeTrackFreezeKey(active,id)).toEqual(computeTrackFreezeKey(cell,id));
+    }
+    expect(hasPlaybackTopologyChanged(active,cell)).toBe(false);
+    expect(hasScheduleContentChanged(active,cell)).toBe(false);
+    expect(hasPlaybackTopologyChanged(active,silent)).toBe(false);
+    expect(hasScheduleContentChanged(active,silent)).toBe(true);
+    expect(exportProjectToMidi(active)).toEqual(exportProjectToMidi(silent));
+    expect(exportProjectToMidi(active)).toEqual(exportProjectToMidi(accepted({...raw,midiTakeFolders:[]})));
+    const trace = async (p: Project) => {
+      const log: string[] = [];
+      installRecordingContext(log);
+      await wavBytes(renderProjectToWav(p));
+      return log;
+    };
+    expect(await trace(active)).not.toEqual(await trace(silent));
+    expect(await trace(active)).toEqual(await trace(cell));
+  }
+});
+
+it('exports identical SMF bytes when a v16 comp exceeds the audio density limit', () => {
+  const project = model.createEmptyProject({ lengthBars: 1 });
+  project.hiHatChoke = true;
+  const melody = project.tracks.find((candidate) => candidate.name === 'Melody')!;
+  const note = { id: 'ordinary-note', pitch: 60, startBeat: 0, durationBeats: 1, velocity: 80 };
+  melody.clips[0]!.notes = [note];
+  const notes = Array.from({ length: model.MAX_RUNTIME_EVENTS_PER_DENSITY_WINDOW }, (_, index) => ({
+    ...note, id: `comp-note-${index}`,
+  }));
+  project.midiTakeFolders.push({
+    id: 'dense-folder', trackId: melody.id, startBeat: 0, lengthBeats: 4,
+    takes: [{ id: 'empty', name: 'Empty', notes: [] }, { id: 'dense', name: 'Dense', notes }],
+    compSegments: [{ id: 'selection', takeId: 'empty', offsetBeats: 0, lengthBeats: 4 }],
+  });
+  const empty = accepted(project);
+  const denseProject = structuredClone(project);
+  denseProject.midiTakeFolders[0]!.compSegments[0]!.takeId = 'dense';
+  const dense = accepted(denseProject);
+  const expected = exportProjectToMidi(empty);
+  expect(() => buildScheduleEvents(dense)).toThrow(model.ScheduleEventLimitError);
+  expect(() => buildWavScheduleEvents(dense)).toThrow(model.ScheduleEventLimitError);
+  expect(() => buildNoSoundInput(dense, melody.id)).not.toThrow();
+  expect(() => evaluateExportChecklist(dense)).not.toThrow();
+  expect(exportProjectToMidi(dense)).toEqual(expected);
 });

@@ -218,6 +218,7 @@ test('production Chromium stays responsive at the 20,000-event live ceiling', as
   expect(preflightScheduleEventBudget(project, {
     limit: MAX_RUNTIME_SCHEDULE_EVENTS,
     projection: 'audible',
+    includeMidiComp: true,
     density: {
       windowBeats: RUNTIME_SCHEDULE_DENSITY_WINDOW_BEATS,
       maxEventsPerWindow: MAX_RUNTIME_EVENTS_PER_DENSITY_WINDOW,
@@ -267,6 +268,7 @@ test('short loops fail closed before recurrence can exceed live density', async 
   expect(preflightScheduleEventBudget(project, {
     limit: MAX_RUNTIME_SCHEDULE_EVENTS,
     projection: 'audible',
+    includeMidiComp: true,
     density: {
       windowBeats: RUNTIME_SCHEDULE_DENSITY_WINDOW_BEATS,
       maxEventsPerWindow: MAX_RUNTIME_EVENTS_PER_DENSITY_WINDOW,

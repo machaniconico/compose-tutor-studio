@@ -103,10 +103,11 @@ export function EditorArea() {
   const { engineState } = useTutorialBridge();
   const lessonStep = engineState?.status === 'inProgress' ? engineState.currentStep : null;
   const lessonTab = lessonStep ? requiredEditorTabTarget(lessonStep) : null;
+  const hasTakes = useStore(s => !!(s.project.midiTakeFolders?.length || s.project.audioTakeFolders?.length));
   const visibleTabs = isSimple
     ? TABS.filter(
         ({ view }) =>
-          SIMPLE_VIEWS.includes(view) || view === activeView || editorTabId(view) === lessonTab,
+          SIMPLE_VIEWS.includes(view) || (view === 'comping' && hasTakes) || view === activeView || editorTabId(view) === lessonTab,
       )
     : TABS;
   const tabOrder = visibleTabs.map(({ view }) => view);

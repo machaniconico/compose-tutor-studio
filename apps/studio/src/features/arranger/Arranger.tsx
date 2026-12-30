@@ -4,12 +4,14 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import type {
   AudioClip,
   AudioTakeFolder,
+  MidiTakeFolder,
   Clip,
   MusicalTimeIndex,
   Section,
   Track,
 } from '@cts/project-model';
 import {
+  isMidiTakeCandidate,
   addSection,
   barToBeatAt,
   beatToBarPosition,
@@ -22,7 +24,9 @@ import {
   unlinkClip,
   updateSection,
 } from '@cts/project-model';
-import { useStore } from '../../state/store';
+import { trackSelectionControlId } from '../tracklist/trackPresentation';
+import { addMidiClipToTakeFolder, groupMidiClipsIntoTakeFolder, midiBlockReason, staleMidiEdit } from '../../state/v16EditorActions';
+import { consumeMidiFocus, useStore } from '../../state/store';
 import {
   deleteSectionFromSong,
   duplicateSectionInSong,
@@ -233,7 +237,13 @@ export function Arranger() {
   const loopEndBeat = useStore((s) => s.transport.loopEndBeat);
   const applyProjectChange = useStore((s) => s.applyProjectChange);
   const selectedClipId = useStore((s) => s.editor.selectedClipId);
-  const selectedTakeFolderId = useStore((s) => s.editor.selectedTakeFolderId);
+  const selectedTakeFolderId = useStore(s => s.editor.selectedMidiTakeFolderId ?? s.editor.selectedTakeFolderId);
+  const request = useStore(s => s.editor.midiFocus);
+  useEffect(() => {
+    if (!request || request.folderId) return;
+    consumeMidiFocus(request, request.clipId ? clipButtonRefs.current.get(request.clipId)
+      : document.getElementById(trackSelectionControlId(request.trackId)));
+  }, [request]);
   const audioAssetIssues = useStore((s) => s.audioAssetIssues);
   const selectTrack = useStore((s) => s.selectTrack);
   const selectClip = useStore((s) => s.selectClip);
@@ -259,12 +269,13 @@ export function Arranger() {
       track.type !== 'master'
       && (
         track.clips.length > 0
+        || project.midiTakeFolders.some(f => f.trackId === track.id)
         || project.audioTakeFolders.some((folder) => folder.trackId === track.id)
       )
     ),
   );
   const selected = locateClip(project.tracks, selectedClipId);
-  const selectedTakeFolder = project.audioTakeFolders.find(
+  const selectedTakeFolder = [...project.midiTakeFolders, ...project.audioTakeFolders].find(
     (folder) => folder.id === selectedTakeFolderId,
   ) ?? null;
 
@@ -364,7 +375,7 @@ export function Arranger() {
 
   const selectArrangerTakeFolder = (
     track: Track,
-    folder: AudioTakeFolder,
+    folder: AudioTakeFolder | MidiTakeFolder,
     openEditor: boolean,
   ): void => {
     selectTrack(track.id);
@@ -572,6 +583,7 @@ export function Arranger() {
         ) : null}
       </div>
 
+      {request && <span role="status">{request.message}</span>}
       <div className="arranger__clip-area" aria-label="トラック別クリップ配置">
         <div className="arranger__clip-canvas" style={{ width: laneWidth + 96 }}>
           {positionBeat >= 0 && positionBeat <= project.lengthBeats ? (
@@ -581,14 +593,28 @@ export function Arranger() {
               style={{ left: 96 + positionBeat * ppb }}
             />
           ) : null}
-          {clipTracks.map((track) => (
-            <div className="arranger__row" key={track.id}>
+          {clipTracks.map((track) => {
+            const midi = project.midiTakeFolders.filter(f => f.trackId === track.id);
+            const rows = new Map<string, number>();
+            const ends: number[] = [];
+            // Overlapping takes and their source clips must all remain clickable.
+            if (track.type === 'instrument' || track.type === 'drum') {
+              for (const item of [...track.clips, ...midi].sort((a,b) => a.startBeat - b.startBeat)) {
+                const free = ends.findIndex(end => end <= item.startBeat);
+                const row = free < 0 ? ends.length : free;
+                ends[row] = item.startBeat + item.lengthBeats;
+                rows.set(item.id, row);
+              }
+            }
+            const height = ends.length > 1 ? ends.length * 36 : undefined;
+            return (
+            <div className="arranger__row" key={track.id} style={{ height }}>
               <span className="arranger__name" title={track.name}>
                 {track.name}
               </span>
               <div
                 className="arranger__lane"
-                style={{ width: laneWidth, flexBasis: laneWidth }}
+                style={{ width: laneWidth, flexBasis: laneWidth, height }}
                 role="group"
                 aria-label={`${track.name}のクリップ`}
               >
@@ -622,6 +648,7 @@ export function Arranger() {
                     }}
                     className={`arranger__clip${clip.type === 'audio' ? ' is-audio' : ''}${selectedClipId === clip.id ? ' is-selected' : ''}${clip.aliasOf ? ' is-linked' : ''}${hasAssetIssue ? ' has-asset-issue' : ''}`}
                     style={{
+                      ...(height && { top: rows.get(clip.id)! * 36 + 2, height: 32 }),
                       left: clip.startBeat * ppb,
                       width: clip.lengthBeats * ppb,
                     }}
@@ -652,6 +679,18 @@ export function Arranger() {
                   </button>
                   );
                 })}
+                {midi.map((folder, index) => (
+                  <button key={folder.id} type="button" data-take-folder-id={folder.id}
+                    className={`arranger__clip is-take-folder${selectedTakeFolderId === folder.id ? ' is-selected' : ''}`}
+                    style={{ left: folder.startBeat * ppb, width: folder.lengthBeats * ppb,
+                      ...(height && { top: rows.get(folder.id)! * 36 + 2, height: 32 }) }}
+                    aria-pressed={selectedTakeFolderId === folder.id}
+                    aria-label={`${track.name}、MIDIテイクフォルダ${index+1}、${folder.startBeat}拍から${folder.lengthBeats}拍分`}
+                    onClick={() => selectArrangerTakeFolder(track, folder, false)}
+                    onDoubleClick={() => selectArrangerTakeFolder(track, folder, true)}>
+                    {folder.takes.length}テイク · {conciseBeat(folder.startBeat)}〜{conciseBeat(folder.startBeat + folder.lengthBeats)}拍
+                  </button>
+                ))}
                 {project.audioTakeFolders
                   .filter((folder) => folder.trackId === track.id)
                   .map((folder, index) => {
@@ -689,7 +728,7 @@ export function Arranger() {
                   })}
               </div>
             </div>
-          ))}
+          );})}
         </div>
       </div>
 
@@ -907,6 +946,7 @@ function ClipEditor(props: {
           </button>
         ) : null}
       </div>
+      {(clip.type === 'midi' || clip.type === 'drum') && <MidiGrouping clip={clip} />}
       {!canDuplicate ? (
         <p className="arranger__timing-hint">
           右側に同じ長さの空きがありません。先に長さを短くするか、開始位置を移動してください。
@@ -1114,4 +1154,60 @@ function SectionEditor(props: {
       </div>
     </section>
   );
+}
+
+function MidiGrouping({ clip }: { clip: Clip }) {
+  const project = useStore(s => s.project);
+  const activation = useStore(s => s.saveState.activationId);
+  const blocked = useStore(midiBlockReason);
+  const [draft, setDraft] = useState<{ project: typeof project; activation: string; ids: string[] }>();
+  const [error, setError] = useState('');
+  const track = project.tracks.find(t => t.id === clip.trackId)!;
+  const matches = (item: Clip | MidiTakeFolder) =>
+    item.trackId === clip.trackId && item.startBeat === clip.startBeat && item.lengthBeats === clip.lengthBeats;
+  const folder = project.midiTakeFolders.find(matches);
+  const choices = track.clips.flatMap((item, index) => matches(item)
+    ? [{ item, number: index + 1, eligible: isMidiTakeCandidate(track, item, clip) }] : []);
+  const eligible = choices.filter(c => c.eligible);
+  const valid = eligible.some(c => c.item.id === clip.id);
+  const stale = draft && (draft.project !== project || draft.activation !== activation);
+  const ids = eligible.filter(c => draft?.ids.includes(c.item.id)).map(c => c.item.id);
+  const trigger = useRef<HTMLButtonElement>(null);
+  function close() {
+    setDraft(undefined);
+    setError('');
+    trigger.current?.focus();
+  }
+  return <div className="midi-group" onKeyDown={event => {
+    event.stopPropagation();
+    if (event.key === 'Escape') close();
+  }}>
+    <button ref={trigger} disabled={!!blocked || (folder && !valid)} aria-expanded={!!draft}
+      onClick={() => {
+        if (folder) {
+          const result = addMidiClipToTakeFolder({ folderId: folder.id, clipId: clip.id }, { project, activation });
+          if (!result.ok) setError(result.message);
+        } else if (draft) close();
+        else setDraft({ project, activation, ids: [clip.id] });
+      }}>{folder ? 'テイクに追加' : 'テイクにまとめる'}</button>
+    {blocked && <span role="status">{blocked}</span>}
+    {draft && <>
+      <p>同じ位置と長さのクリップ {choices.length}件 · 使用可能 {eligible.length}件 · 選択 {ids.length}件</p>
+      {choices.map(({ item, number, eligible: allowed }) => <label key={item.id}>
+        <input type="checkbox" checked={draft.ids.includes(item.id)} disabled={!allowed || item === clip || stale}
+          onChange={e => setDraft({ ...draft, ids: e.target.checked ? [...ids, item.id] : ids.filter(id => id !== item.id) })} />
+        クリップ{number}（{item.notes?.length ?? item.drumEvents?.length ?? 0}音）
+        {item === clip && '最初に使う'}{!allowed && '・取り込めません'}
+      </label>)}
+      {eligible.length < 2 && <p>同じトラックで開始位置と長さをそろえたクリップが2件必要です。</p>}
+      <button disabled={!!blocked || stale || !valid || ids.length < 2} onClick={() => {
+        const result = groupMidiClipsIntoTakeFolder({ clipIds: ids, preferredClipId: clip.id }, draft);
+        if (!result.ok) setError(result.message);
+      }}>選んだクリップをまとめる</button>
+      <button onClick={close}>キャンセル</button>
+    </>}
+    {((draft && eligible.length < choices.length) || !valid) &&
+      <p>ループ、連動コピーとその元、個別の音量などの変化、ドラム独自のゆらぎ、範囲をはみ出す音があるクリップは使えません。</p>}
+    {(stale || error) && <p role="alert">{stale ? staleMidiEdit : error}</p>}
+  </div>;
 }

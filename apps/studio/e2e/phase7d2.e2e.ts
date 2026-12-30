@@ -1,0 +1,145 @@
+import { createEmptyProject, createMidiClip } from '@cts/project-model';
+import { expect, test, type Locator, type Page } from '@playwright/test';
+
+function fixture() {
+  const p = createEmptyProject({ lengthBars: 1, bpm: 120, title: 'テイクの保存確認' });
+  const track = p.tracks[2]!;
+  track.clips[0]!.notes = [{ id: 'held', pitch: 64, startBeat: 0, durationBeats: 4, velocity: 96 }];
+  track.clips.push(createMidiClip(track.id, 0, 4), createMidiClip(track.id, 0, 4));
+  return Buffer.from(JSON.stringify(p));
+}
+
+async function drag(page: Page, lane: Locator, from: number, to: number, cancel = false) {
+  await lane.scrollIntoViewIfNeeded();
+  const box = (await lane.boundingBox())!;
+  const y = box.y + box.height / 2;
+  await page.mouse.move(box.x + box.width * from, y);
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width * to, y, { steps: 6 });
+  if (cancel) await page.keyboard.press('Escape');
+  await page.mouse.up();
+}
+
+test('U1–U3 and A2 MIDI takes at 1024×640, persisted arrangement and downloaded PCM', async ({ page }) => {
+  page.setDefaultTimeout(10000);
+  await page.setViewportSize({ width: 1024, height: 640 });
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.goto('/');
+  const button = (name: string) => page.getByRole('button', { name, exact: true });
+  const enter = (name: string) => button(name).press('Enter');
+  const arrange = () => page.getByRole('tab', { name: 'アレンジ', exact: true }).press('Enter');
+  const menu = page.getByRole('dialog', { name: '書き出し / 読み込み' });
+  const rows = page.locator('.midi-comp__list button');
+  const finish = page.getByRole('group', { name: '仕上がり', exact: true });
+  const clips = page.getByRole('button', { name: /^Melody、クリップ/ });
+  const folder = page.getByRole('button', { name: /^Melody、MIDIテイクフォルダ/ });
+  await enter('あとで');
+  await enter('書き出し');
+  await menu.locator('input[accept*=".json"]').setInputFiles({
+    name: 'takes.ctsproj.json', mimeType: 'application/json', buffer: fixture(),
+  });
+  await expect(menu).toBeHidden();
+  await arrange();
+  await clips.first().press('Enter');
+  await enter('テイクにまとめる');
+  await page.getByRole('checkbox', { name: /クリップ2/ }).press('Space');
+  await enter('選んだクリップをまとめる');
+  await expect(finish).toBeFocused();
+  await expect(rows).toHaveCount(2);
+  expect(await page.locator('.midi-comp').evaluate(e => e.scrollWidth <= e.clientWidth)).toBe(true);
+  await enter('元に戻す');
+  await expect(clips.first()).toBeFocused();
+  await enter('やり直す');
+  await expect(finish).toBeFocused();
+  await arrange();
+  await clips.click();
+  await button('テイクに追加').click();
+  await expect(rows.nth(2)).toBeFocused();
+  await enter('このテイクを全部使う');
+  await expect(finish).toContainText('テイク 3');
+  await enter('元に戻す');
+  await expect(finish).toContainText('テイク 1');
+  await rows.nth(2).press('ArrowUp');
+  await expect(rows.nth(1)).toBeFocused();
+  expect(await rows.nth(1).evaluate(e => e.matches(':focus-visible'))).toBe(true);
+  const start = page.getByLabel('開始（拍）', { exact: true });
+  const end = page.getByLabel('終了（拍）', { exact: true });
+  await start.fill('1');
+  await end.fill('3');
+  await end.press('Enter');
+  await expect(finish).toContainText('1〜3拍');
+  const pos = page.getByLabel('切り替え位置（拍）');
+  await pos.press('ArrowUp');
+  await pos.press('Enter');
+  await expect(finish).toContainText('1.25〜3拍');
+  await enter('元に戻す');
+  await expect(finish).toContainText('1〜3拍');
+  await expect(page.locator('#project-save-status')).toContainText('保存済み');
+  async function wav() {
+    await enter('書き出し');
+    await expect(menu).toContainText('テイクの仕上がりをMIDIに入れるには');
+    const pending = page.waitForEvent('download');
+    await menu.getByRole('button', { name: 'WAVエクスポート', exact: true }).click();
+    const chunks: Buffer[] = [];
+    for await (const chunk of await (await pending).createReadStream()) chunks.push(Buffer.from(chunk));
+    await menu.getByRole('button', { name: '閉じる', exact: true }).click();
+    return Buffer.concat(chunks);
+  }
+  const audio = await wav();
+  expect(audio.toString('ascii',0,4)).toBe('RIFF');
+  const rate = audio.readUInt32LE(28);
+  const data = audio.indexOf('data') + 8;
+  const peak = (at: number) => {
+    let max = 0;
+    for (let i = 0; i < rate/10; i+=2) max = Math.max(max, Math.abs(audio.readInt16LE(data + Math.round(rate*at) + i)));
+    return max;
+  };
+  expect(peak(.2)).toBeGreaterThan(100);
+  expect(peak(1.3)).toBeLessThan(5);
+  expect(peak(1.7)).toBeGreaterThan(100);
+  await page.reload();
+  await enter('☰ プロジェクト');
+  await page.getByRole('tab', { name: '新規プロジェクト' }).click();
+  await page.locator('.template-card--blank').click();
+  await expect(page.getByRole('dialog', { name: 'プロジェクト', exact: true })).toBeHidden();
+  await enter('☰ プロジェクト');
+  await page.getByRole('tab', { name: '保存済み', exact: true }).click();
+  await page.locator('.saved-item__main').filter({ hasText: 'テイクの保存確認' }).click();
+  await arrange();
+  await folder.press('Enter');
+  await enter('テイク編集を開く');
+  await expect(finish).toContainText('1〜3拍');
+  expect((await wav()).subarray(data).equals(audio.subarray(data))).toBe(true);
+  const lane = rows.first().locator('.take-comp__take-lane');
+  await drag(page, lane, .5, .25, true);
+  await expect(finish).toContainText('1〜3拍');
+  await drag(page, lane, .5, .25);
+  await expect(finish).toContainText('2〜3拍');
+  await drag(page, finish.locator('.take-comp__row-track'), .5, .375);
+  await expect(finish).toContainText('1.5〜3拍');
+  await enter('元に戻す');
+  await expect(finish).toContainText('2〜3拍');
+  await enter('元に戻す');
+  await expect(finish).toContainText('1〜3拍');
+  await button('テイクを複製').click();
+  await expect(rows.nth(3)).toBeFocused();
+  await button('使っていないテイクを削除').click();
+  await expect(rows.nth(2)).toBeFocused();
+  await enter('通常のクリップに戻す');
+  await expect(button('キャンセル')).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(button('通常のクリップに戻す')).toBeFocused();
+  await enter('通常のクリップに戻す');
+  await enter('クリップに戻す');
+  await expect(clips.first()).toBeFocused();
+  await enter('元に戻す');
+  await expect(rows.nth(2)).toBeFocused();
+  await enter('やり直す');
+  await expect(clips.first()).toBeFocused();
+  await enter('元に戻す');
+  await enter('テイクフォルダを削除');
+  await enter('すべて削除する');
+  await expect(button('Melody トラックを選択')).toBeFocused();
+  await enter('元に戻す');
+  await expect(rows).toHaveCount(3);
+});

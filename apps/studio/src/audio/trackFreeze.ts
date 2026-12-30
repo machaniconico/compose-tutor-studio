@@ -1,5 +1,5 @@
 import { dynamicCutoff, layerSignature } from './automation';
-import { playbackClips } from './playbackClips';
+import { compPlayback, playbackClips } from './playbackClips';
 import { sha256Hex } from './audioAssetResolver';
 import { isPlaybackTarget } from '@cts/project-model';
 import type { Project } from '@cts/project-model';
@@ -27,8 +27,11 @@ export function computeTrackFreezeKey(project: Project, trackId: string): string
   const trackAutomation = project.automationLanes.filter(
     (lane) => isPlaybackTarget(lane.target) && lane.target.trackId === trackId,
   );
+  const comp = compPlayback(project, trackId);
+  if (comp === null) return null;
   const expressionMaps = project.expressionMaps.filter(m => m.trackId === trackId);
   return JSON.stringify({
+    ...(comp && { comp }),
     ...(expressionMaps.length && { expressionMaps }),
     trackId: track.id,
     type: track.type,

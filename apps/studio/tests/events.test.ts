@@ -3,7 +3,9 @@ import {
   CURRENT_SCHEMA_VERSION,
   MAX_RUNTIME_EVENTS_PER_DENSITY_WINDOW,
   MAX_RUNTIME_SCHEDULE_EVENTS,
+  PPQ,
   ScheduleEventLimitError,
+  assertScheduleEventBudget,
   decodeProject,
   type ChordEvent,
   type Clip,
@@ -202,6 +204,116 @@ describe('buildScheduleEvents', () => {
         durationBeats: 1.5,
         velocity: 80,
       },
+    ]);
+  });
+
+  it.each([0, 60])('excludes chord notes at the exclusive range end with swing %s', (swing) => {
+    const track = instrumentTrack('chords-track', 'softPad', {
+      id: 'chords-clip', trackId: 'chords-track', type: 'midi',
+      startBeat: 0, lengthBeats: 4, loop: false, notes: [],
+    });
+    track.role = 'learning.chords';
+    const source = project([track]);
+    source.swing = swing;
+    source.chordTrack = [{
+      id: 'c-major', startBeat: 1, durationBeats: 1, symbol: 'C',
+      root: 'C', quality: 'major', notes: [0, 4, 7],
+    }];
+    const exportRange = { endTick: PPQ };
+
+    expect(assertScheduleEventBudget(source, { limit: 3, projection: 'audible', exportRange })).toBe(0);
+    expect(buildScheduleEvents(source, { exportRange })).toEqual([]);
+    expect(buildScheduleEvents(source, { exportRange: { endTick: PPQ + 1 } })).toHaveLength(3);
+  });
+
+  it.each(['clip', 'comp'])('keeps the swing overlap cut at the range end for a MIDI %s', (kind) => {
+    const notes = [
+      { id: 'first', pitch: 60, startBeat: 0.25, durationBeats: 0.75, velocity: 100 },
+      { id: 'successor', pitch: 60, startBeat: 1, durationBeats: 1, velocity: 100 },
+    ];
+    const track = instrumentTrack('mel', 'softPad', {
+      id: 'notes', trackId: 'mel', type: 'midi',
+      startBeat: 0, lengthBeats: 4, loop: false, notes,
+    });
+    const source = project([track]);
+    source.swing = 60;
+    if (kind === 'comp') {
+      track.clips = [];
+      source.midiTakeFolders = [{
+        id: 'folder', trackId: track.id, startBeat: 0, lengthBeats: 4,
+        takes: [{ id: 'take', name: 'Take', notes }],
+        compSegments: [{ id: 'segment', takeId: 'take', offsetBeats: 0, lengthBeats: 4 }],
+      }];
+    }
+
+    const exportRange = { startTick: 0, endTick: PPQ };
+    const full = buildScheduleEvents(source);
+    expect(full).toMatchObject([
+      { beat: 0.4, payload: { durationBeats: 0.6 } },
+      { beat: 1, payload: { durationBeats: 1 } },
+    ]);
+    expect(buildScheduleEvents(source, { exportRange })).toEqual(full.slice(0, 1));
+  });
+
+  it.each([
+    { kind: 'clip', resolved: false, swing: 0, stepIndex: 4, rawBeat: 1, endBeat: 1 },
+    { kind: 'comp', resolved: false, swing: 0, stepIndex: 4, rawBeat: 1, endBeat: 1 },
+    { kind: 'clip', resolved: true, swing: 0, stepIndex: 4, rawBeat: 1, endBeat: 1 },
+    { kind: 'comp', resolved: true, swing: 0, stepIndex: 4, rawBeat: 1, endBeat: 1 },
+    { kind: 'clip', resolved: true, swing: 60, stepIndex: 3, rawBeat: 0.75, endBeat: 0.9 },
+    { kind: 'comp', resolved: true, swing: 60, stepIndex: 3, rawBeat: 0.75, endBeat: 0.9 },
+  ])('excludes a drum $kind hit at the range end $endBeat (resolved=$resolved, swing=$swing)', ({
+    kind, resolved, swing, stepIndex, rawBeat, endBeat,
+  }) => {
+    const hit = { id: 'kick', lane: 'kick' as const, velocity: 100 };
+    const track = drumTrack('dr', {
+      id: 'drums', trackId: 'dr', type: 'drum', startBeat: 0, lengthBeats: 4,
+      loop: false, stepsPerBar: 16, drumEvents: [{ ...hit, stepIndex }],
+    });
+    const source = project([track]);
+    source.hiHatChoke = resolved;
+    source.swing = swing;
+    if (kind === 'comp') {
+      track.clips = [];
+      source.midiTakeFolders = [{
+        id: 'folder', trackId: track.id, startBeat: 0, lengthBeats: 4,
+        takes: [{ id: 'take', name: 'Take', drumEvents: [{ ...hit, beat: rawBeat }] }],
+        compSegments: [{ id: 'segment', takeId: 'take', offsetBeats: 0, lengthBeats: 4 }],
+      }];
+    }
+
+    const exportRange = { startTick: 0, endTick: endBeat * PPQ };
+    const budget = { limit: 1, projection: 'audible', includeMidiComp: true } as const;
+    expect(assertScheduleEventBudget(source, budget)).toBe(1);
+    expect(assertScheduleEventBudget(source, { ...budget, exportRange })).toBe(0);
+    const full = buildScheduleEvents(source);
+    expect(full).toMatchObject([{ beat: endBeat, payload: { kind: 'drum', lane: 'kick' } }]);
+    expect(buildScheduleEvents(source, { exportRange })).toEqual([]);
+    const extendedRange = { endTick: exportRange.endTick + 1 };
+    expect(assertScheduleEventBudget(source, { ...budget, exportRange: extendedRange })).toBe(1);
+    expect(buildScheduleEvents(source, { exportRange: extendedRange })).toEqual(full);
+  });
+
+  it.each([false, true])('drops drum hits swung exactly to the clip end in a range (resolved=%s)', (resolved) => {
+    const clip: Clip = {
+      id: 'drums', trackId: 'dr', type: 'drum', startBeat: 0, lengthBeats: 0.375,
+      loop: false, stepsPerBar: 16,
+      drumGroove: { seed: 1, swing: 1, probability: 1, humanizeVelocity: 0 },
+      drumEvents: [
+        { id: 'straight', lane: 'kick', velocity: 100, stepIndex: 0, probability: 0 },
+        { id: 'swung', lane: 'snare', velocity: 100, stepIndex: 1 },
+      ],
+    };
+    const source = project([drumTrack('dr', clip)]);
+    source.hiHatChoke = resolved;
+    const budget = { limit: 2, projection: 'audible', includeMidiComp: true } as const;
+    const exportRange = { endTick: PPQ };
+
+    expect(assertScheduleEventBudget(source, budget)).toBe(2);
+    expect(buildScheduleEvents(source)).toHaveLength(resolved ? 1 : 2);
+    expect(assertScheduleEventBudget(source, { ...budget, exportRange })).toBe(1);
+    expect(buildScheduleEvents(source, { exportRange })).toMatchObject([
+      { beat: 0, payload: { eventId: 'straight', probability: 0 } },
     ]);
   });
 
@@ -748,16 +860,33 @@ it('A1 applies expression after sustain and swing, respecting cuts, repeats, lin
   expect(notes()[0]!.midiExpression?.pitchBendCurve).toEqual([{ offsetBeats: 0.125, cents: -150 }]);
 });
 
-it('A1 does not ramp a shortened note toward a bend beyond its original end', () => {
+it.each([1, 0.5])('A1 excludes a bend just beyond the original end (gate ratio %s)', gateRatio => {
   const clip: Clip = {
     id: 'c', trackId: 't', type: 'midi', startBeat: 0, lengthBeats: 4, loop: false,
     notes: [{ id: 'n', pitch: 60, startBeat: 0, durationBeats: 1, velocity: 100, articulationId: 'a' }],
-    controlPoints: [{ id: 'late', beat: 2, control: 'pitchBend', value: 1 }],
+    controlPoints: [{ id: 'late', beat: 1 + 5e-10, control: 'pitchBend', value: 1 }],
   };
   const p = project([instrumentTrack('t', 'softPad', clip)]);
   p.expressionMaps.push({ id: 'map', trackId: 't', name: 'map',
-    articulations: [{ id: 'a', name: 'short', shortName: 's', gateRatio: 0.5 }] });
+    articulations: [{ id: 'a', name: 'short', shortName: 's', gateRatio }] });
   const note = buildScheduleEvents(p)[0]!.payload as NoteScheduleEvent;
-  expect(note.performance?.durationBeats).toBe(0.5);
+  expect(note.performance?.durationBeats).toBe(gateRatio);
   expect(note.midiExpression?.pitchBendCurve).toBeUndefined();
+});
+
+it('A1 emits same-beat pitch bends in MIDI control evaluation order', () => {
+  const clip: Clip = {
+    id: 'c', trackId: 't', type: 'midi', startBeat: 0, lengthBeats: 4, loop: false,
+    notes: [{ id: 'n', pitch: 60, startBeat: 0, durationBeats: 2, velocity: 100 }],
+    controlPoints: [
+      { id: 'z', beat: 1.5, control: 'pitchBend', value: 1 },
+      { id: 'a', beat: 1.5, control: 'pitchBend', value: -1 },
+    ],
+  };
+  const p = project([instrumentTrack('t', 'softPad', clip)]);
+  const note = buildScheduleEvents(p)[0]!.payload as NoteScheduleEvent;
+  expect(note.midiExpression?.pitchBendCurve).toEqual([
+    { offsetBeats: 1.5, cents: -200 },
+    { offsetBeats: 1.5, cents: 200 },
+  ]);
 });

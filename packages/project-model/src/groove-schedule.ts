@@ -13,6 +13,7 @@ import {
   type DrumScheduleOccurrence,
 } from './drum-schedule';
 import { applyHiHatChoke, MAX_SWING_PERCENT, swingBeat } from './groove';
+import { MIN_EVENT_DURATION_BEATS } from './limits';
 import { beatTick, PPQ } from './ticks';
 import type { DrumLane, Project } from './types';
 
@@ -123,6 +124,15 @@ export function cutSwingOverlaps(
     }
   }
   return result;
+}
+
+/** Articulations can extend a gate up to its available span, or up to a swing cut. */
+export function resolveArticulationGate(
+  gate: number, ratio: number, beforeSwingCut: number, available: number,
+): number {
+  if (ratio === 1) return gate;
+  const limit = gate < beforeSwingCut ? gate : available;
+  return Math.max(0, Math.min(limit, Math.max(MIN_EVENT_DURATION_BEATS, gate * ratio)));
 }
 
 /**

@@ -217,6 +217,8 @@ export type EditorState = {
   selectedTrackId: string | null;
   selectedClipId: string | null;
   selectedTakeFolderId: string | null;
+  selectedMidiTakeFolderId?: string | null;
+  midiFocus?: MidiFocus & { message: string };
   selectedChordId: string | null;
   selectedNoteIds: string[];
   scaleSnap: boolean;
@@ -937,6 +939,14 @@ function layersChanged(a: Project, b: Project) {
  */
 export function hasPlaybackTopologyChanged(current: Project, next: Project): boolean {
   if (current === next) return false;
+  if (current.midiTakeFolders !== next.midiTakeFolders && (
+    current.midiTakeFolders.length !== next.midiTakeFolders.length ||
+    current.midiTakeFolders.some((folder, i) => {
+      const other = next.midiTakeFolders[i];
+      return !other || folder.id !== other.id || folder.trackId !== other.trackId ||
+        folder.startBeat !== other.startBeat || folder.lengthBeats !== other.lengthBeats;
+    })
+  )) return true;
   if (hasActiveSidechainChanged(current, next) || triggerContentChanged(current, next)) return true;
   if (current.swing !== next.swing || current.hiHatChoke !== next.hiHatChoke) return true;
   if (!musicalTimelineTopologyEqual(current, next)) return true;
@@ -1030,6 +1040,7 @@ function makeEditor(project: Project): EditorState {
     selectedTrackId: firstTrack ? firstTrack.id : null,
     selectedClipId: firstClip ? firstClip.id : null,
     selectedTakeFolderId: null,
+    selectedMidiTakeFolderId: null,
     selectedChordId: null,
     selectedNoteIds: [],
     scaleSnap: false,
@@ -1057,6 +1068,52 @@ function hasAuditionableAudioWarp(project: Project, clipId: string | null): bool
 }
 
 /** Drop UI selections that no longer exist in a restored or edited project. */
+export type MidiFocus = { trackId: string; folderId?: string; takeId?: string; clipId?: string };
+type MidiHistory = { activation: string; source: object; before: MidiFocus; after: MidiFocus };
+// Tokens avoid retaining earlier projects beyond the history cap.
+const snapshotTokens = new WeakMap<Project, object>();
+const midiHistory = new WeakMap<object, MidiHistory>();
+function snapshotToken(p: Project) {
+  const token = snapshotTokens.get(p) ?? {};
+  snapshotTokens.set(p, token);
+  return token;
+}
+
+function focusedEditor(editor: EditorState, target: MidiFocus, message: string): EditorState {
+  return {
+    ...editor, activeView: target.folderId ? 'comping' : 'arranger',
+    selectedTrackId: target.trackId, selectedClipId: target.clipId ?? null,
+    selectedTakeFolderId: null, selectedMidiTakeFolderId: target.folderId ?? null,
+    selectedNoteIds: [], automationKey: undefined, midiFocus: { ...target, message },
+  };
+}
+
+export function rememberMidiEdit(source: Project, before: MidiFocus, after: MidiFocus, message: string) {
+  const state = useStore.getState();
+  midiHistory.set(snapshotToken(state.project), {
+    source: snapshotToken(source), activation: state.saveState.activationId, before, after,
+  });
+  useStore.setState({ editor: focusedEditor(state.editor, after, message) });
+}
+
+const consumedFocus = new WeakSet<MidiFocus>();
+export function consumeMidiFocus(request: MidiFocus, element?: HTMLElement | null) {
+  if (!element?.isConnected || element.matches(':disabled') || consumedFocus.has(request)
+    || useStore.getState().editor.midiFocus !== request) return;
+  element.focus();
+  if (element === document.activeElement) consumedFocus.add(request);
+}
+
+function historyEditor(state: StoreState, snapshot: Project, restored: Project, undo: boolean) {
+  const from = snapshotToken(state.project);
+  const to = snapshotToken(snapshot);
+  snapshotTokens.set(restored, to);
+  const entry = midiHistory.get(undo ? from : to);
+  const editor = reconcileEditorSelection(state.editor, restored);
+  if (!entry || entry.activation !== state.saveState.activationId || entry.source !== (undo ? to : from)) return editor;
+  return focusedEditor(editor, undo ? entry.before : entry.after, undo ? '元に戻しました。' : 'やり直しました。');
+}
+
 function reconcileEditorSelection(
   editor: EditorState,
   project: Project,
@@ -1085,10 +1142,11 @@ function reconcileEditorSelection(
   )
     ? editor.selectedChordId
     : null;
+  const midiFolder = project.midiTakeFolders.find(f => f.id === editor.selectedMidiTakeFolderId);
   const selectedTakeFolder = project.audioTakeFolders.find(
     (folder) => folder.id === editor.selectedTakeFolderId,
   ) ?? (
-    editor.activeView === 'comping'
+    editor.activeView === 'comping' && !midiFolder && !selectedClip
       ? project.audioTakeFolders.find(
           (folder) => folder.trackId === selectedTrackId,
         ) ?? project.audioTakeFolders[0]
@@ -1102,6 +1160,8 @@ function reconcileEditorSelection(
       .some(t => automationTargetKey(t) === editor.automationKey) ? editor.automationKey : undefined,
     selectedClipId: selectedClip?.id ?? null,
     selectedTakeFolderId: selectedTakeFolder?.id ?? null,
+    selectedMidiTakeFolderId: midiFolder?.id ?? null,
+    midiFocus: undefined,
     selectedChordId,
     selectedNoteIds: located
       ? editor.selectedNoteIds.filter((id) => noteIds.has(id))
@@ -3521,17 +3581,19 @@ export function createStudioStore(
       editor: {
         ...state.editor,
         selectedClipId: clipId,
-        ...(clipId !== null ? { selectedTakeFolderId: null } : {}),
+        midiFocus: undefined,
+        ...(clipId !== null ? { selectedTakeFolderId: null, selectedMidiTakeFolderId: null } : {}),
       },
     })),
     selectTakeFolder: (folderId) => set((state) => {
-      const folder = folderId === null
-        ? undefined
-        : state.project.audioTakeFolders.find((candidate) => candidate.id === folderId);
+      const midi = state.project.midiTakeFolders.find(f => f.id === folderId);
+      const folder = midi ?? state.project.audioTakeFolders.find(f => f.id === folderId);
       return {
         editor: {
           ...state.editor,
-          selectedTakeFolderId: folder?.id ?? null,
+          selectedTakeFolderId: midi ? null : folder?.id ?? null,
+          selectedMidiTakeFolderId: midi?.id ?? null,
+          midiFocus: undefined,
           ...(folder !== undefined
             ? { selectedTrackId: folder.trackId, selectedClipId: null, automationKey: undefined }
             : {}),
@@ -4262,7 +4324,7 @@ export function createStudioStore(
         trackFolders: reconcileFoldersAfterEdit(state.trackFolders, restored),
         past: past.slice(0, -1),
         future: [project, ...future].slice(0, HISTORY_CAP),
-        editor: reconcileEditorSelection(state.editor, restored),
+        editor: historyEditor(state, previous, restored, true),
         armedAudioTrackId: reconcileArmedAudioTrackId(state.armedAudioTrackId, restored),
         audioWarpAuditionClipId: hasAuditionableAudioWarp(
           restored,
@@ -4293,7 +4355,7 @@ export function createStudioStore(
         trackFolders: reconcileFoldersAfterEdit(state.trackFolders, restored),
         past: [...past, project].slice(-HISTORY_CAP),
         future: future.slice(1),
-        editor: reconcileEditorSelection(state.editor, restored),
+        editor: historyEditor(state, next, restored, false),
         armedAudioTrackId: reconcileArmedAudioTrackId(state.armedAudioTrackId, restored),
         audioWarpAuditionClipId: hasAuditionableAudioWarp(
           restored,

@@ -1,5 +1,7 @@
-import type { AudioRouting, Track, VcaGroup } from '@cts/project-model';
+import { clampVolume, resolveVcaByTrack, type AudioRouting, type Track, type VcaGroup } from '@cts/project-model';
 import { effectConfigSignature } from './effects';
+
+export { clampVolume, resolveVcaByTrack } from '@cts/project-model';
 
 export const MIX_RAMP_SECONDS = 0.01;
 
@@ -14,12 +16,6 @@ export type ResolvedTrackMix = Readonly<{
   gain: number;
   pan: number;
 }>;
-
-export function resolveVcaByTrack(groups: readonly VcaGroup[]): ReadonlyMap<string, VcaGroup> {
-  const map = new Map<string, VcaGroup>();
-  for (const group of groups) for (const id of group.memberTrackIds) map.set(id, group);
-  return map;
-}
 
 /** Whether an existing live graph needs a mixer/effect update. */
 export function hasLiveMixChanged(
@@ -73,12 +69,6 @@ export function hasLiveRoutingMixChanged(
       send.enabled !== candidate.enabled
     );
   });
-}
-
-/** Clamp a linear gain into the project-model range, failing silent on corruption. */
-export function clampVolume(volume: unknown): number {
-  if (typeof volume !== 'number' || !Number.isFinite(volume)) return 0;
-  return Math.min(2, Math.max(0, volume));
 }
 
 /** Clamp a stereo pan into the project-model range, centring corrupt values. */

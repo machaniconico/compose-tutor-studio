@@ -3,7 +3,10 @@ import {
   MAX_PERSISTED_EFFECTIVE_SCHEDULE_EVENTS,
   MAX_RUNTIME_EVENTS_PER_DENSITY_WINDOW,
   MAX_RUNTIME_SCHEDULE_EVENTS,
+  PPQ,
+  RUNTIME_SCHEDULE_EVENT_BUDGET,
   ScheduleEventLimitError,
+  WAV_SCHEDULE_EVENT_BUDGET,
   assertScheduleEventBudget,
   createEmptyProject,
   preflightScheduleEventBudget,
@@ -60,6 +63,57 @@ function drumDensityProject(variableSignature: boolean) {
 }
 
 describe('effective schedule-event preflight', () => {
+  it.each([false, true])('counts drum hits before the exclusive range end after clip swing (resolved=%s)', (resolved) => {
+    const project = drumDensityProject(true);
+    project.hiHatChoke = resolved;
+    const clip = project.tracks.find(track => track.type === 'drum')!.clips[0]!;
+    clip.drumGroove = { swing: 1, probability: 1, humanizeVelocity: 0, seed: 1 };
+    // In 3/4, step 19 starts at 4.5625 and swing moves it to 4.65625 (tick 2235).
+    const options = { limit: 1, projection: 'audible' } as const;
+    expect(preflightScheduleEventBudget(project, { ...options, exportRange: { endTick: 2235 } }))
+      .toEqual({ ok: true, eventCount: 1, limit: 1 });
+    expect(preflightScheduleEventBudget(project, { ...options, exportRange: { endTick: 2236 } }))
+      .toMatchObject({ ok: false, reason: 'total', observed: 2 });
+    expect(preflightScheduleEventBudget(project, options))
+      .toMatchObject({ ok: false, reason: 'total', observed: 2 });
+  });
+
+  it('counts linked loop occurrences at each placement before the exclusive range end', () => {
+    const project = linkedNoteProject(1, 2);
+    const [source, alias] = project.tracks.find(track => track.name === 'Melody')!.clips;
+    source!.loop = alias!.loop = true;
+    alias!.startBeat = 1.5;
+    expect(preflightScheduleEventBudget(project, {
+      limit: 4, projection: 'audible', exportRange: { endTick: 1200 },
+    })).toEqual({ ok: true, eventCount: 4, limit: 4 });
+  });
+
+  it('counts sustained loop repeats using the linked instance length for audible totals', () => {
+    const project = linkedNoteProject(1, 2);
+    project.lengthBeats = 8;
+    const [source, alias] = project.tracks.find(track => track.name === 'Melody')!.clips;
+    source!.controlPoints = [{ id: 'held-pedal', control: 'sustain', beat: 0, value: 1 }];
+    alias!.loop = true;
+    alias!.lengthBeats = 6;
+
+    const options = { limit: 2, projection: 'audible', includeMidiComp: true } as const;
+    expect(assertScheduleEventBudget(project, options)).toBe(2);
+    expect(assertScheduleEventBudget(project, { ...options, exportRange: { endTick: 5 * PPQ } })).toBe(2);
+    expect(assertScheduleEventBudget(project, { ...options, limit: 7, includeMidiComp: false })).toBe(7);
+    expect(assertScheduleEventBudget(project, { ...options, projection: 'resolved-stored' })).toBe(2);
+  });
+
+  it('applies pedal sustain to ranged loop repeats only when MIDI comping is enabled', () => {
+    const project = linkedNoteProject(1, 1);
+    const clip = project.tracks.find(track => track.name === 'Melody')!.clips[0]!;
+    clip.loop = true;
+    clip.controlPoints = [{ id: 'held-pedal', control: 'sustain', beat: 0, value: 1 }];
+    const options = { limit: 4, projection: 'audible', exportRange: { endTick: 4 * PPQ } } as const;
+
+    expect(assertScheduleEventBudget(project, { ...options, includeMidiComp: false })).toBe(4);
+    expect(assertScheduleEventBudget(project, { ...options, includeMidiComp: true })).toBe(1);
+  });
+
   it('uses each local drum-bar signature for density projection', () => {
     const options = {
       limit: 10,
@@ -318,4 +372,152 @@ describe('effective schedule-event preflight', () => {
     })).toMatchObject({ ok: false, observed: 200_001 });
     expect(validateProject(project).ok).toBe(false);
   });
+});
+
+function compBudget(count: number, spacing = 0) {
+  const p = createEmptyProject({ lengthBars:64, clock });
+  const notes = Array.from({length:count},(_,i) => ({
+    id:'picked'+i, pitch:60, startBeat:i*spacing, velocity:80, durationBeats:0.01,
+  }));
+  const unused: NoteEvent[] = [];
+  p.midiTakeFolders.push({id:'folder',trackId:p.tracks[1]!.id,startBeat:0,lengthBeats:256,
+    takes:[{id:'a',name:'A',notes},{id:'b',name:'B',notes:unused}],
+    compSegments:[{id:'all',takeId:'a',offsetBeats:0,lengthBeats:256}]});
+  return {p,notes,unused};
+}
+
+const audioBudget = { ...RUNTIME_SCHEDULE_EVENT_BUDGET, includeMidiComp: true } as const;
+
+it.each([
+  { name: 'whole-song', exportRange: undefined },
+  { name: 'ranged', exportRange: { endTick: 3.5 * PPQ } },
+])('B1 counts a pedal-extended loop repeat against $name WAV density', ({ exportRange }) => {
+  const { p, notes } = compBudget(MAX_RUNTIME_EVENTS_PER_DENSITY_WINDOW);
+  p.lengthBeats = 4;
+  const folder = p.midiTakeFolders[0]!;
+  folder.lengthBeats = folder.compSegments[0]!.lengthBeats = 4;
+  for (const note of notes) note.startBeat = 3;
+
+  const loop = p.tracks[2]!.clips[0]!;
+  loop.lengthBeats = 4;
+  loop.loop = true;
+  loop.notes = [{ id: 'loop-note', pitch: 64, startBeat: 0, durationBeats: 2, velocity: 80 }];
+  loop.controlPoints = [
+    { id: 'pedal-on', control: 'sustain', beat: 0, value: 1 },
+    { id: 'pedal-off', control: 'sustain', beat: 3, value: 0 },
+  ];
+
+  expect(preflightScheduleEventBudget(p, { ...WAV_SCHEDULE_EVENT_BUDGET, exportRange })).toEqual({
+    ok: false,
+    code: 'schedule-event-limit-exceeded',
+    reason: 'density',
+    limit: 256,
+    observed: 257,
+    windowStartBeat: 3,
+  });
+});
+
+it('B1 counts all adopted slices and applies the exclusive end tick to ranged WAV', () => {
+  const { p, notes } = compBudget(3);
+  p.lengthBeats = 2;
+  p.hiHatChoke = false;
+  notes[0]!.startBeat = 1;
+  notes[1]!.startBeat = 2 - 0.0005;
+  notes[2]!.startBeat = 2;
+  const options = { projection: 'audible', includeMidiComp: true, limit: 3 } as const;
+  const ranged = { ...options, exportRange: { endTick: 960 } };
+
+  expect(assertScheduleEventBudget(p, options)).toBe(3);
+  expect(assertScheduleEventBudget(p, ranged)).toBe(1);
+  p.hiHatChoke = true;
+  expect(assertScheduleEventBudget(p, options)).toBe(3);
+  expect(assertScheduleEventBudget(p, ranged)).toBe(1);
+
+  p.lengthBeats = 1.875;
+  p.swing = 60;
+  notes[1]!.startBeat = 1.75;
+  expect(assertScheduleEventBudget(p, options)).toBe(3);
+  expect(assertScheduleEventBudget(p, { ...options, exportRange: { endTick: 900 } })).toBe(1);
+});
+
+it.each([false, true])('B1 uses the WAV range end for comp total and density (resolved=%s)', resolved => {
+  const { p, notes } = compBudget(258);
+  p.lengthBeats = 4;
+  p.hiHatChoke = resolved;
+  for (const note of notes) note.startBeat = 3.9995;
+  notes[0]!.startBeat = 3.998;
+
+  const options = { ...audioBudget, exportRange: { endTick: 1920 } };
+  expect(preflightScheduleEventBudget(p, options)).toEqual({ ok: true, eventCount: 1, limit: audioBudget.limit });
+  expect(preflightScheduleEventBudget(p, { ...options, limit: 1 })).toEqual({ ok: true, eventCount: 1, limit: 1 });
+});
+
+it('A2/B1 charges comp swing drops to the unranged total and applies the ordinary ranged predicate', () => {
+  const { p, notes } = compBudget(10_001);
+  p.lengthBeats = 4;
+  p.swing = 60;
+  const folder = p.midiTakeFolders[0]!;
+  folder.lengthBeats = 4;
+  folder.compSegments = [
+    { id: 'active', takeId: 'a', offsetBeats: 0, lengthBeats: 0.375 },
+    { id: 'rest', takeId: 'b', offsetBeats: 0.375, lengthBeats: 3.625 },
+  ];
+  for (const note of notes) {
+    note.startBeat = 0.25;
+    note.durationBeats = 0.05;
+  }
+  const options = { ...audioBudget, limit: 10_000 };
+  expect(preflightScheduleEventBudget(p, options)).toMatchObject({
+    ok: false, reason: 'total', limit: options.limit, observed: 10_001,
+  });
+  expect(assertScheduleEventBudget(p, { ...options, exportRange: { endTick: 1920 } })).toBe(0);
+  expect(assertScheduleEventBudget(p, { ...audioBudget })).toBe(10_001);
+});
+
+it('B1 separates stored take + cell counts from audible fragments and stops at runtime limits', () => {
+  const {p,notes,unused} = compBudget(20000,0.01);
+  unused.push(...notes.map(n => ({...n,id:'unused'+n.id,startBeat:0})));
+  p.liveLoopGrid.scenes.push({id:'scene',name:'Scene',launchQuantize:'bar'});
+  p.liveLoopGrid.cells.push({id:'cell',sceneId:'scene',trackId:p.tracks[1]!.id,loop:true,lengthBeats:1,
+    notes:[{...notes[0]!,id:'cellNote'}]});
+  expect(assertScheduleEventBudget(p, audioBudget)).toBe(20000);
+  expect(assertScheduleEventBudget(p,{projection:'resolved-stored',limit:40001})).toBe(40001);
+  p.tracks[2]!.clips[0]!.notes = [{...notes[0]!,id:'extra'}];
+  expect(preflightScheduleEventBudget(p, { projection: 'audible', limit: 20000, includeMidiComp: true }))
+    .toMatchObject({ ok: false, observed: 20001 });
+  expect(assertScheduleEventBudget(p)).toBe(1);
+  const split = compBudget(1);
+  split.notes[0]!.durationBeats = 256;
+  split.p.midiTakeFolders[0]!.compSegments = ['a','b','a'].map((takeId,i) => ({
+    id:'part'+i,takeId,offsetBeats:i,lengthBeats:i===2?254:1,
+  }));
+  expect(assertScheduleEventBudget(split.p, audioBudget)).toBe(2);
+  expect(assertScheduleEventBudget(split.p,{projection:'resolved-stored',limit:1})).toBe(1);
+});
+
+it('B1 counts the half-open density window after swing including ordinary notes and zero-probability hits', () => {
+  const {p,notes} = compBudget(256);
+  for (const n of notes) n.startBeat = 0.25;
+  p.tracks[2]!.clips[0]!.notes = [{...notes[0]!,id:'extra',startBeat:1}];
+  expect(assertScheduleEventBudget(p, audioBudget)).toBe(257);
+  p.swing = 50;
+  expect(() => assertScheduleEventBudget(p, audioBudget)).toThrow(ScheduleEventLimitError);
+  p.swing = 0;
+  p.midiTakeFolders.push({id:'drums',trackId:p.tracks[3]!.id,startBeat:0,lengthBeats:4,
+    takes:[{id:'d1',name:'D1',drumEvents:[{id:'hit',lane:'kick',beat:0.25,probability:0,velocity:100}]},
+      {id:'d2',name:'D2',drumEvents:[]}],compSegments:[{id:'s',takeId:'d1',offsetBeats:0,lengthBeats:4}]});
+  expect(() => assertScheduleEventBudget(p, audioBudget)).toThrow(ScheduleEventLimitError);
+});
+
+it('B1 applies the 200000 saved ceiling to unused takes alongside resolved placements', () => {
+  const p = linkedNoteProject(200,999);
+  const {p:source,unused} = compBudget(0);
+  const folder = source.midiTakeFolders[0]!;
+  folder.trackId = p.tracks[1]!.id;
+  folder.lengthBeats = folder.compSegments[0]!.lengthBeats = 4;
+  p.midiTakeFolders.push(folder);
+  for (let i=0;i<200;i++) unused.push({id:'u'+i,startBeat:0,durationBeats:1,pitch:60,velocity:80});
+  expect(validateProject(p).ok).toBe(true);
+  unused.push({...unused[0]!,id:'over'});
+  expect(validateProject(p).ok).toBe(false);
 });

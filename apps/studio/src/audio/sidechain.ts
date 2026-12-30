@@ -1,9 +1,11 @@
+import { buildScheduleEvents, type SchedulePayload } from './events';
 import { playbackClips } from './playbackClips';
-import { realizeChordTrack, type Project } from '@cts/project-model';
+import {
+  activeSidechains, canReachAnyScheduleWindow, compHasNotes, effectiveOnsetBeat, realizeChordTrack, ScheduleEventLimitError,
+  type Project,
+} from '@cts/project-model';
 
-export function activeSidechains(project: Pick<Project, 'sidechains'>): ReadonlyMap<string, SidechainConfig> {
-  return new Map(project.sidechains.filter(r => r.enabled).map(r => [r.targetTrackId, r]));
-}
+export { activeSidechains } from '@cts/project-model';
 
 export function hasActiveSidechainChanged(current: Project, next: Project): boolean {
   if (current.sidechains === next.sidechains) return false;
@@ -18,9 +20,17 @@ export function hasActiveSidechainChanged(current: Project, next: Project): bool
 }
 
 export function triggerContentChanged(a: Project, b: Project): boolean {
-  if (a.tracks === b.tracks && a.chordTrack === b.chordTrack) return false;
+  if (a.tracks === b.tracks && a.chordTrack === b.chordTrack && a.midiTakeFolders === b.midiTakeFolders) return false;
   const sources = new Set(a.sidechains.filter(r => r.enabled).map(r => r.sourceTrackId));
   if (!sources.size) return false;
+  if (a.midiTakeFolders !== b.midiTakeFolders) {
+    try {
+      return scheduledTriggerSignature(a, sources) !== scheduledTriggerSignature(b, sources);
+    } catch (error) {
+      if (error instanceof ScheduleEventLimitError) return false; // The live budget handler owns this failure.
+      throw error;
+    }
+  }
   const triggers = (clips: Project['tracks'][number]['clips']) => JSON.stringify(playbackClips(clips).map(clip =>
     clip.type === 'midi' ? { ...clip, notes: clip.notes?.map(({ expression: _expr, articulationId: _id, ...note }) => note) } : clip));
   for (const track of a.tracks) {
@@ -29,10 +39,29 @@ export function triggerContentChanged(a: Project, b: Project): boolean {
     if (!clips || (clips !== track.clips && triggers(clips) !== triggers(track.clips))) return true;
   }
   const chords = (p: Project) => {
-    const realized = realizeChordTrack(p);
+    const realized = realizeChordTrack(p, compHasNotes);
     return realized && sources.has(realized.track.id) ? realized.notes : null;
   };
-  return a.chordTrack !== b.chordTrack && JSON.stringify(chords(a)) !== JSON.stringify(chords(b));
+  return JSON.stringify(chords(a)) !== JSON.stringify(chords(b));
+}
+
+function scheduledTriggerSignature(project: Project, sources: ReadonlySet<string>): string {
+  const triggers = new Set<string>();
+  for (const event of buildScheduleEvents(project)) {
+    const payload = event.payload as SchedulePayload;
+    if (!sources.has(payload.trackId)) continue;
+    if (payload.kind === 'note') {
+      triggers.add(JSON.stringify([payload.trackId, event.beat]));
+    } else if (payload.probability > 0 && canReachAnyScheduleWindow(event)) {
+      // Probability is sampled per transport pass. Keep the inputs to that
+      // decision even for hits that are silent on the first pass.
+      triggers.add(JSON.stringify([
+        payload.trackId, effectiveOnsetBeat(event), payload.probability, payload.seed,
+        payload.clipId, payload.eventId, payload.lane, payload.sourceStepIndex, payload.authoredBeat ?? event.beat,
+      ]));
+    }
+  }
+  return JSON.stringify([...triggers].sort());
 }
 
 export type DuckState = { onset: number; gain: number };

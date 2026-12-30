@@ -1,6 +1,6 @@
 import { noteVoice } from './notePerformance';
 import { midiCcState } from './midiCcState';
-import { samePlaybackClips, usedArticulationsChanged } from './playbackClips';
+import { compContentChanged, samePlaybackClips, usedArticulationsChanged } from './playbackClips';
 import { prepareAutomatedReverb } from './effects';
 import { hasInsertAutomation, masterControls } from './automation';
 // Store <-> audio engine bridge.
@@ -2458,8 +2458,9 @@ async function createRuntimeSessionImpl(
         if (hasScheduleContentChanged(runtimeSession.scheduleProject, latest.project)) {
           try {
             applyRuntimeScheduleContentEdit(runtimeSession, latest.project, engine.now(), released);
-          } catch {
-            handlers.onInterrupted();
+          } catch (error) {
+            if (error instanceof ScheduleEventLimitError) latest.interruptPlayback(requestId, 'audio-resource-limit');
+            else handlers.onInterrupted();
           }
           return;
         }
@@ -2759,7 +2760,7 @@ function scheduleEventKey(
 ): string {
   return payload.kind === 'note'
     ? JSON.stringify([
-      'n', payload.trackId, source?.clipId ?? null, source?.noteId ?? null, payload.preset,
+      'n', payload.trackId, source?.clipId ?? null, source?.noteId ?? null, source?.takeId, payload.preset,
       payload.pitch, payload.velocity, payload.durationBeats, sourceBeat,
       payload.performance?.durationBeats, payload.performance?.velocity,
       payload.performance?.attackScale, payload.performance?.releaseScale,
@@ -2784,11 +2785,11 @@ export function noteIdentity(
   sourceBeat: number,
   source: NoteSource,
 ): string {
-  return JSON.stringify([payload.trackId, source.clipId, source.noteId, payload.pitch, sourceBeat]);
+  return JSON.stringify([payload.trackId, source.clipId, source.noteId, payload.pitch, sourceBeat, ...(source.takeId ? [source.takeId] : [])]);
 }
 
 /** Where a note payload came from: a clip note, or a Chord Track event (clipId null). */
-type NoteSource = Readonly<{ clipId: string | null; noteId: string }>;
+type NoteSource = Readonly<{ clipId: string | null; noteId: string; folderId?: string; takeId?: string; onset?: number }>;
 
 /** Source per note payload object; scheduling keeps payload identity. */
 type NoteSourceIndex = WeakMap<NoteScheduleEvent, NoteSource>;
@@ -2814,6 +2815,7 @@ export function buildLiveSchedule(
 ): { events: ScheduledEvent[]; sources: NoteSourceIndex } {
   const sources: NoteSourceIndex = new WeakMap();
   const events = buildScheduleEvents(project, {
+    onTakeNote: (payload, source) => sources.set(payload, { ...source, clipId: source.folderId }),
     onClipNote: (payload, source) => sources.set(payload, { clipId: source.clipId, noteId: source.noteId }),
     onChordNote: (payload, source) => sources.set(payload, { clipId: null, noteId: source.chordId }),
   });
@@ -2854,7 +2856,7 @@ export function hasScheduleContentChanged(previous: Project, next: Project): boo
   if (previous === next) return false;
   if (SCHEDULE_PROJECT_FIELDS.some((key) => previous[key] !== next[key] && JSON.stringify(previous[key]) !== JSON.stringify(next[key]))) return true;
   if (previous.tracks.length !== next.tracks.length) return true;
-  if (usedArticulationsChanged(previous, next)) return true;
+  if (compContentChanged(previous, next) || usedArticulationsChanged(previous, next)) return true;
   return next.tracks.some((track, index) => {
     const prior = previous.tracks[index];
     return !prior

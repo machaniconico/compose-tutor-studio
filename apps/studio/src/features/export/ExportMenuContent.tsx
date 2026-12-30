@@ -924,6 +924,7 @@ export function ExportMenuContent({
               />
               <WavLevelsStatus publishRef={publishLevelsRef} />
               <p className="export-menu__hint">
+                {project.midiTakeFolders.length > 0 && <>テイクの仕上がりをMIDIに入れるには、先に通常のクリップに戻してください。<br /></>}
                 MIDIは他のアプリで編集でき、WAVはそのまま再生・共有できます。
               </p>
               <p className="export-menu__hint">

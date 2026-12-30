@@ -1,3 +1,4 @@
+import { MidiTakeCompEditor } from './MidiTakeCompEditor';
 import { canHandleShortcut } from '../common/keymap';
 import { FeatureHint } from '../common/FeatureHint';
 import {
@@ -297,6 +298,11 @@ export function TakeCompEditor() {
     savePending,
   ]);
 
+  const midiId = useStore(s => s.editor.selectedMidiTakeFolderId);
+  const activation = useStore(s => s.saveState.activationId);
+  const midi = project.midiTakeFolders?.find(f => f.id === midiId);
+  if (midi) return <MidiTakeCompEditor key={JSON.stringify([activation, midi.id])} folder={midi} />;
+
   if (selectedTakeFolderId === null) {
     return (
       <section
@@ -304,11 +310,11 @@ export function TakeCompEditor() {
         aria-labelledby="take-comp-title"
       >
         <h3 id="take-comp-title">テイク編集</h3>
-        {project.audioTakeFolders.length === 0 ? (
+        {project.audioTakeFolders.length === 0 && !project.midiTakeFolders?.length ? (
           <>
             <p>テイクフォルダーはまだありません。</p>
             <p>
-              アレンジャーで同じ位置・長さのオーディオクリップを2つ以上まとめると、
+              アレンジャーで同じ位置・長さの楽器、ドラム、またはオーディオのクリップを2つ以上まとめると、
               良い部分を選んで1つの仕上がりにできます。
             </p>
           </>
@@ -316,6 +322,14 @@ export function TakeCompEditor() {
           <>
             <p>編集するテイクフォルダーを選んでください。</p>
             <ul className="take-comp__folder-list">
+              {project.midiTakeFolders?.map(candidate => (
+                <li key={candidate.id}>
+                  <button type="button" onClick={() => selectTakeFolder(candidate.id)}>
+                    MIDI · {project.tracks.find(t => t.id === candidate.trackId)?.name} ·
+                    {formatBeat(candidate.startBeat)}拍から{formatBeat(candidate.lengthBeats)}拍分
+                  </button>
+                </li>
+              ))}
               {project.audioTakeFolders.map((candidate, index) => {
                 const candidateTrack = project.tracks.find(
                   (item) => item.id === candidate.trackId,
@@ -326,7 +340,7 @@ export function TakeCompEditor() {
                       type="button"
                       onClick={() => selectTakeFolder(candidate.id)}
                     >
-                      {candidateTrack?.name ?? `オーディオトラック ${index + 1}`}：
+                      Audio · {candidateTrack?.name ?? `オーディオトラック ${index + 1}`}：
                       {formatBeat(candidate.startBeat)}拍から
                       {formatBeat(candidate.lengthBeats)}拍
                     </button>

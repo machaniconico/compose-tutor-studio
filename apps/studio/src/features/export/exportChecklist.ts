@@ -1,7 +1,7 @@
 // 書き出し前チェックリスト。Project データを静的に評価する純粋関数のみを置く。
 
 import {
-  beatTick,
+  beatTick, realizeChordTrack,
   MAX_PERSISTED_EFFECTIVE_SCHEDULE_EVENTS,
   preflightScheduleEventBudget,
   validateProject,
@@ -11,6 +11,7 @@ import {
   type Project,
   type Track,
 } from '@cts/project-model';
+import { countCompTrackSound } from '../../audio/compTrackSound';
 
 export type ExportChecklistLevel = 'ok' | 'warning';
 
@@ -21,6 +22,7 @@ export type ExportChecklistItemId =
   | 'sections'
   | 'emptyTracks'
   | 'clipLinks'
+  | 'midiComp'
   | 'exportRange';
 
 export type ExportChecklistItem = Readonly<{
@@ -62,14 +64,19 @@ export function evaluateExportChecklist(
   project: Project,
   context: Readonly<{ range?: ExportRange }> = {},
 ): ExportChecklistItem[] {
+  const compCounts = countCompTrackSound(project);
   const items = [
     checkReverb(project),
     checkVolumeBalance(project),
-    checkMutedTracks(project),
+    checkMutedTracks(project, compCounts),
     checkSections(project),
-    checkEmptyTracks(project),
+    checkEmptyTracks(project, compCounts),
     checkClipLinksAndAssets(project),
   ];
+  if (project.midiTakeFolders.length) items.push({
+    id: 'midiComp', level: 'warning', title: 'MIDIの書き出し',
+    advice: 'テイクの仕上がりをMIDIに入れるには、先に通常のクリップに戻してください',
+  });
   const { range } = context;
   if (range && (range.startTick > 0 || range.endTick < beatTick(project.lengthBeats))) {
     items.push({
@@ -160,10 +167,10 @@ function checkVolumeBalance(project: Project): ExportChecklistItem {
   };
 }
 
-function checkMutedTracks(project: Project): ExportChecklistItem {
+function checkMutedTracks(project: Project, compCounts: ReadonlyMap<string, number>): ExportChecklistItem {
   const title = 'ミュート中のトラック';
   const mutedWithContent = soundTracks(project).filter(
-    (track) => track.mute && trackHasContent(track, project),
+    (track) => track.mute && trackHasContent(track, project, compCounts.get(track.id)),
   );
 
   if (mutedWithContent.length === 0) {
@@ -222,10 +229,10 @@ function checkSections(project: Project): ExportChecklistItem {
   };
 }
 
-function checkEmptyTracks(project: Project): ExportChecklistItem {
+function checkEmptyTracks(project: Project, compCounts: ReadonlyMap<string, number>): ExportChecklistItem {
   const title = '空のトラック';
   const emptyTracks = soundTracks(project).filter(
-    (track) => !trackHasContent(track, project),
+    (track) => !trackHasContent(track, project, compCounts.get(track.id)),
   );
 
   if (emptyTracks.length === 0) {
@@ -309,13 +316,16 @@ function clipById(project: Project): Map<string, Clip> {
   return map;
 }
 
-function trackHasContent(track: Track, project: Project): boolean {
+function trackHasContent(track: Track, project: Project, scheduledCount?: number): boolean {
+  if (scheduledCount !== undefined && scheduledCount > 0) return true;
+  if (scheduledCount === undefined && track.role === 'learning.chords' && realizeChordTrack(project)?.notes.length) return true;
   if (project.audioTakeFolders.some((folder) => folder.trackId === track.id && folder.takes.length > 0)) {
     return true;
   }
   const index = clipById(project);
   return track.clips.some((clip) => {
     if (clip.type === 'audio' && typeof clip.audioAssetId === 'string') return true;
+    if (scheduledCount !== undefined) return false;
     const source = clip.aliasOf ? index.get(clip.aliasOf) ?? clip : clip;
     if ((source.notes?.length ?? 0) > 0) return true;
     if ((source.drumEvents?.length ?? 0) > 0) return true;

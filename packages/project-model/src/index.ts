@@ -15,6 +15,7 @@ export * from './chord-realization';
 export * from './schedule-budget';
 export * from './midi-clip-loop';
 export * from './midi-control';
+export * from './note-midi-expression';
 export * from './learning-track';
 export * from './track-mutations';
 export * from './track-folders';
@@ -24,6 +25,8 @@ export * from './audio-take-comp';
 export * from './take-flatten';
 export * from './audio-punch';
 export * from './audio-routing';
+export * from './audio-routing-mix';
+export * from './wav-sources';
 export * from './audio-routing-mutations';
 export * from './automation-mutations';
 export * from './automation-recording';
@@ -73,3 +76,5 @@ export {
   type ArticulationValues, type CreateExpressionMapInput, type UpsertArticulationInput,
   type DeleteArticulationInput, type DeleteExpressionMapInput, type NotePerformancePatch, type SetNotesPerformanceInput,
 } from './performance-mutations';
+export * from './midi-comp-projection';
+export * from './midi-take-comp';

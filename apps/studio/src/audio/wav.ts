@@ -12,10 +12,11 @@ import { hasInsertAutomation, masterControls } from './automation';
 import { activeSidechains } from './sidechain';
 import {
   assertScheduleEventBudget,
+  resolveBusWavInputs, retainWavSources, sidechainWavSourceIds,
   isPlaybackTarget,
-  MAX_RUNTIME_EVENTS_PER_DENSITY_WINDOW,
-  RUNTIME_SCHEDULE_DENSITY_WINDOW_BEATS,
+  MAX_WAV_SCHEDULE_EVENTS,
   ScheduleEventLimitError,
+  WAV_SCHEDULE_EVENT_BUDGET,
   type CompiledAudioRoutingPlan,
   type CompiledAudioRoutingEdge,
   exportRangeOnsetBeforeEnd,
@@ -130,8 +131,7 @@ export const MAX_WAV_RENDER_SECONDS = 5 * 60;
 export const MAX_WAV_RENDER_ESTIMATED_BYTES = 192 * 1024 * 1024;
 /** Combined offline output, raw/decode input, and retained cache ceiling. */
 export const MAX_WAV_TOTAL_ESTIMATED_BYTES = MAX_AUDIO_ASSET_COMBINED_ESTIMATED_BYTES;
-/** Offline rendering eagerly creates every source node for the whole song. */
-export const MAX_WAV_SCHEDULE_EVENTS = 10_000;
+export { MAX_WAV_SCHEDULE_EVENTS } from '@cts/project-model';
 
 export class WavRenderLimitError extends Error {
   readonly code = 'render-limit-exceeded' as const;
@@ -179,6 +179,12 @@ function wavEventsThroughEnd(events: readonly ScheduledEvent[], range?: WavRende
   return range ? events.filter((event) => exportRangeOnsetBeforeEnd(event.beat, range)) : events;
 }
 
+function buildWavRangeSchedule(fullProject: Project, range?: WavRenderRange) {
+  // Keep preflight budgets on the prefix while using the song end for note overlap cuts.
+  const project = wavProjectThroughEnd(fullProject, range);
+  return wavEventsThroughEnd(buildWavScheduleEvents(project, fullProject.lengthBeats, range), range);
+}
+
 /** Compute and bound all large allocations before constructing OfflineAudioContext. */
 export function planWavRender(
   fullProject: Project,
@@ -189,8 +195,11 @@ export function planWavRender(
   /** Pad the render to at least this many frames (stems share one length). */
   minFrames = format.minFrames ?? 1,
 ): WavRenderPlan {
-  const project = wavProjectThroughEnd(offlineProject(fullProject,format), format.range);
-  const resolvedEvents = wavEventsThroughEnd(events ?? buildWavScheduleEvents(project), format.range);
+  fullProject = offlineProject(fullProject, format);
+  const project = wavProjectThroughEnd(fullProject, format.range);
+  const resolvedEvents = events
+    ? wavEventsThroughEnd(events, format.range)
+    : buildWavRangeSchedule(fullProject, format.range);
   const audioClipPlans = clips ?? buildWavAudioClipPlans(project);
   return planResolvedWavRender(project, resolvedEvents, audioClipPlans, suppliedRoutingState, format, minFrames);
 }
@@ -548,17 +557,17 @@ function writeAscii(view: DataView, offset: number, text: string): void {
  * The shared project flattener embeds each drum clip's persisted groove. The
  * same pure occurrence resolver used by live scheduling resolves every event.
  */
-export function buildWavScheduleEvents(project: Project): ScheduledEvent[] {
+export function buildWavScheduleEvents(
+  project: Project,
+  songEndBeat = project.lengthBeats,
+  exportRange?: Pick<ExportRange, 'endTick'>,
+): ScheduledEvent[] {
   assertScheduleEventBudget(project, {
-    limit: MAX_WAV_SCHEDULE_EVENTS,
-    projection: 'audible',
-    density: {
-      windowBeats: RUNTIME_SCHEDULE_DENSITY_WINDOW_BEATS,
-      maxEventsPerWindow: MAX_RUNTIME_EVENTS_PER_DENSITY_WINDOW,
-    },
+    ...WAV_SCHEDULE_EVENT_BUDGET,
+    exportRange,
   });
   const events: ScheduledEvent[] = [];
-  for (const event of buildScheduleEvents(project)) {
+  for (const event of buildScheduleEvents(project, { songEndBeat, exportRange })) {
     const resolved = resolveDrumOccurrence(event, event.beat);
     if (resolved) events.push(resolved);
   }
@@ -678,24 +687,6 @@ export function resolveWavRenderProject(
     assertSelectedAudioSourcesAvailable(project, selected.id);
   }
   return retainWavSources(project, new Set([selected.id]));
-}
-
-function retainWavSources(project: Project, trackIds: ReadonlySet<string>): Project {
-  return {
-    ...project,
-    tracks: project.tracks.map((track) => {
-      if (trackIds.has(track.id)) return track;
-      const { sampler, ...silent } = track;
-      return {
-        ...silent,
-        clips: [],
-        ...(track.role === 'learning.chords' ? { role: 'general' as const } : {}),
-      };
-    }),
-    audioTakeFolders: project.audioTakeFolders.filter(
-      (folder) => trackIds.has(folder.trackId),
-    ),
-  };
 }
 
 /**
@@ -882,30 +873,11 @@ function resolveBusWavScope(project: Project, busId: string) {
     throw new Error('Choose an audible Bus Track to export.');
   }
 
-  // Walk backwards through the DAG. Keep only active edges entering the Bus
-  // or an ancestor, so parallel dry outputs and unrelated returns cannot leak.
-  const audibleChannelIds = new Set([busId]);
-  const incoming = new Map<string, CompiledAudioRoutingEdge[]>();
-  for (const edge of compiled.edges) {
-    if (
-      edge.destination.type !== 'bus'
-      || !mix.activeEdgeIds.has(audioRoutingEdgeKey(edge))
-    ) continue;
-    const edges = incoming.get(edge.destination.trackId) ?? [];
-    edges.push(edge);
-    incoming.set(edge.destination.trackId, edges);
-  }
-  const edges: CompiledAudioRoutingEdge[] = [];
-  const edgeGains = new Map<string, number>();
-  for (const trackId of [...compiled.topologicalTrackIds].reverse()) {
-    if (!audibleChannelIds.has(trackId)) continue;
-    for (const edge of incoming.get(trackId) ?? []) {
-      audibleChannelIds.add(edge.sourceTrackId);
-      edges.push(edge);
-      const key = audioRoutingEdgeKey(edge);
-      edgeGains.set(key, mix.edgeGains.get(key)!);
-    }
-  }
+  const { trackIds: audibleChannelIds, edges } = resolveBusWavInputs(compiled, mix, busId);
+  const edgeGains = new Map(edges.map(edge => {
+    const key = audioRoutingEdgeKey(edge);
+    return [key, mix.edgeGains.get(key)!];
+  }));
   const output: CompiledAudioRoutingEdge = {
     kind: 'output', sourceTrackId: busId, destination: { type: 'master' },
   };
@@ -951,11 +923,10 @@ function prepareWavRender(
   options: WavRenderOptions,
 ) {
   const range = options.range;
-  // A range render ends the "song" at the range end, so every length-based rule
-  // (tail, automation window, budgets) sees the same project as a full export.
+  // Tail, automation and audio clip planning use the prefix through the range end.
   const project = wavProjectThroughEnd(fullProject, range);
   const sourceProject = wavProjectThroughEnd(fullSourceProject, range);
-  const events = wavEventsThroughEnd(buildWavScheduleEvents(sourceProject), range);
+  const events = buildWavRangeSchedule(fullSourceProject, range);
   const audioClipPlans = buildWavAudioClipPlans(sourceProject);
   const plan = planResolvedWavRender(project, events, audioClipPlans, {
     plan: routingPlan,
@@ -1024,6 +995,11 @@ async function renderWavWithRouting(
       pcmBytes + estimateM4aEncodingBytes(wavPlan.outputFrames)),
   } : wavPlan;
   const range = options.range;
+  // Resolve external sidechain sources before reserving PCM or creating nodes.
+  const externalTriggers = sidechains.size && fullSourceProject !== fullProject
+    ? buildWavRangeSchedule(retainWavSources(fullProject,
+      sidechainWavSourceIds(fullProject)), range)
+    : undefined;
   assertRoutingGraphNodeBudget(project, routingPlan, 'disabled');
   const { index: musicalTime, tempo } = createProjectMusicalTime(project);
   const audioAssetCache = options.audioAssetCache ?? getAudioAssetPlaybackCache();
@@ -1144,8 +1120,7 @@ async function renderWavWithRouting(
       if (!dryTrackId && sidechains.size) {
         configureSidechains(graphs, sidechains);
         // Stems also need trigger times from tracks outside the exported mix.
-        const triggers = fullSourceProject === fullProject
-          ? events : wavEventsThroughEnd(buildWavScheduleEvents(project), range);
+        const triggers = externalTriggers ?? events;
         const clips = fullSourceProject === fullProject ? audioClipPlans : buildWavAudioClipPlans(project);
         scheduleSidechains(graphs, sidechains, [
           ...triggers.map(e => ({

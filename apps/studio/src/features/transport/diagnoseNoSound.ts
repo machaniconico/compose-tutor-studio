@@ -15,6 +15,7 @@ import {
   type Project,
 } from '@cts/project-model';
 import { isAutomationReadEnabled } from '../../audio/automation';
+import { countCompTrackSound } from '../../audio/compTrackSound';
 import { audioRoutingEdgeKey, resolveAudioRoutingMix } from '../../audio/graph';
 import { clampVolume, resolveMasterMix } from '../../audio/mixState';
 
@@ -284,7 +285,8 @@ export function buildNoSoundInput(
   selectedTrackId: string | null,
 ): NoSoundDiagnosisInput {
   const master = resolveMasterMix(project.tracks);
-  const chords = realizeChordTrack(project);
+  const compCounts = countCompTrackSound(project);
+  const chords = realizeChordTrack(project, (_, track) => compCounts.has(track.id));
   const compiled = compileAudioRouting(project);
   const trackById = new Map(project.tracks.map((track) => [track.id, track]));
   const masterFactor = isSilentGain(master.gain) ? 1 : master.gain;
@@ -334,10 +336,11 @@ export function buildNoSoundInput(
     tracks: project.tracks
       .filter((track) => track.type !== 'master')
       .map((track) => {
-        let noteCount = chords?.track.id === track.id ? chords.notes.length : 0;
+        const scheduledCount = compCounts.get(track.id);
+        let noteCount = scheduledCount ?? (chords?.track.id === track.id ? chords.notes.length : 0);
         for (const clip of track.clips) {
           if (clip.type === 'audio') noteCount += 1;
-          else noteCount += (clip.notes?.length ?? 0) + (clip.drumEvents?.length ?? 0);
+          else if (scheduledCount === undefined) noteCount += (clip.notes?.length ?? 0) + (clip.drumEvents?.length ?? 0);
         }
         noteCount += project.audioTakeFolders.filter((folder) => folder.trackId === track.id).length;
         const output = project.audioRouting.outputs

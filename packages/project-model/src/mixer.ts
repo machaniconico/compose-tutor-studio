@@ -1,10 +1,22 @@
-import type { Project, ReadyAudioAsset, TrackSampler, VcaGroup, Track, Clip } from './types';
+import type { Project, ReadyAudioAsset, SidechainRoute, TrackSampler, VcaGroup, Track, Clip } from './types';
 import { makeId } from './ids';
 import { isSupportedAutomationTarget } from './automation-targets';
 
 export const MAX_VCA_GROUPS = 32;
 export const MAX_SIDECHAIN_ROUTES = 128;
 export const MAX_TRACK_FREEZES = 128;
+
+export function resolveVcaByTrack(groups: readonly VcaGroup[]): ReadonlyMap<string, VcaGroup> {
+  const map = new Map<string, VcaGroup>();
+  for (const group of groups) for (const id of group.memberTrackIds) map.set(id, group);
+  return map;
+}
+
+/** Clamp a linear gain into the project-model range, failing silent on corruption. */
+export function clampVolume(volume: unknown): number {
+  if (typeof volume !== 'number' || !Number.isFinite(volume)) return 0;
+  return Math.min(2, Math.max(0, volume));
+}
 
 export function createVcaGroup(name: string): VcaGroup {
   return { id: makeId('vca'), name, gain: 1, mute: false, memberTrackIds: [] };
@@ -47,6 +59,10 @@ export function collectReferencedAudioAssetIds(
 
 export function canFreeze(track?: Track): boolean {
   return track?.type === 'instrument' || track?.type === 'drum';
+}
+
+export function activeSidechains(project: Pick<Project, 'sidechains'>): ReadonlyMap<string, SidechainRoute> {
+  return new Map(project.sidechains.filter(r => r.enabled).map(r => [r.targetTrackId, r]));
 }
 
 export function canTriggerSidechain(track?: Track): boolean {

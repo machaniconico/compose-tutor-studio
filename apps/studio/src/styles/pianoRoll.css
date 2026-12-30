@@ -659,7 +659,6 @@ button.pr__note:hover {
 .pr__velbar.is-selected {
   background: var(--accent);
 }
-}
 
 .pr-expression.layer-controls {
   max-width: 100%;
@@ -692,3 +691,4 @@ button.pr__note:hover {
   line-height: 1;
 }
 .pr__note-role + .pr__articulation { left: 1.2em; }
+}
